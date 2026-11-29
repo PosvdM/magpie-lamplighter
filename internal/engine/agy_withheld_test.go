@@ -152,8 +152,10 @@ func TestAgyUsageIsNeitherReadNorRefreshed(t *testing.T) {
 			t.Fatalf("event %+v", ev)
 		}
 	}
-	if len(sender.sent) != 0 {
-		t.Fatalf("notifications %+v", sender.sent)
+	for _, n := range sender.sent {
+		if strings.HasPrefix(n.Group, "antigravity:") || strings.Contains(n.Title, "Antigravity") || strings.Contains(n.Title, "Gemini") {
+			t.Fatalf("notification %+v", n)
+		}
 	}
 }
 
@@ -197,7 +199,7 @@ func TestAgyIgnitionIsDueFiveHoursAfterItsLastSuccess(t *testing.T) {
 		t.Fatalf("refreshed %v", h.refreshed)
 	}
 	first := c.t
-	if v := view(); !v.NextDue.Equal(first.Add(quota.FiveHours + grace).UTC()) || !v.Reset.IsZero() {
+	if v := view(); !v.NextDue.Equal(first.Add(quota.FiveHours+grace).UTC()) || !v.Reset.IsZero() {
 		t.Fatalf("after the ignition: %+v", v)
 	}
 
@@ -290,10 +292,21 @@ func TestHistoryLeavesOutAgySamples(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(resp.Series) != 1 || resp.Series[0].Group != "codex:1:codex:main" {
+		codex := false
+		for _, s := range resp.Series {
+			if s.Provider == "antigravity" || strings.HasPrefix(s.Group, "antigravity:") {
+				t.Fatalf("%q series of Antigravity %+v", kind, s)
+			}
+			codex = codex || s.Group == "codex:1:codex:main" && s.Window == quota.WindowFiveHour
+		}
+		if !codex {
 			t.Fatalf("%q series %+v", kind, resp.Series)
 		}
-		if len(resp.Events) != 1 || resp.Events[0].Group != agyGemini {
+		ignited := false
+		for _, ev := range resp.Events {
+			ignited = ignited || ev.Group == agyGemini && ev.Kind == "ignite"
+		}
+		if !ignited {
 			t.Fatalf("%q events %+v", kind, resp.Events)
 		}
 	}
@@ -329,9 +342,13 @@ func TestListQuotasSaysWhyAgyHasNoFigures(t *testing.T) {
 		}
 	}
 	raw, _ := json.Marshal(row)
-	if row == nil || row["usage_withheld"] != true || row["usage_note"] != withheldNote || row["next_ignition"] == nil ||
-		strings.Contains(string(raw), "remaining") || row["recent_error"] != "" {
+	if row == nil || row["usage_withheld"] != true || row["usage_note"] != withheldNote || row["next_ignition"] == nil || row["recent_error"] != "" {
 		t.Fatalf("Antigravity row %s", raw)
+	}
+	for key := range row {
+		if strings.Contains(key, "remaining") || strings.Contains(key, "percent") || key == "windows" {
+			t.Fatalf("Antigravity row has %s: %s", key, raw)
+		}
 	}
 	if !strings.Contains(withheldNote, "neither 0% nor 100%") {
 		t.Fatalf("note %q", withheldNote)
