@@ -3,9 +3,10 @@
 // headers carry quota, and how to ignite its 5-hour window.
 //
 // Active reads of Codex and Claude call the vendor usage endpoints with the
-// account's own token. Antigravity has no Fetch: its quota is read only
-// from Magpie (package magpie). Headers parses the rate-limit headers of an
-// ignition response.
+// account's own token. Antigravity has no Fetch: Magpie does not read its
+// usage (UsageWithheld), and Lamplighter sends Google no request, so it is
+// only ignited. Headers parses the rate-limit headers of an ignition
+// response.
 package providers
 
 import (
@@ -34,14 +35,13 @@ type Provider struct {
 	Monitor bool
 	Ignite  bool
 	// Fetch reads the quota windows of one credential. It is nil for a
-	// provider whose quota is read only from Magpie's quota cards
-	// (Antigravity), which the engine reads through the host.
+	// provider whose quota Lamplighter does not read (Antigravity).
 	Fetch func(ctx context.Context, doer quota.Doer, cred Credential, now time.Time) ([]quota.RawGroup, error)
 	// Headers reads quota windows from the response headers of a model
 	// request. It is nil when the provider sends no quota in its headers.
 	Headers func(header http.Header, now time.Time) []quota.RawGroup
 	// Plan names the raw plan value of an account, from RawGroup.Plan,
-	// Profile, or for a provider read only from Magpie the plan of
+	// Profile, or for an account whose usage Magpie withholds the plan of
 	// Magpie's account list. It is nil when the provider reports no plan.
 	Plan func(raw string) Plan
 	// Profile reads the raw plan value with a request of its own, for a
@@ -51,6 +51,11 @@ type Provider struct {
 	Profile func(ctx context.Context, doer quota.Doer, cred Credential, now time.Time) (string, error)
 	// Ignition is nil when the provider cannot be ignited.
 	Ignition *Ignition
+	// Groups are the quota groups of an account whose usage Magpie
+	// withholds (UsageWithheld), by key without the provider and account
+	// prefix and by SourceLabel, without windows: no reading gives the
+	// account its groups, and ignition needs them as targets.
+	Groups []quota.RawGroup
 }
 
 // Ignition describes the ignition request of a provider.
@@ -152,14 +157,27 @@ func GroupRank(sourceLabel string) int {
 	return len(groupOrder)
 }
 
-// MagpieOnly reports whether the quota of p is read only from Magpie: p
-// has no Fetch.
-func MagpieOnly(p *Provider) bool { return p != nil && p.Fetch == nil }
+// usageWithheld are the Magpie providers whose usage Magpie does not read
+// from v0.1.5042 on (usageWithheld in Magpie's
+// internal/provider/plugin_usage.go): Antigravity's agy-cli, agy-tui and
+// the withdrawn antigravity plugin. Reading it runs agy's /usage, which
+// developers said puts the account at risk. GET /v1/magpie/quotas?kept=1
+// lists no card of their accounts, POST /v1/magpie/quotas/refresh answers
+// none, and GET /v1/magpie/accounts carries no mark of it, so the ids are
+// listed here.
+var usageWithheld = map[string]bool{"agy-cli": true, "agy-tui": true, "antigravity": true}
+
+// UsageWithheld reports whether Magpie reads no usage of the accounts of
+// its provider hostProvider (usageWithheld). Lamplighter then neither
+// reads their quota nor asks Magpie to refresh it.
+func UsageWithheld(hostProvider string) bool {
+	return usageWithheld[strings.ToLower(strings.TrimSpace(hostProvider))]
+}
 
 // Fetch reads the quota windows of one credential.
 func Fetch(ctx context.Context, p *Provider, doer quota.Doer, cred Credential, now time.Time) ([]quota.RawGroup, error) {
 	if p.Fetch == nil {
-		return nil, fmt.Errorf("%s 的额度只从 Magpie 读取", p.Title)
+		return nil, fmt.Errorf("Lamplighter 不读取 %s 的额度", p.Title)
 	}
 	if cred.AccessToken == "" {
 		return nil, errors.New("凭证文件中没有 access_token")

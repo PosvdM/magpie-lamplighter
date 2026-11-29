@@ -30,21 +30,11 @@ type fakeHost struct {
 	http    func(req httpRequest) httpResponse
 	execute func(req host.ModelRequest) (host.ModelResponse, error)
 	kept    []host.KeptQuota
-	// agy returns Magpie's readings of the agy-cli accounts, added to
-	// kept; refreshed lists the pins RefreshQuota was asked for, and
-	// confirming whether each refresh confirmed an ignition. onRefresh
-	// runs with each refresh, such as to give Magpie a new reading.
-	agy        func() []host.KeptQuota
-	refreshed  []string
-	confirming []bool
-	onRefresh  func(pin string)
+	// refreshed lists the pins RefreshQuota was asked for.
+	refreshed []string
 	// accountsHook may change the accounts Magpie lists, such as their
 	// plans, before each listing.
 	accountsHook func(auths []authEntry)
-	// now is Magpie's clock, which tells when a refresh is sent
-	// (host.RefreshSending); a refresh is sent at the zero time without
-	// it.
-	now func() time.Time
 	// listModels replaces the default model list when set.
 	listModels func() ([]string, error)
 	// credErrs makes Credential fail for the pins it holds.
@@ -86,30 +76,16 @@ func (f *fakeHost) ConfirmIdentity(ctx context.Context, account host.Account) (s
 }
 
 func (f *fakeHost) KeptQuotas(context.Context) ([]host.KeptQuota, error) {
-	out := append([]host.KeptQuota(nil), f.kept...)
-	if f.agy != nil {
-		out = append(out, f.agy()...)
-	}
-	return out, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]host.KeptQuota(nil), f.kept...), nil
 }
 
-// RefreshQuota sends the refresh right away (host.RefreshSending), and
-// records it once it is sent.
+// RefreshQuota records the refresh.
 func (f *fakeHost) RefreshQuota(ctx context.Context, pin string) error {
-	var at time.Time
-	if f.now != nil {
-		at = f.now()
-	}
-	if err := host.RefreshSending(ctx, at); err != nil {
-		return err
-	}
 	f.mu.Lock()
 	f.refreshed = append(f.refreshed, pin)
-	f.confirming = append(f.confirming, host.IsConfirmingIgnition(ctx))
 	f.mu.Unlock()
-	if f.onRefresh != nil {
-		f.onRefresh(pin)
-	}
 	return nil
 }
 
@@ -198,7 +174,6 @@ func newTestEngineIn(t *testing.T, h *fakeHost, c *clock, dir string) (*Engine, 
 
 func standardHost(c *clock) *fakeHost {
 	return &fakeHost{
-		now: c.now,
 		auths: []authEntry{
 			{ID: "codex-a.json", AuthIndex: "1", Name: "codex-a.json", Provider: "codex", Email: "alice.work@example.com", User: "alice.work@example.com · Team"},
 			{ID: "codex-b.json", AuthIndex: "2", Name: "codex-b.json", Provider: "codex", Email: "bob.team@example.net"},
@@ -211,12 +186,8 @@ func standardHost(c *clock) *fakeHost {
 			"2": `{"access_token":"t2"}`,
 			"3": `{"access_token":"t3"}`,
 			// agy's sign-in of the agy-cli account, which only
-			// ConfirmIdentity reads.
+			// ConfirmIdentity reads. Magpie reads no usage of it.
 			"4": `{"access_token":"t4","refresh_token":"r4"}`,
-		},
-		// Magpie reads the agy-cli account "4" whenever it is asked.
-		agy: func() []host.KeptQuota {
-			return []host.KeptQuota{agyReading("4", c.t, agyPool("Gemini", 50, c.t.Add(3*time.Hour)))}
 		},
 		http: func(req httpRequest) httpResponse {
 			reset := c.t.Add(3 * time.Hour)
@@ -303,10 +274,6 @@ func TestNotesNameAccounts(t *testing.T) {
 func TestStatusOrdersGroupsLikeThePage(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
 	h := standardHost(c)
-	h.agy = func() []host.KeptQuota {
-		reset := c.t.Add(3 * time.Hour)
-		return []host.KeptQuota{agyReading("4", c.t, agyPool("Claude & GPT", 100, reset), agyPool("Gemini", 50, reset))}
-	}
 	e, _ := newTestEngine(t, h, c)
 	e.poll(context.Background(), e.config(), c.t, "", false)
 
@@ -1204,30 +1171,23 @@ func TestPlansComeFromTheUsageResponseAndADailyProfile(t *testing.T) {
 // planWorld is an account whose paid plan can expire: an Antigravity
 // account with Google AI Pro, whose plan Magpie's account list gives, or a
 // Claude account with Max 5x, whose plan the OAuth profile gives. The
-// expired plan reports a fresh weekly quota and no 5-hour window.
+// expired Claude plan reports a fresh weekly quota and no 5-hour window;
+// Magpie reads no usage of the Antigravity account.
 type planWorld struct {
 	paid          bool
 	profileStatus int
 }
 
 // planHost serves the Codex account and the Antigravity account "4" of
-// world. Magpie lists the account's plan; its reading follows the plan.
+// world. Magpie lists the account's plan.
 func planHost(c *clock, world *planWorld) *fakeHost {
 	h := standardHost(c)
 	h.auths = []authEntry{h.auths[0], h.auths[4]}
-	weeklyReset := c.t.Add(40 * time.Hour)
 	h.accountsHook = func(auths []authEntry) {
 		auths[1].Plan = "Antigravity Starter Quota"
 		if world.paid {
 			auths[1].Plan = "Google AI Pro"
 		}
-	}
-	h.agy = func() []host.KeptQuota {
-		g := withWeekly(agyPool("Gemini", 100, c.t.Add(2*time.Hour)), "Gemini", 40, weeklyReset)
-		if !world.paid {
-			g = withWeekly(quota.RawGroup{Key: g.Key, SourceLabel: g.SourceLabel}, "Gemini", 100, c.t.Add(7*24*time.Hour))
-		}
-		return []host.KeptQuota{agyReading("4", c.t, g)}
 	}
 	return h
 }
@@ -1317,9 +1277,7 @@ func TestPlanChangeIsNotifiedInsteadOfQuotaAlerts(t *testing.T) {
 		t.Fatalf("plan %q, sent %v", agPlan(e), got)
 	}
 
-	// The plan expires: Magpie lists the new plan with the reading that
-	// has no 5-hour window, and the fresh weekly quota of the new plan is
-	// no recovery.
+	// The plan expires: Magpie lists the new plan.
 	world.paid = false
 	poll()
 	if got := sender.titles(); agPlan(e) != "Free" || len(got) != 1 || got[0] != "🎫 Antigravity · 套餐 Pro → Free" {
@@ -1348,9 +1306,8 @@ func TestPlanChangeIsNotifiedInsteadOfQuotaAlerts(t *testing.T) {
 		t.Fatalf("sent %v", got)
 	}
 
-	// The renewal brings back the old weekly quota, below the notice
-	// threshold, without a drop alert. The first delivery fails and is
-	// retried with the next query.
+	// The plan is renewed. The first delivery fails and is retried with
+	// the next query.
 	world.paid = true
 	sender.fail = true
 	poll()
@@ -1363,7 +1320,6 @@ func TestPlanChangeIsNotifiedInsteadOfQuotaAlerts(t *testing.T) {
 		t.Fatalf("retry: sent %v", got)
 	}
 
-	// Later alerts compare with the baseline of the new plan.
 	poll()
 	if got := sender.titles(); len(got) != 0 {
 		t.Fatalf("sent %v", got)

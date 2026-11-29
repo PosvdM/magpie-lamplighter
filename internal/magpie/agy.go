@@ -18,6 +18,9 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 )
 
+// agyCLI is Magpie's provider id of the agy-cli plugin.
+const agyCLI = "agy-cli"
+
 // The agy-cli plugin (@magpie-community/opencode-agy-cli-auth, read at
 // version 0.1.151 of magpie-community/plugins) runs the agy CLI on each
 // Google account. Magpie lists each account under logins.json with agent

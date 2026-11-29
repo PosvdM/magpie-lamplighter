@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -287,31 +288,33 @@ func TestLookupAgyCLI(t *testing.T) {
 	}
 }
 
-// Antigravity's quota is read only from Magpie: the provider has no Fetch,
-// and Fetch refuses it without sending anything.
-func TestAntigravityIsReadOnlyFromMagpie(t *testing.T) {
+// Magpie reads no usage of the Antigravity providers, and Lamplighter
+// sends Google nothing: Antigravity has no Fetch, Fetch refuses it without
+// sending anything, and its quota groups keep the keys of the history.
+func TestAntigravityUsageIsWithheld(t *testing.T) {
 	p := Lookup("agy-cli")
-	if !MagpieOnly(p) || p.Profile != nil || MagpieOnly(Lookup("claude")) || MagpieOnly(Lookup("codex")) {
-		t.Fatal("only Antigravity is read from Magpie alone")
+	if p.Fetch != nil || p.Profile != nil || Lookup("claude").Fetch == nil || Lookup("codex").Fetch == nil {
+		t.Fatal("only Antigravity has no quota query")
 	}
 	doer := &recordingDoer{body: "{}"}
 	if _, err := Fetch(context.Background(), p, doer, Credential{AccessToken: "tok"}, time.Now()); err == nil || doer.req.URL != "" {
 		t.Fatalf("Fetch of Antigravity: %v, sent %q", err, doer.req.URL)
 	}
-}
-
-func TestAntigravityPoolsKeepTheirGroupsAndWindowIDs(t *testing.T) {
-	cases := map[string]AntigravityPoolGroup{
-		"Gemini":         {Key: "antigravity:gemini-models", SourceLabel: "Gemini", FiveHour: "gemini-5h", Weekly: "gemini-weekly"},
-		" Claude  & GPT": {Key: "antigravity:claude-and-gpt-models", SourceLabel: "Claude / GPT", FiveHour: "3p-5h", Weekly: "3p-weekly"},
-		"Image Gen":      {Key: "antigravity:image-gen-models", SourceLabel: "Image Gen", FiveHour: "image-gen-5h", Weekly: "image-gen-weekly"},
-	}
-	for pool, want := range cases {
-		if got, ok := AntigravityPool(pool); !ok || got != want {
-			t.Errorf("%q: got %+v, want %+v", pool, got, want)
+	for _, id := range []string{"agy-cli", "agy-tui", "antigravity", " AGY-CLI "} {
+		if !UsageWithheld(id) {
+			t.Errorf("%q: Magpie withholds its usage", id)
 		}
 	}
-	if _, ok := AntigravityPool(" & "); ok {
-		t.Error("a pool without a name has no group")
+	for _, id := range []string{"codex", "claude", "", "agy"} {
+		if UsageWithheld(id) {
+			t.Errorf("%q: Magpie reads its usage", id)
+		}
+	}
+	want := []quota.RawGroup{
+		{Key: "antigravity:gemini-models", SourceLabel: "Gemini"},
+		{Key: "antigravity:claude-and-gpt-models", SourceLabel: "Claude / GPT"},
+	}
+	if !reflect.DeepEqual(p.Groups, want) {
+		t.Fatalf("groups %+v, want %+v", p.Groups, want)
 	}
 }

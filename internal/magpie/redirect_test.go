@@ -24,7 +24,7 @@ func TestGatewayClientFollowsNoRedirect(t *testing.T) {
 		w.Write([]byte(`{"data":[]}`))
 	}))
 	t.Cleanup(other.Close)
-	const pin = "agy-cli/ffeeddccbbaa9988"
+	const pin = "codex/1a2b3c4d5e6f7a8b"
 	for _, tc := range []struct {
 		route string
 		code  int
@@ -57,7 +57,7 @@ func TestGatewayClientFollowsNoRedirect(t *testing.T) {
 				case route == tc.route:
 					http.Redirect(w, r, other.URL+r.URL.RequestURI(), tc.code)
 				case route == "GET /v1/magpie/accounts":
-					w.Write([]byte(accountsWithPlansJSON))
+					w.Write([]byte(accountsOnJSON))
 				case route == "GET /v1/magpie/quotas":
 					w.Write([]byte(`{"data":[]}`))
 				default:

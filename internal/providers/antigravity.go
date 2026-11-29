@@ -1,16 +1,18 @@
 package providers
 
 import (
-	"regexp"
 	"strings"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/models"
+	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 )
 
-// Antigravity's quota is read only from Magpie, which has the agy-cli plugin
-// run the official agy CLI's /usage; Lamplighter sends no request to Google.
-// The provider therefore has no Fetch, and package magpie converts the
-// plugin's windows with AntigravityPool.
+// Magpie does not read Antigravity's usage (UsageWithheld), and
+// Lamplighter sends Google no request, so the provider has no Fetch: its
+// accounts are only ignited through Magpie's gateway. Their quota groups
+// (Groups) keep the keys of the readings Magpie once gave, so the history,
+// the events, the ignition state and the settings (hidden_groups, ignition
+// groups) of the groups still match.
 var antigravity = &Provider{
 	ID: "antigravity",
 	// Magpie serves Antigravity accounts through the agy-cli plugin
@@ -37,6 +39,10 @@ var antigravity = &Provider{
 		// The Claude / GPT group is much smaller than the Gemini one, so only
 		// Gemini is ignited unless groups says otherwise.
 		DefaultGroups: []string{"Gemini"},
+	},
+	Groups: []quota.RawGroup{
+		{Key: "antigravity:gemini-models", SourceLabel: "Gemini"},
+		{Key: "antigravity:claude-and-gpt-models", SourceLabel: "Claude / GPT"},
 	},
 }
 
@@ -71,49 +77,4 @@ func antigravityCandidates(groupLabel string, available []string) []string {
 		)...)
 	}
 	return out
-}
-
-// AntigravityPoolGroup is the quota group and window IDs of one Antigravity
-// quota pool.
-type AntigravityPoolGroup struct {
-	// Key is the group key without the provider prefix, such as
-	// "antigravity:gemini-models".
-	Key string
-	// SourceLabel names the group, such as "Gemini" or "Claude / GPT".
-	SourceLabel string
-	// FiveHour and Weekly are the IDs of the pool's 5-hour and 7-day
-	// windows.
-	FiveHour, Weekly string
-}
-
-var poolSlug = regexp.MustCompile(`[^a-z0-9]+`)
-
-// AntigravityPool returns the quota group of the pool that the agy-cli
-// plugin names pool: Google's group name without " models", with " and "
-// written " & ", such as "Gemini" or "Claude & GPT". The keys and window
-// IDs of Gemini and Claude & GPT are those of the history and the settings
-// (hidden_groups, ignition groups); another pool gets a key and IDs made
-// from its name. ok is false for an empty pool name.
-func AntigravityPool(pool string) (g AntigravityPoolGroup, ok bool) {
-	name := strings.Join(strings.Fields(pool), " ")
-	slug := func(s string) string {
-		return strings.Trim(poolSlug.ReplaceAllString(strings.ToLower(s), "-"), "-")
-	}
-	// The key keeps Google's group name: "Claude and GPT models" gives
-	// "claude-and-gpt-models".
-	base := slug(strings.ReplaceAll(name, "&", " and "))
-	if slug(name) == "" {
-		return AntigravityPoolGroup{}, false
-	}
-	g = AntigravityPoolGroup{Key: "antigravity:" + base + "-models", SourceLabel: name}
-	ids := base
-	switch strings.ToLower(name) {
-	case "gemini":
-		g.SourceLabel, ids = "Gemini", "gemini"
-	case "claude & gpt":
-		// Google's buckets of this pool are "3p-5h" and "3p-weekly".
-		g.SourceLabel, ids = "Claude / GPT", "3p"
-	}
-	g.FiveHour, g.Weekly = ids+"-5h", ids+"-weekly"
-	return g, true
 }

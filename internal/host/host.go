@@ -121,37 +121,12 @@ type Credential struct {
 // Lamplighter groups. Magpie sends no request to read it. The groups and
 // windows use the keys and IDs of the provider's own Fetch, such as
 // "claude:main" and quota.WindowFiveHour, so that they update the same
-// windows; a window the active query has not reported is ignored. An
-// Antigravity reading uses the keys and IDs of providers.AntigravityPool.
+// windows; a window the active query has not reported is ignored.
 type KeptQuota struct {
 	Pin    string
 	Groups []quota.RawGroup
 	// ReadAt is when Magpie took the reading.
 	ReadAt time.Time
-	// Active is set on a reading Magpie made of the whole account: a
-	// group missing from it, other than one of Unread, no longer exists,
-	// and the engine applies each of Groups as an active query. Only an
-	// Antigravity reading is active; it has at least one group.
-	Active bool
-	// Unread lists the keys of the groups of an active reading that the
-	// account still has but that the reading gave no figure for, such as
-	// an Antigravity pool agy shows as "Limits not available". The engine
-	// leaves them as they are.
-	Unread []string
-	// Plan is the plan Magpie's account list gave the account of an
-	// active reading when the reading was read, "" when it gave none. The
-	// engine records it before it applies the reading.
-	Plan string
-	// PlanAt is when the host began to read the account list Plan comes
-	// from. The engine records Plan only when no later list has given
-	// the account a plan.
-	PlanAt time.Time
-	// Reread is set on a card RefreshKept read from the kept quota after
-	// the refresh's own card of the account did not convert: a reading
-	// newer than the one before the refresh, which the refresh did not
-	// answer. It shows the quota and counts as a refresh that worked, but
-	// confirms no ignition.
-	Reread bool
 }
 
 // ModelRequest is one ignition request through the Magpie gateway.
@@ -198,8 +173,7 @@ type Host interface {
 	// and the fallback for an account whose token has expired.
 	KeptQuotas(ctx context.Context) ([]KeptQuota, error)
 	// RefreshQuota asks Magpie to read one account's quota again. For
-	// Claude this runs Claude Code's /usage, and for Antigravity agy's
-	// /usage, so callers limit it.
+	// Claude this runs Claude Code's /usage, so callers limit it.
 	RefreshQuota(ctx context.Context, pin string) error
 	// Models lists the model ids the gateway serves.
 	Models(ctx context.Context) ([]string, error)
@@ -235,52 +209,16 @@ type IdentityChecker interface {
 // KeptRefresher is implemented by a Host whose RefreshQuota answers the
 // account's quota card: RefreshKept is RefreshQuota that also returns
 // that card as a KeptQuota, so that the caller need not read KeptQuotas
-// again; a card it read from the kept quota in its place is marked
-// KeptQuota Reread. found is false when the answer has no card of the account to
-// use, as when the call failed before the refresh was answered; the error
-// is the one RefreshQuota returns, and a card can come with an error that
+// again, or a newer card it read from the kept quota in its place. found
+// is false when the answer has no card of the account to use, as when the
+// call failed before the refresh was answered; the error is the one
+// RefreshQuota returns, and a card can come with an error that
 // says the reading is not new.
 type KeptRefresher interface {
 	RefreshKept(ctx context.Context, pin string) (kept KeptQuota, found bool, err error)
-}
-
-type confirmingKey struct{}
-
-// ConfirmingIgnition marks ctx as that of a RefreshQuota or RefreshKept
-// that confirms an ignition. The engine sends at most a few such refreshes
-// per ignition, so a host may let them through within the refresh gap of
-// an account whose quota it reads only when asked.
-func ConfirmingIgnition(ctx context.Context) context.Context {
-	return context.WithValue(ctx, confirmingKey{}, true)
-}
-
-// IsConfirmingIgnition reports whether ctx was marked by ConfirmingIgnition.
-func IsConfirmingIgnition(ctx context.Context) bool {
-	v, _ := ctx.Value(confirmingKey{}).(bool)
-	return v
 }
 
 // ErrRefreshLimited is the error of a RefreshQuota or RefreshKept that a
 // host refused without sending the refresh, because the account's quota
 // was refreshed too recently.
 var ErrRefreshLimited = errors.New("额度刷新过于频繁")
-
-type sendingKey struct{}
-
-// WithRefreshSending returns ctx for a RefreshQuota or RefreshKept that
-// calls sending right before the host sends the refresh, with the time
-// the host counts its refresh gap from. An error of sending stops the
-// refresh unsent, and RefreshQuota or RefreshKept returns that error.
-func WithRefreshSending(ctx context.Context, sending func(at time.Time) error) context.Context {
-	return context.WithValue(ctx, sendingKey{}, sending)
-}
-
-// RefreshSending is called by a host right before it sends the refresh
-// of a RefreshQuota or RefreshKept with ctx, at at; see
-// WithRefreshSending. It returns nil for a ctx without one.
-func RefreshSending(ctx context.Context, at time.Time) error {
-	if sending, _ := ctx.Value(sendingKey{}).(func(time.Time) error); sending != nil {
-		return sending(at)
-	}
-	return nil
-}

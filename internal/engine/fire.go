@@ -15,6 +15,7 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/notify"
 	"github.com/PosvdM/magpie-lamplighter/internal/providers"
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
+	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
 // maxCandidates limits how many models one ignition tries.
@@ -55,10 +56,11 @@ type TargetView struct {
 	// BlockedUntil is its reset, zero when unknown.
 	BlockedWindow string    `json:"blocked_window,omitempty"`
 	BlockedUntil  time.Time `json:"blocked_until,omitempty"`
-	// Confirming is set while an ignition request has been sent and its
-	// window is still to be confirmed (magpieConfirms); the target has no
-	// next ignition meanwhile and cannot be ignited.
-	Confirming bool `json:"confirming,omitempty"`
+	// UsageWithheld marks a target of an account whose usage Magpie
+	// withholds (Cred.usageWithheld): it has no reading, so Reset is zero
+	// and Rolling false, and NextDue comes from the last success
+	// (withheldReset).
+	UsageWithheld bool `json:"usage_withheld,omitempty"`
 }
 
 type target struct {
@@ -107,20 +109,36 @@ func groupIgnitable(cfg config.Config, provider, sourceLabel string) bool {
 }
 
 // ignitionTarget reports whether group is an ignition target under cfg: it
-// has a 5-hour window and groupIgnitable accepts it. ignition.enabled is
-// checked by the callers: a manual ignition ignores it. Automatic and
-// manual ignition, the admission of each automatic request (admit) and the
+// has a 5-hour window, or is a group of an account whose usage Magpie
+// withholds, and groupIgnitable accepts it. ignition.enabled is checked by
+// the callers: a manual ignition ignores it. Automatic and manual
+// ignition, the admission of each automatic request (admit) and the
 // magpie_warmup list of the status all use this rule.
 func ignitionTarget(cfg config.Config, group *GroupView) bool {
 	if !groupIgnitable(cfg, group.Provider, group.SourceLabel) {
 		return false
 	}
 	_, ok := group.fiveHour()
-	return ok
+	return ok || group.withheld
 }
 
-// collectTargets returns the groups that have a 5-hour window and ignition
-// enabled.
+// withheldReset is when the 5-hour window of a target of an account whose
+// usage Magpie withholds ends, as far as Lamplighter can tell without a
+// reading: 5 hours after its last successful ignition, zero when it has
+// none. Schedule.DueAt then ignites it at the start of the daily hours and
+// again once 5 hours have passed since the last success. A window the
+// user started with a request of their own is not seen: the target is
+// ignited all the same.
+func withheldReset(ts *store.TargetState) time.Time {
+	if ts.LastSuccessEpoch <= 0 {
+		return time.Time{}
+	}
+	return epochTime(ts.LastSuccessEpoch).Add(quota.FiveHours)
+}
+
+// collectTargets returns the groups that are ignition targets
+// (ignitionTarget). The reset of a target of an account whose usage Magpie
+// withholds is withheldReset.
 func (e *Engine) collectTargets(cfg config.Config) []target {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -133,7 +151,11 @@ func (e *Engine) collectTargets(cfg config.Config) []target {
 		w, _ := group.fiveHour()
 		snapshot := *group
 		snapshot.Windows = append([]WindowView(nil), group.Windows...)
-		out = append(out, target{group: snapshot, cred: cred, reset: w.Reset, source: string(w.Source)})
+		t := target{group: snapshot, cred: cred, reset: w.Reset, source: string(w.Source)}
+		if group.withheld && e.state != nil {
+			t.reset = withheldReset(e.state.Target(group.Key))
+		}
+		out = append(out, t)
 	}
 	sortTargets(out)
 	return out
@@ -155,7 +177,7 @@ func (e *Engine) nextDue(cfg config.Config) time.Time {
 	now := e.now()
 	var next time.Time
 	for _, t := range e.collectTargets(cfg) {
-		if e.credentialBlocked(t.cred.AuthIndex) || e.confirmPending(t.group.Key) {
+		if e.credentialBlocked(t.cred.AuthIndex) {
 			continue
 		}
 		due := schedule.DueAt(e.state.Target(t.group.Key), t.reset, now)
@@ -197,7 +219,11 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 			LastError:           ts.LastError,
 			ConsecutiveFailures: ts.ConsecutiveFailures,
 			CircuitReason:       ts.CircuitReason,
-			Confirming:          e.confirmPending(t.group.Key),
+			UsageWithheld:       t.group.withheld,
+		}
+		if view.UsageWithheld {
+			// No reading tells the window's reset.
+			view.Reset, view.Rolling = time.Time{}, false
 		}
 		if until := epochTime(ts.CircuitOpenUntilEpoch); until.After(now) {
 			view.CircuitUntil = until
@@ -205,7 +231,7 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 		if w, blocked := exhaustedWindow(t.group, now); blocked {
 			view.BlockedWindow = quota.ShortLabel(w.Label)
 			view.BlockedUntil = w.Reset
-		} else if cfg.Ignition.Enabled && !e.credentialBlocked(t.cred.AuthIndex) && !view.Confirming {
+		} else if cfg.Ignition.Enabled && !e.credentialBlocked(t.cred.AuthIndex) {
 			view.NextDue = schedule.DueAt(ts, t.reset, now)
 		}
 		views = append(views, view)
@@ -239,10 +265,6 @@ func (e *Engine) performDue(ctx context.Context, cfg config.Config) bool {
 		// A rejected credential or a disabled account waits for a new
 		// credential; see credentialBlocked.
 		if e.credentialBlocked(t.cred.AuthIndex) {
-			continue
-		}
-		// The last ignition is still being confirmed (confirmByRefresh).
-		if e.confirmPending(t.group.Key) {
 			continue
 		}
 		due := schedule.DueAt(e.state.Target(t.group.Key), t.reset, now)
@@ -418,14 +440,10 @@ func overrideID(override string, cred *Cred) string {
 // igniteTarget sends the ignition request, confirms it and records the
 // outcome. It returns the error shown for a manual ignition.
 //
-// The ignition of an account whose quota is read only from Magpie
-// (Antigravity) ends before its confirmation: confirmMagpie leaves it to
-// the background worker and the loop (confirmStep), and igniteTarget
-// returns ErrIgnitionPending without recording an outcome.
+// The ignition of an account whose usage Magpie withholds has no reading
+// to confirm it: a request the gateway answered and that ended normally,
+// or that the output window cut short (executeStream), is a success.
 func (e *Engine) igniteTarget(ctx context.Context, cfg config.Config, t target, manual bool) error {
-	if e.confirmPending(t.group.Key) {
-		return errConfirmBusy
-	}
 	ts := e.state.Target(t.group.Key)
 	start := e.now()
 	ts.LastAttemptEpoch = float64(start.UnixNano()) / 1e9
@@ -466,35 +484,23 @@ func (e *Engine) igniteTarget(ctx context.Context, cfg config.Config, t target, 
 		if resp.sentAt.After(base.start) {
 			base.start = resp.sentAt
 		}
-		base.end = e.now()
-		if providers.MagpieOnly(providers.Lookup(t.group.Provider)) {
-			err = e.confirmMagpie(t, base, model, fingerprint, manual)
-		} else {
+		if !t.group.withheld {
 			err = e.confirm(ctx, cfg, t, base, resp.ModelResponse, manual)
 		}
-	}
-	if errors.Is(err, ErrIgnitionPending) {
-		return err
 	}
 	if errors.Is(err, host.ErrIdentity) {
 		// An unconfirmed sign-in has no fingerprint to wait on; the first
 		// confirmed sign-in counts as changed (noteFingerprint).
 		fingerprint = ""
 	}
-	return e.finishIgnition(ctx, cfg, t, manual, model, fingerprint, time.Time{}, err)
+	return e.finishIgnition(ctx, cfg, t, manual, model, fingerprint, err)
 }
 
 // finishIgnition records the outcome of the ignition of t: err is the
-// error of its request or confirmation, nil for a confirmed window. It
+// error of its request or confirmation, nil for a confirmed window, or for
+// an account whose usage Magpie withholds a request that worked. It
 // returns the error shown for a manual ignition.
-//
-// sent is when the request that worked was sent, for an ignition
-// confirmed after igniteTarget returned (confirmMagpie), zero for one
-// confirmed at once. A success ends the account's credential problem
-// only when the request was sent after the problem was last found
-// (store.CredentialState FailedAt): another ignition of the account can
-// find a problem while this one waits for its confirmation.
-func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target, manual bool, model, fingerprint string, sent time.Time, err error) error {
+func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target, manual bool, model, fingerprint string, err error) error {
 	ts := e.state.Target(t.group.Key)
 	schedule := e.schedule(cfg)
 	now := e.now()
@@ -586,22 +592,24 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 	}
 	ignite.RecordSuccess(ts, model, now)
 	e.dirty = true
-	if sent.IsZero() || e.sentAfterProblem(t.cred, sent) {
-		e.noteCredentialOK(ctx, t.cred, sourceIgnite)
-	} else {
-		e.logf("info", "%s：点火请求早于账号最近一次发现的凭证问题，凭证问题保持", t.group.Label)
+	e.noteCredentialOK(ctx, t.cred, sourceIgnite)
+	kind := "ignite"
+	if manual {
+		kind = "ignite_manual"
+	}
+	params := map[string]string{"model": model}
+	if t.group.withheld {
+		// No reading tells the reset of the window it started.
+		e.addEventDetail("info", kind, t.group.Key, t.group.Label, model,
+			fmt.Sprintf("%s 点火成功（%s）", t.group.Label, model), params)
+		return nil
 	}
 	resetText := "未知"
-	params := map[string]string{"model": model}
 	if group, ok := e.group(t.group.Key); ok {
 		if w, ok := group.fiveHour(); ok && !w.Reset.IsZero() {
 			resetText = w.Reset.In(cfg.Location()).Format("01/02 15:04:05")
 			params["reset"] = eventTime(w.Reset)
 		}
-	}
-	kind := "ignite"
-	if manual {
-		kind = "ignite_manual"
 	}
 	e.addEventDetail("info", kind, t.group.Key, t.group.Label,
 		fmt.Sprintf("%s · 下次重置 %s", model, resetText),
@@ -834,9 +842,8 @@ func truncateText(text string, n int) string {
 // replace.
 type ignitionBase struct {
 	// start is the start of the ignition until execute returns, then when
-	// the request that worked entered OpenModelStream; end is when its
-	// response ended (execute returned), zero until then.
-	start, end time.Time
+	// the request that worked entered OpenModelStream.
+	start time.Time
 	// oldReset is the reset of a window that had ended or not started at
 	// start (a past reset or a rolling placeholder), zero otherwise. A
 	// reading with this reset still describes that window.
@@ -861,8 +868,7 @@ func (e *Engine) ignitionBase(key string, start time.Time) ignitionBase {
 // reset read after the ignition request was sent (base.start), other than
 // base.oldReset. The time of the reading counts, not when it was applied:
 // Magpie's kept quota can hold a reading taken before the request and
-// handed over after it. An account read only from Magpie is confirmed by
-// the card of a refresh instead (confirmByRefresh).
+// handed over after it.
 func (e *Engine) confirmed(key string, base ignitionBase, now time.Time) bool {
 	group, ok := e.group(key)
 	if !ok {
@@ -882,7 +888,8 @@ func (e *Engine) confirmed(key string, base ignitionBase, now time.Time) bool {
 // the new reset in their headers, which Magpie's gateway writes back. The
 // gateway does not pass on Codex's x-codex-* headers: for Codex, and when
 // the headers carry no new window, the credential is queried actively.
-// Antigravity is confirmed by confirmMagpie. The queries of a manual ignition
+// An account whose usage Magpie withholds is not confirmed (igniteTarget).
+// The queries of a manual ignition
 // leave the credential state alone, like its failure. A stop or an ended
 // ctx before the window is confirmed returns context.Canceled, also when
 // it cuts a query short.

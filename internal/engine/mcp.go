@@ -137,6 +137,10 @@ func matchesAccount(a AccountStatus, index int, label, filter string, emails *st
 
 // credentialInvalid reports whether the provider rejects the account's
 // credential: a confirmed problem, or a failed query that says so.
+// withheldNote says why the MCP tools give an account whose usage Magpie
+// withholds (AccountStatus UsageWithheld) no quota figures.
+const withheldNote = "Magpie does not read Antigravity usage (since Magpie v0.1.5042), so this account has no quota figures: its remaining quota is unknown, neither 0% nor 100%. It is still ignited."
+
 func credentialInvalid(a AccountStatus) bool {
 	return a.CredentialProblem == failure.ReasonAuth || safeQueryError(a) == "credential authentication failed"
 }
@@ -383,7 +387,17 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 			group.Accounts = append(group.Accounts, account)
 		}
 		if !hasWindows {
-			withoutWindows = append(withoutWindows, map[string]any{"account": label, "provider": a.Provider, "plan": a.Plan, "weight": weight, "credential_invalid": credentialInvalid(a), "account_suspended": a.CredentialProblem == failure.ReasonSuspended, "recent_error": safeQueryError(a)})
+			row := map[string]any{"account": label, "provider": a.Provider, "plan": a.Plan, "weight": weight, "credential_invalid": credentialInvalid(a), "account_suspended": a.CredentialProblem == failure.ReasonSuspended, "recent_error": safeQueryError(a)}
+			if a.UsageWithheld {
+				var next time.Time
+				for _, g := range a.Groups {
+					if due := targets[g.Key].NextDue; !due.IsZero() && (next.IsZero() || due.Before(next)) {
+						next = due
+					}
+				}
+				row["usage_withheld"], row["usage_note"], row["next_ignition"] = true, withheldNote, describeTime(next, s.Now)
+			}
+			withoutWindows = append(withoutWindows, row)
 		}
 	}
 	for _, g := range groups {
@@ -688,6 +702,12 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 		for id := range selected {
 			auth = id
 		}
+		for _, a := range s.Accounts {
+			if a.AuthIndex == auth && a.UsageWithheld {
+				// Nothing to refresh: no command, and no use of the limit.
+				return map[string]any{"ok": true, "skipped": []any{map[string]any{"account": selected[auth], "reason": withheldNote}}, "as_of": describeTime(s.Now, s.Now)}, nil
+			}
+		}
 	}
 	b.mu.Lock()
 	e := b.engine
@@ -719,15 +739,23 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 	}
 	select {
 	case result := <-cmd.reply:
-		if errors.Is(result.err, ErrRefreshQueued) {
-			// Magpie is still reading an Antigravity account; the reading
-			// shows in list_quotas when it comes.
-			return map[string]any{"ok": true, "queued": true, "message": ErrRefreshQueued.Error(), "as_of": describeTime(e.now(), e.now())}, nil
-		}
 		if result.err != nil {
 			return map[string]any{"ok": false, "error": redact.Text(refreshReason(result.err))}, nil
 		}
-		return map[string]any{"ok": true, "as_of": describeTime(e.now(), e.now())}, nil
+		out := map[string]any{"ok": true, "as_of": describeTime(e.now(), e.now())}
+		if auth == "" {
+			// The accounts whose usage Magpie withholds were not refreshed.
+			skipped := []any{}
+			for i, label := range accountLabels(s.Accounts) {
+				if s.Accounts[i].UsageWithheld {
+					skipped = append(skipped, map[string]any{"account": label, "reason": withheldNote})
+				}
+			}
+			if len(skipped) > 0 {
+				out["skipped"] = skipped
+			}
+		}
+		return out, nil
 	case <-ctx.Done():
 		return nil, errors.New("Refresh wait timed out or was canceled; queued work may still complete")
 	case <-e.stopCh:

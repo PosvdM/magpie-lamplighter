@@ -125,8 +125,8 @@ func (h *Host) accountLogin(account host.Account) (string, savedLogin, error) {
 // Credential reads the credential of a Codex or Claude account from
 // logins.json, with the proxy Magpie uses for it. Tokens are never
 // refreshed here; one past its expiry is returned with Expired set. An
-// agy-cli account has no credential: its quota comes from Magpie's quota
-// cards alone, and its sign-in is only confirmed (ConfirmIdentity).
+// agy-cli account has no credential: Lamplighter reads no quota of it,
+// and its sign-in is only confirmed (ConfirmIdentity).
 func (h *Host) Credential(ctx context.Context, account host.Account) (host.Credential, error) {
 	provider, l, err := h.accountLogin(account)
 	if err != nil {

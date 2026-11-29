@@ -11,8 +11,8 @@ import (
 
 // googleWordsFile lists what a request to Google needs, which no source
 // may name; scripts/check-dist.mjs checks the built programs with it.
-// Lamplighter reads Antigravity only from Magpie, whose agy-cli plugin
-// runs the official agy CLI, and sends Google nothing.
+// Lamplighter reaches Antigravity only through Magpie's gateway, whose
+// agy-cli plugin runs the official agy CLI, and sends Google nothing.
 const googleWordsFile = "testdata/google-words.txt"
 
 // googleWords reads googleWordsFile as one case-insensitive pattern.

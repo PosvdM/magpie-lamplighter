@@ -24,15 +24,13 @@ import (
 )
 
 // agyGateway is a fake Magpie gateway serving one agy-cli account: its
-// account list, its quota card, refreshes of the card, the model list and
-// ignition requests. A refresh after an ignition reads the window the
-// ignition started.
+// account list, the model list and ignition requests. Its quota routes
+// answer the card an older Magpie gave the account, which Lamplighter is
+// not to read nor refresh.
 type agyGateway struct {
 	*httptest.Server
-	mu        sync.Mutex
-	readAt    time.Time
-	ignitedAt time.Time
-	requests  []string
+	mu       sync.Mutex
+	requests []string
 }
 
 const agyEgressUser = "c@example.com"
@@ -44,7 +42,7 @@ func agyEgressPin() string {
 }
 
 func newAgyGateway(t *testing.T) *agyGateway {
-	g := &agyGateway{readAt: time.Now().Add(-20 * time.Minute)}
+	g := &agyGateway{}
 	pin := agyEgressPin()
 	id := strings.TrimPrefix(pin, "agy-cli/")
 	g.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,29 +51,22 @@ func newAgyGateway(t *testing.T) *agyGateway {
 		g.requests = append(g.requests, r.Method+" "+r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		card := func() string {
-			used, reset := 0.0, g.readAt.Add(-time.Minute)
-			if !g.ignitedAt.IsZero() {
-				used, reset = 0.5, g.ignitedAt.Add(5*time.Hour)
-			}
+			readAt := time.Now().Add(-20 * time.Minute)
 			b, _ := json.Marshal(map[string]any{"data": []any{map[string]any{
-				"provider": "agy-cli", "kind": "subscription", "user": agyEgressUser, "readAt": g.readAt.UTC().Format(time.RFC3339Nano),
-				"windows": []any{map[string]any{"name": "Gemini · 5 hours", "used": used, "resetsAt": reset.UTC().Format(time.RFC3339), "pool": "Gemini"}},
+				"provider": "agy-cli", "kind": "subscription", "user": agyEgressUser, "readAt": readAt.UTC().Format(time.RFC3339Nano),
+				"windows": []any{map[string]any{"name": "Gemini · 5 hours", "used": 10, "resetsAt": readAt.Add(time.Hour).UTC().Format(time.RFC3339), "pool": "Gemini"}},
 			}}})
 			return string(b)
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/magpie/accounts":
 			fmt.Fprintf(w, `{"object":"list","data":[{"provider":"agy-cli","id":%q,"pin":%q,"kind":"account","label":%q,"user":%q,"plan":"Google AI Pro","on":true}]}`, id, pin, agyEgressUser, agyEgressUser)
-		case "GET /v1/magpie/quotas":
-			io.WriteString(w, card())
-		case "POST /v1/magpie/quotas/refresh":
-			g.readAt = time.Now()
+		case "GET /v1/magpie/quotas", "POST /v1/magpie/quotas/refresh":
 			io.WriteString(w, card())
 		case "GET /v1/models":
 			io.WriteString(w, `{"object":"list","data":[{"id":"agy-cli/gemini-3.5-flash","owned_by":"agy-cli"}]}`)
 		case "POST /v1/chat/completions":
 			io.Copy(io.Discard, r.Body)
-			g.ignitedAt = time.Now()
 			w.Header().Set("Content-Type", "text/event-stream")
 			io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}\n\n"+
 				"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
@@ -186,7 +177,7 @@ func useGatewayGuard(t *testing.T, allowed string) *egressGuard {
 // other address, through the gateway client, package egress or Go's
 // default transport; every connection of the gateway client goes to
 // MAGPIE_ADDR. The test runs Magpie's real Host and the engine's real
-// egress; it waits magpieConfirmAfter for the confirmation.
+// egress. Neither reads nor refreshes the account's quota.
 func TestAgyAccountReachesOnlyMagpie(t *testing.T) {
 	for _, v := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy", "NO_PROXY", "no_proxy"} {
 		t.Setenv(v, "")
@@ -221,30 +212,21 @@ func TestAgyAccountReachesOnlyMagpie(t *testing.T) {
 	if fp, err := e.host.(*magpie.Host).ConfirmIdentity(ctx, hostAccount(&Cred{AuthIndex: pin, HostProvider: "agy-cli"})); err != nil || fp == "" {
 		t.Fatalf("ConfirmIdentity = %q, %v", fp, err)
 	}
-	// A scheduled round reads the sign-in and Magpie's stale reading, and
-	// the worker has Magpie refresh it.
+	// A scheduled round reads the sign-in, and neither the kept quota nor
+	// a manual refresh reads or refreshes the account's.
 	e.poll(ctx, e.config(), time.Now(), "", false)
-	workAgy(e)
-	if gateway.sent("POST /v1/magpie/quotas/refresh") != 1 || e.creds[pin] == nil {
-		t.Fatalf("requests %v", gateway.requests)
-	}
-	// A manual refresh, through a host without the last refresh's gap.
-	e.host = newHost()
+	e.pollKept(ctx)
 	if err := manualRefresh(e, pin); err != nil {
 		t.Fatalf("manual refresh: %v", err)
 	}
-	// The 5-hour window has ended: ignition confirms the sign-in, sends
-	// the request through the gateway, and confirms the window with a
-	// refresh.
-	e.performDue(ctx, e.config())
-	key := agyTarget(t, e).group.Key
-	if gateway.sent("POST /v1/chat/completions") != 1 || !e.confirmPending(key) {
-		t.Fatalf("requests %v, events %+v", gateway.requests, e.Status().Events)
+	if gateway.sent("POST /v1/magpie/quotas/refresh") != 0 || e.creds[pin] == nil || e.state.Groups[agyTarget(t, e).group.Key] != nil {
+		t.Fatalf("requests %v", gateway.requests)
 	}
-	time.Sleep(magpieConfirmAfter + 300*time.Millisecond)
-	workAgy(e)
-	if e.confirmPending(key) || len(eventsOf(e, "ignite")) != 1 {
-		t.Fatalf("not confirmed: requests %v, events %+v", gateway.requests, e.Status().Events)
+	// The account was never ignited: ignition confirms the sign-in and
+	// sends the request through the gateway, whose answer is the success.
+	e.performDue(ctx, e.config())
+	if gateway.sent("POST /v1/chat/completions") != 1 || len(eventsOf(e, "ignite")) != 1 {
+		t.Fatalf("requests %v, events %+v", gateway.requests, e.Status().Events)
 	}
 	if refused := guard.addrs(); len(refused) != 0 {
 		t.Fatalf("requests to %v", refused)

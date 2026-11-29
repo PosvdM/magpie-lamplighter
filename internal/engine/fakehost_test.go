@@ -13,7 +13,6 @@ import (
 
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/providers"
-	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 )
 
 // authEntry is an account the fake host lists. AuthIndex is its pin, and
@@ -99,30 +98,6 @@ func credentialFromFile(raw string) host.Credential {
 
 // fingerprintOf is the fingerprint of the credential in raw.
 func fingerprintOf(raw json.RawMessage) string { return credentialFromFile(string(raw)).Fingerprint }
-
-// agyReading is Magpie's reading of the agy-cli account pin, read at
-// readAt, as package magpie converts it.
-func agyReading(pin string, readAt time.Time, groups ...quota.RawGroup) host.KeptQuota {
-	return host.KeptQuota{Pin: pin, Groups: groups, ReadAt: readAt, Active: true}
-}
-
-// agyPool is the group of an Antigravity pool, such as "Gemini" or
-// "Claude & GPT", with a 5-hour window of remaining percent that resets at
-// reset.
-func agyPool(pool string, remaining float64, reset time.Time) quota.RawGroup {
-	g, _ := providers.AntigravityPool(pool)
-	return quota.RawGroup{Key: g.Key, SourceLabel: g.SourceLabel, Windows: []quota.Window{
-		{ID: g.FiveHour, Label: quota.LabelFiveHour, Remaining: remaining, Reset: reset, Period: quota.FiveHours},
-	}}
-}
-
-// withWeekly adds the 7-day window of the pool of g, with remaining percent
-// and reset.
-func withWeekly(g quota.RawGroup, pool string, remaining float64, reset time.Time) quota.RawGroup {
-	p, _ := providers.AntigravityPool(pool)
-	g.Windows = append(append([]quota.Window(nil), g.Windows...), quota.Window{ID: p.Weekly, Label: quota.LabelSevenDay, Remaining: remaining, Reset: reset, Period: quota.SevenDays})
-	return g
-}
 
 // logHost records the log lines of the engine.
 type logHost struct {
