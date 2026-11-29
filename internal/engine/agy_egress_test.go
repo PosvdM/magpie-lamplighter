@@ -203,6 +203,10 @@ func TestAgyAccountReachesOnlyMagpie(t *testing.T) {
 	cfg := config.Default()
 	cfg.Timezone = "Asia/Shanghai"
 	cfg.Ignition.Enabled = true
+	// The test runs on the real clock: ignition hours from 0:00 to 0:00
+	// the next day cover every time of day, so the ignition below is due
+	// whenever the test runs.
+	cfg.Ignition.StartHour, cfg.Ignition.EndHour = 0, 0
 	p := cfg.Provider("antigravity")
 	p.Monitor, p.Ignite = true, true
 	cfg.Providers["antigravity"] = p
