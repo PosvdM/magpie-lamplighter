@@ -451,7 +451,11 @@ test("the card note of an account whose usage Magpie withholds has its text in b
   assert.equal(vm.runInContext("I18N.zh.usage_withheld", ctx), "Magpie 不读取 Antigravity 的额度");
   assert.equal(vm.runInContext("I18N.en.usage_withheld", ctx), "Magpie doesn't read Antigravity quota");
   for (const lang of ["zh", "en"]) {
-    for (const key of ["usage_withheld_note", "withheld_due"]) assert.ok(vm.runInContext("I18N." + lang + "." + key, ctx), lang + " " + key);
+    for (const key of ["usage_withheld_note", "withheld_due", "ignite_confirm_withheld"]) assert.ok(vm.runInContext("I18N." + lang + "." + key, ctx), lang + " " + key);
+    // The confirmation of a manual ignition promises no new window.
+    const confirm = vm.runInContext("I18N." + lang + ".ignite_confirm_withheld", ctx);
+    assert.ok(confirm.includes("{0}"), lang);
+    assert.doesNotMatch(confirm, lang === "zh" ? /会开始一个新的/ : /This starts/, lang);
     for (const key of ["refresh_queued", "refreshed_all_queued", "ignite_pending", "confirming", "confirming_note"]) {
       assert.equal(vm.runInContext("I18N." + lang + "." + key, ctx), undefined, lang + " " + key);
     }
@@ -3729,6 +3733,21 @@ test("Services lists the quota groups of each service to show, checked unless hi
   assert.deepEqual(shown("antigravity"), [["antigravity|Gemini", true], ["antigravity|Claude / GPT", true]]);
 });
 
+// Magpie reads no quota of a service with usage_withheld, so it has no
+// windows to hide: Services shows no quota groups for it, even with
+// entries in hidden_groups, which stay there without effect.
+test("a service whose usage Magpie withholds lists no quota groups to show", () => {
+  const accounts = [{ provider: "antigravity", usage_withheld: true, groups: [{ source_label: "Gemini" }, { source_label: "Claude / GPT" }] }];
+  const { ctx, boxes } = shownGroupsContext(accounts);
+  const hidden = { hidden_groups: ["antigravity|Claude / GPT", "antigravity|Gemini"] };
+  ctx.renderAllShownGroups(hidden, null);
+  assert.equal(boxes.antigravity.hidden, false);
+  ctx.providerList = () => [{ id: "antigravity", usage_withheld: true, groups: ["Gemini", "Claude / GPT"] }, { id: "claude" }, { id: "codex" }];
+  ctx.renderAllShownGroups(hidden, null);
+  assert.equal(boxes.antigravity.hidden, true);
+  assert.deepEqual(boxes.antigravity.list.inputs, []);
+});
+
 test("the shown groups save as hidden_groups, keeping hidden groups the page does not list", async () => {
   const box = (id, checked) => ({ type: "checkbox", name: "", checked, value: "on", attrs: { "data-shown-group": id },
     getAttribute(name) { return this.attrs[name] ?? null; }, hasAttribute(name) { return name in this.attrs; },
@@ -3900,6 +3919,7 @@ test("the shown groups have their text in both languages", () => {
 
 test("a target of an account whose usage Magpie withholds shows how it is scheduled and can be ignited", () => {
   const rows = saveNode("TBODY"), card = saveNode("DIV"), note = saveNode("P");
+  const asked = [];
   const element = (tag, attrs = {}, children = []) => {
     const node = saveNode(tag.toUpperCase(), attrs);
     if (attrs.text) node.textContent = attrs.text;
@@ -3916,10 +3936,14 @@ test("a target of an account whose usage Magpie withholds shows how it is schedu
     translate: (key, value) => value === undefined ? key : key + ": " + value,
     groupTitle: (key, label) => label, parseTime: () => null, badge: (kind, text) => element("span", { class: kind, text }),
     maskedNodes: text => [element("span", { text })], fmtDateTime: String, fmtDateTimeDay: String,
+    confirmed: (button, message) => { asked.push(message); return false; },
   });
   ctx.renderTargets();
   const buttons = rows.children.map(row => row.children[6].children[0]);
   assert.ok(buttons.every(button => !button.attrs.disabled));
+  // Its confirmation does not promise a new 5-hour window.
+  buttons.forEach(button => button.attrs.onclick());
+  assert.deepEqual(asked, ["ignite_confirm_withheld: Gemini", "ignite_confirm: Gemini"]);
   assert.equal(rows.children[0].children[5].textContent, "normalwithheld_due");
   // No reading gives the window's reset.
   assert.equal(rows.children[0].children[2].textContent, "—");

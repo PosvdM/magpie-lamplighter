@@ -316,6 +316,7 @@
       no_targets: "没有启用点火的额度组。",
       ignite_now: "立即点火",
       ignite_confirm: "立即向 {0} 发送一次点火请求？这会开始一个新的 5 小时窗口。",
+      ignite_confirm_withheld: "立即向 {0} 发送一次点火请求？Lamplighter 看不到 Antigravity 的窗口：5 小时窗口已经开始时，这次请求不会开始新窗口。",
       ignited: "{0} 点火成功",
       ev_ignite: "点火成功", ev_ignite_manual: "手动点火", ev_ignite_failed: "点火失败", ev_ignite_paused: "点火暂停", ev_model_refused: "模型被拒",
       ev_plan_change: "套餐变化", ev_notify: "已推送", ev_notify_failed: "推送失败", ev_codex_reset: "重置信号", ev_error: "错误",
@@ -509,6 +510,7 @@
       no_targets: "No quota group has ignition enabled.",
       ignite_now: "Ignite now",
       ignite_confirm: "Send an ignition request to {0} now? This starts a new 5-hour window.",
+      ignite_confirm_withheld: "Send an ignition request to {0} now? Lamplighter cannot see the Antigravity window: if a 5-hour window has already started, this request does not start a new one.",
       ignited: "{0} ignited",
       ev_ignite: "Ignited", ev_ignite_manual: "Manual ignition", ev_ignite_failed: "Ignition failed", ev_ignite_paused: "Ignition paused", ev_model_refused: "Model refused",
       ev_plan_change: "Plan changed", ev_notify: "Notified", ev_notify_failed: "Notification failed", ev_codex_reset: "Reset signal", ev_error: "Error",
@@ -1634,7 +1636,9 @@
     status.targets.forEach(function (t) {
       var st = targetStatus(t), title = groupTitle(t.key, t.label);
       var button = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: translate("ignite_now"), onclick: function () {
-        if (!confirmed(button, translate("ignite_confirm", title))) return;
+        // Lamplighter cannot see the window of an account whose usage Magpie
+        // withholds, so its confirmation promises no new window.
+        if (!confirmed(button, translate(t.usage_withheld ? "ignite_confirm_withheld" : "ignite_confirm", title))) return;
         runAction(button, API + "/ignite", { target: t.key }, translate("ignited", title));
       } });
       var next = parseTime(t.next_due), reset = parseTime(t.reset), last = parseTime(t.last_success);
@@ -4360,11 +4364,18 @@
   // One checkbox per quota group of p, checked while the group shows, or
   // while its edit in shownEdits shows it, with the value
   // "<provider>|<source label>" of hidden_groups. A service with a single
-  // group shows no checkboxes unless that group is hidden.
+  // group shows no checkboxes unless that group is hidden. A service whose
+  // usage Magpie withholds (usage_withheld) has no windows to hide, so it
+  // shows none; its entries stay in hidden_groups without effect.
   function renderShownGroups(p, hidden) {
     var box = document.querySelector("[data-shown-groups='" + p.id + "']");
     if (!box) return;
     var list = box.querySelector(".checks"), existing = new Map(), anyHidden = false;
+    if (p.usage_withheld) {
+      clear(list);
+      box.hidden = true;
+      return;
+    }
     Array.prototype.forEach.call(list.querySelectorAll("[data-shown-group]"), function (input) { existing.set(input.getAttribute("data-shown-group"), input); });
     clear(list);
     var names = shownGroupChoices(p, hidden);
