@@ -178,14 +178,13 @@ func TestKeptQuotasSkipsABadCard(t *testing.T) {
 
 // agyKeptJSON and agyRefreshJSON are an agy-cli card of GET ?kept=1 and
 // of POST /v1/magpie/quotas/refresh, as Magpie gave them before v0.1.5042.
-const (
-	agyKeptJSON = `{"provider":"agy-cli","kind":"subscription","user":"c@example.com","plan":"Google AI Pro","readAt":"2026-11-21T07:58:00Z","windows":[
+const agyKeptJSON = `{"provider":"agy-cli","kind":"subscription","user":"c@example.com","plan":"Google AI Pro","readAt":"2026-11-21T07:58:00Z","windows":[
  {"name":"Gemini · 5 hours","used":0.000123,"remaining":99.999877,"resetsAt":"2026-11-21T10:00:00Z","pool":"Gemini"},
  {"name":"Claude & GPT · 5 hours","used":40,"remaining":60,"resetsAt":"2026-11-21T11:00:00Z","pool":"Claude & GPT"}]}`
-	agyRefreshJSON = `{"provider":"agy-cli","name":"Antigravity","user":"c@example.com","readAt":"2026-11-21T07:58:00Z","windows":[
+
+const agyRefreshJSON = `{"provider":"agy-cli","name":"Antigravity","user":"c@example.com","readAt":"2026-11-21T07:58:00Z","windows":[
  {"name":"5 hours","used":0.000123,"resetsAt":"2026-11-21T10:00:00Z","pool":"Gemini"},
  {"name":"5 hours","used":40,"resetSecs":10800,"pool":"Claude & GPT"}]}`
-)
 
 // Magpie reads no usage of the Antigravity providers
 // (providers.UsageWithheld): a card of one, such as an older Magpie still

@@ -41,10 +41,8 @@ func TestKeptQuotasSkipsACardThatDoesNotDecode(t *testing.T) {
 		}
 	}
 	text := logged.String()
-	if strings.Count(text, "
-") != 2 || !strings.Contains(text, "codex/1a2b3c4d5e6f7a8b") || !strings.Contains(text, "card 4") || strings.Contains(text, "agy-cli") {
-		t.Fatalf("log:
-%s", text)
+	if strings.Count(text, "\n") != 2 || !strings.Contains(text, "codex/1a2b3c4d5e6f7a8b") || !strings.Contains(text, "card 4") || strings.Contains(text, "agy-cli") {
+		t.Fatalf("log:\n%s", text)
 	}
 }
 
