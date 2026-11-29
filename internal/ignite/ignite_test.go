@@ -93,62 +93,6 @@ func TestPassiveObservationIsNeverRolling(t *testing.T) {
 	}
 }
 
-// A placeholder of Magpie's (ObserveReading) has nothing used and a reset
-// that moved as far as the readings did, within rollingOffsetTolerance:
-// Magpie's reading times lag Google's by up to half a minute.
-func TestObserveReadingTellsAPlaceholderByItsResets(t *testing.T) {
-	ts := &store.TargetState{}
-	read := local(9, 0)
-	if ObserveReading(ts, read.Add(5*time.Hour), read.Add(time.Second), true) {
-		t.Fatal("one reading cannot be rolling")
-	}
-	next := read.Add(15 * time.Minute)
-	if !ObserveReading(ts, next.Add(5*time.Hour), next.Add(28*time.Second), true) {
-		t.Fatal("a placeholder read 15 minutes later is not rolling")
-	}
-	// The same move with quota used is a running window.
-	ts = &store.TargetState{}
-	ObserveReading(ts, read.Add(5*time.Hour), read, false)
-	if ObserveReading(ts, next.Add(5*time.Hour), next, false) {
-		t.Fatal("a window with quota used is rolling")
-	}
-}
-
-// The first reading of the next cycle resets hours after the last one:
-// that jump is no rolling placeholder, also with nothing used yet.
-func TestObserveReadingNewCycleIsNotRolling(t *testing.T) {
-	ts := &store.TargetState{}
-	read := local(9, 0)
-	ObserveReading(ts, read.Add(2*time.Hour), read, false)
-	next := read.Add(2*time.Hour + 30*time.Minute)
-	if ObserveReading(ts, next.Add(5*time.Hour), next.Add(20*time.Second), true) {
-		t.Fatal("the jump to the next cycle is rolling")
-	}
-}
-
-// A reading no later than the last one observed, such as the same card
-// applied again, is no observation: it neither ends a rolling placeholder
-// nor clears the failure state. A fixed reset with quota used clears it;
-// one with nothing used does not.
-func TestObserveReadingOfTheSameCardChangesNothing(t *testing.T) {
-	ts := &store.TargetState{}
-	read := local(9, 0)
-	ObserveReading(ts, read.Add(5*time.Hour), read, true)
-	next := read.Add(15 * time.Minute)
-	ObserveReading(ts, next.Add(5*time.Hour), next, true)
-	ts.ConsecutiveFailures, ts.CircuitOpenUntilEpoch = 2, 1
-	if !ObserveReading(ts, next.Add(5*time.Hour), next, true) || ts.ConsecutiveFailures != 2 {
-		t.Fatalf("the same card again: %+v", ts)
-	}
-	later := next.Add(time.Minute)
-	if ObserveReading(ts, next.Add(5*time.Hour), later, true) || ts.ConsecutiveFailures != 2 {
-		t.Fatalf("a fixed reset with nothing used: %+v", ts)
-	}
-	if ObserveReading(ts, next.Add(5*time.Hour), later.Add(time.Minute), false) || ts.ConsecutiveFailures != 0 {
-		t.Fatalf("a fixed reset with quota used: %+v", ts)
-	}
-}
-
 func TestHardFailureOpensCircuitImmediately(t *testing.T) {
 	ts := &store.TargetState{}
 	now := local(10, 0)
@@ -392,5 +336,49 @@ func TestOvernightWindowWaitsAfterEnd(t *testing.T) {
 	due = s.DueAt(&store.TargetState{}, local(3, 0), local(1, 0))
 	if !due.Equal(local(22, 0)) {
 		t.Fatalf("reset after the end: due %v", due.In(shanghai))
+	}
+}
+
+// DueAfter, for a target whose window is known only from its own
+// ignitions, waits for reset plus grace_seconds even when it is checked
+// after the reset, and keeps to the daily ignition hours. DueAt for the
+// same reset ignites at once.
+func TestDueAfterKeepsGraceAndCutoff(t *testing.T) {
+	s := schedule()
+	s.Cfg.GraceSeconds = 60
+	at := func(hour, minute, second int) time.Time {
+		return time.Date(2026, 10, 4, hour, minute, second, 0, shanghai)
+	}
+	nextStart := local(7, 0).AddDate(0, 0, 1)
+	for _, c := range []struct {
+		name       string
+		reset, now time.Time
+		want       time.Time
+	}{
+		{"checked after the reset", at(15, 0, 0), at(15, 0, 10), at(15, 1, 0)},
+		{"checked after reset plus grace", at(15, 0, 0), at(15, 2, 0), at(15, 2, 0)},
+		{"checked before the reset", at(15, 0, 0), at(14, 0, 0), at(15, 1, 0)},
+		{"grace ends after the cutoff", at(22, 29, 30), at(22, 29, 50), nextStart},
+		{"checked at the cutoff", at(22, 29, 30), at(22, 30, 0), nextStart},
+		{"reset before the daily start", at(5, 0, 0), at(5, 30, 0), local(7, 0)},
+		{"daily start reached", at(5, 0, 0), local(7, 0), local(7, 0)},
+		{"never ignited", time.Time{}, at(12, 0, 0), at(12, 0, 0)},
+	} {
+		if due := s.DueAfter(&store.TargetState{}, c.reset, c.now); !due.Equal(c.want) {
+			t.Errorf("%s: due %v, want %v", c.name, due.In(shanghai), c.want.In(shanghai))
+		}
+	}
+	// DueAt, used for readings of a 5-hour window, is unchanged.
+	if due := s.DueAt(&store.TargetState{}, at(15, 0, 0), at(15, 0, 10)); !due.Equal(at(15, 0, 10)) {
+		t.Fatalf("DueAt after the reset: %v", due.In(shanghai))
+	}
+	if due := s.DueAt(&store.TargetState{}, at(22, 29, 30), at(22, 30, 0)); !due.Equal(at(22, 30, 0)) {
+		t.Fatalf("DueAt at the cutoff: %v", due.In(shanghai))
+	}
+	// A retry delay later than reset plus grace holds the target.
+	retry := at(15, 10, 0)
+	ts := &store.TargetState{RetryAtEpoch: float64(retry.Unix())}
+	if due := s.DueAfter(ts, at(15, 0, 0), at(15, 0, 10)); !due.Equal(retry) {
+		t.Fatalf("held: due %v", due.In(shanghai))
 	}
 }

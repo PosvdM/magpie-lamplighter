@@ -128,25 +128,44 @@ func newRenewEngine(t *testing.T) (*Engine, *fakeHost, *renewHost, *clock) {
 }
 
 // manualRefresh runs a manual refresh command as POST /api/refresh and the
-// refresh_quotas tool do, and, in the loop's place, applies the results of
-// the background worker until the command is answered.
+// refresh_quotas tool do, in the loop's place.
 func manualRefresh(e *Engine, pin string) error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if e.agyJobs == nil {
-		e.startAgyWorker(ctx)
-		defer func() { e.agyJobs, e.agyDoneCh, e.agyBusy = nil, nil, nil }()
-	}
 	cmd := command{kind: "refresh", arg: pin, reply: make(chan commandReply, 1)}
-	e.runCommand(ctx, cmd)
-	for {
-		select {
-		case reply := <-cmd.reply:
-			return reply.err
-		case d := <-e.agyDoneCh:
-			e.agyFinished(ctx, e.config(), d)
-			e.dispatchAgy(ctx)
-		}
+	e.runCommand(context.Background(), cmd)
+	return (<-cmd.reply).err
+}
+
+// A Claude reading of Magpie's kept quota is observed by ignite.Observe:
+// the first reading of a new window, which resets about 5 hours after it
+// and hours after the last one, is no rolling placeholder; and a
+// placeholder's reset is to move as far as the readings did within 2%, at
+// most 10 seconds.
+func TestKeptReadingOfClaudeIsObservedAsBefore(t *testing.T) {
+	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	h := standardHost(c)
+	e, _ := newTestEngine(t, h, c)
+	ctx := context.Background()
+	e.poll(ctx, e.config(), c.t, "", false)
+	key := "claude:3:claude:main"
+	apply := func(remaining float64, reset time.Time) bool {
+		k := keptClaude("3", c.t, remaining)
+		k.Groups[0].Windows[0].Reset = reset
+		e.applyKeptQuota(ctx, k)
+		return e.state.Target(key).RollingReset
+	}
+	c.add(time.Minute)
+	apply(40, c.t.Add(time.Hour))
+	c.add(2 * time.Hour)
+	if apply(99, c.t.Add(5*time.Hour-30*time.Second)) {
+		t.Fatal("the new window of a Claude account was taken for a rolling placeholder")
+	}
+	c.add(10 * time.Minute)
+	if apply(100, c.t.Add(5*time.Hour-90*time.Second)) {
+		t.Fatal("a reset that moved a minute less than the readings did was taken for a rolling placeholder")
+	}
+	c.add(10 * time.Minute)
+	if !apply(100, c.t.Add(5*time.Hour-90*time.Second)) {
+		t.Fatal("a reset that moved as far as the readings did is not rolling")
 	}
 }
 
@@ -171,14 +190,14 @@ func TestManualRefreshAsksMagpieToRefreshAnExpiredCredential(t *testing.T) {
 	if w := claudeWindow(e); w.Remaining != 33 {
 		t.Fatalf("the refreshed reading was not applied: %+v", w)
 	}
-	// A refresh of all accounts refreshes the expired one, and the
-	// Antigravity account, whose quota is read only from Magpie.
+	// A refresh of all accounts refreshes the expired one, but not the
+	// Antigravity account, whose usage Magpie withholds.
 	renew.refreshed = nil
 	if err := manualRefresh(e, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(renew.refreshed, ",") != "3,4" {
-		t.Fatalf("refreshed %v, want [3 4]", renew.refreshed)
+	if strings.Join(renew.refreshed, ",") != "3" {
+		t.Fatalf("refreshed %v, want [3]", renew.refreshed)
 	}
 }
 

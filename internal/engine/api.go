@@ -192,8 +192,7 @@ func (e *Engine) Refresh(ctx context.Context, authIndex string) error {
 	return e.send(ctx, "refresh", authIndex)
 }
 
-// Ignite ignites one target now. ErrIgnitionPending reports a request sent
-// whose window is still to be confirmed.
+// Ignite ignites one target now.
 func (e *Engine) Ignite(ctx context.Context, key string) error { return e.send(ctx, "ignite", key) }
 
 // ChannelResult is the outcome of a test notification on one channel.
@@ -233,17 +232,6 @@ func (e *Engine) runCommand(ctx context.Context, cmd command) {
 	switch cmd.kind {
 	case "refresh":
 		err = e.manualPoll(ctx, cfg, cmd.arg, cmd.deadline)
-		if waits := e.manualWaits; len(waits) > 0 {
-			// The refreshes by Magpie run in the background worker: a
-			// goroutine waits for them and replies, and the loop goes on.
-			e.manualWaits = nil
-			e.dispatchAgy(ctx)
-			e.refreshTargets(cfg)
-			e.saveState()
-			one, end := cmd.arg != "", e.manualEnd
-			go func() { cmd.reply <- commandReply{err: e.awaitManual(err, one, waits, end)} }()
-			return
-		}
 	case "ignite":
 		err = errNoTarget
 		for _, t := range e.collectTargets(cfg) {
@@ -365,8 +353,13 @@ type AccountStatus struct {
 	// CredentialProblem is "auth" when the provider rejects the credential
 	// and "suspended" when it disabled the account, see
 	// store.CredentialState; empty otherwise.
-	CredentialProblem string        `json:"credential_problem,omitempty"`
-	Groups            []GroupStatus `json:"groups"`
+	CredentialProblem string `json:"credential_problem,omitempty"`
+	// UsageWithheld is set for an account whose usage Magpie withholds
+	// (providers.UsageWithheld): its groups have no windows, and it is
+	// neither read nor refreshed; the page shows why in place of its
+	// quota.
+	UsageWithheld bool          `json:"usage_withheld,omitempty"`
+	Groups        []GroupStatus `json:"groups"`
 	// Plan is the name of the account's plan, empty while it is not known,
 	// and DefaultWeight the weight of the account in the total of several
 	// accounts when account_weights does not set one.
@@ -426,12 +419,17 @@ type ProviderInfo struct {
 	// by GroupsHint.
 	Groups     []string        `json:"groups,omitempty"`
 	GroupsHint *providers.Text `json:"groups_hint,omitempty"`
+	// UsageWithheld is set for a provider whose usage Magpie withholds
+	// (providers.UsageWithheld): its accounts have no windows, so the
+	// settings offer no "Quota groups shown" for it, and its entries in
+	// hidden_groups have no effect.
+	UsageWithheld bool `json:"usage_withheld,omitempty"`
 }
 
 func providerInfos() []ProviderInfo {
 	var out []ProviderInfo
 	for _, p := range providers.All() {
-		info := ProviderInfo{ID: p.ID, Title: p.Title, Ignite: p.Ignition != nil}
+		info := ProviderInfo{ID: p.ID, Title: p.Title, Ignite: p.Ignition != nil, UsageWithheld: providerUsageWithheld(p)}
 		if p.Ignition != nil {
 			hint := p.Ignition.Hint
 			info.ModelHint = &hint
@@ -444,6 +442,21 @@ func providerInfos() []ProviderInfo {
 		out = append(out, info)
 	}
 	return out
+}
+
+// providerUsageWithheld reports whether Magpie withholds the usage of the
+// accounts of p: its ID or one of its aliases, the Magpie providers of its
+// accounts, is in providers.UsageWithheld.
+func providerUsageWithheld(p *providers.Provider) bool {
+	if providers.UsageWithheld(p.ID) {
+		return true
+	}
+	for _, alias := range p.Aliases {
+		if providers.UsageWithheld(alias) {
+			return true
+		}
+	}
+	return false
 }
 
 // warmupReader is implemented by a host that can read Magpie's warm-up
@@ -593,6 +606,7 @@ func (e *Engine) Status() Status {
 			Error:     e.pollErrs[cred.AuthIndex],
 
 			CredentialProblem: e.credProblems[cred.AuthIndex],
+			UsageWithheld:     cred.usageWithheld(),
 		}
 		plan := providers.PlanOf(cred.Provider, e.plans[cred.AuthIndex])
 		account.Plan, account.DefaultWeight = plan.Name, plan.Weight
@@ -742,7 +756,12 @@ const historyLead = 24 * time.Hour
 // last sample before the span, within historyLead, so that the chart line
 // reaches the left edge instead of starting at the first sample in the span.
 // With kind "5h" or "7d" only windows of that kind are returned, otherwise
-// all windows.
+// all windows. The samples of accounts whose usage Magpie withholds
+// (GroupView withheld, or withheldGroupKey for an account not loaded) are
+// left out, also those Magpie read before it stopped: they tell nothing
+// of the quota now. The scan of the history files drops them, so that
+// they take no memory and do not count toward the bucket limit of
+// store.History.QuerySampled.
 func (e *Engine) History(span time.Duration, kind string) (HistoryResponse, error) {
 	return e.historyContext(context.Background(), span, kind, false, nil)
 }
@@ -754,7 +773,9 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	e.mu.Lock()
 	dataDir := e.dataDir
 	labels := map[string]GroupView{}
+	withheld := map[string]bool{}
 	for key, group := range e.groups {
+		withheld[key] = group.withheld
 		labels[key] = GroupView{Key: key, Provider: group.Provider, AuthIndex: group.AuthIndex, SourceLabel: group.SourceLabel, Label: group.Label, Windows: append([]WindowView(nil), group.Windows...)}
 	}
 	e.mu.Unlock()
@@ -764,15 +785,21 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		return resp, nil
 	}
 	history := &store.History{Dir: dataDir + "/history"}
+	keep := func(record store.Record) bool {
+		if record.Kind == "s" && (withheld[record.Group] || withheldGroupKey(record.Group)) {
+			return false
+		}
+		return accept == nil || accept(record)
+	}
 	var records []store.Record
 	var window store.HistoryWindow
 	var err error
 	if bounded {
 		// MCP 保留有限桶用于预测及响应，不构造管理图表的重置事件。
 		bucket := max(resp.Bucket, max(1, int64(span.Seconds())/2000))
-		records, err = history.QuerySampled(ctx, resp.From.Add(-historyLead), now, bucket, accept)
+		records, err = history.QuerySampled(ctx, resp.From.Add(-historyLead), now, bucket, keep)
 	} else {
-		window, err = history.QueryWindow(ctx, resp.From, now)
+		window, err = history.QueryWindow(ctx, resp.From, now, keep)
 		records = window.Records
 	}
 	if err != nil {
@@ -893,6 +920,16 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		resp.Series = append(resp.Series, *series[key])
 	}
 	return resp, nil
+}
+
+// withheldGroupKey reports whether the quota group key, "<provider>:<pin>:
+// <group>", is of an account whose usage Magpie withholds: the provider
+// part of the pin, "<Magpie provider>/<id>", is one of
+// providers.UsageWithheld. It also tells for an account no longer loaded.
+func withheldGroupKey(key string) bool {
+	_, rest, _ := strings.Cut(key, ":")
+	hostProvider, _, ok := strings.Cut(rest, "/")
+	return ok && providers.UsageWithheld(hostProvider)
 }
 
 // notifyParams returns the event params of a notification: its title, its

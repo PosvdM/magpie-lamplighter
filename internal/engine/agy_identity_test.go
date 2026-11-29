@@ -25,14 +25,14 @@ type plainHost struct{ host.Host }
 var rejected401 = &host.Error{Code: "host_call_failed", Status: 401,
 	Message: `{"error":{"code":401,"message":"Request had invalid authentication credentials.","status":"UNAUTHENTICATED"}}`}
 
-// Lamplighter read the quota of agy's own account A; then agy signed in to
-// B. The gateway would send the ignition with B, so automatic ignition
+// Lamplighter confirmed the sign-in of agy's own account A; then agy
+// signed in to B. The gateway would send the ignition with B, so automatic ignition
 // sends nothing and waits like for a rejected credential: no retry, no
 // circuit, no rate limit. Once agy is back on A, the next query reads the
 // sign-in again, and ignition sends its request.
 func TestAutomaticIgnitionSkipsAgyAccountSignedInElsewhere(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
-	h, e, _ := agyHost(t, c)
+	h, e := agyHost(t, c)
 	ctx := context.Background()
 	chosen := agyTarget(t, e)
 	h.credErrs = map[string]error{"4": agySwitched}
@@ -59,8 +59,8 @@ func TestAutomaticIgnitionSkipsAgyAccountSignedInElsewhere(t *testing.T) {
 		t.Fatalf("paused events %+v", paused)
 	}
 
-	// Still B: neither a new reading of Magpie's nor the next due time
-	// sends anything.
+	// Still B: neither the next query nor the next due time sends
+	// anything.
 	c.add(time.Hour)
 	e.poll(ctx, e.config(), c.t, "", false)
 	e.performDue(ctx, e.config())
@@ -87,7 +87,7 @@ func TestAutomaticIgnitionSkipsAgyAccountSignedInElsewhere(t *testing.T) {
 // leaves the automatic and credential state alone.
 func TestManualIgnitionSkipsUnconfirmedAgyAccount(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
-	h, e, _ := agyHost(t, c)
+	h, e := agyHost(t, c)
 	chosen := agyTarget(t, e)
 	h.credErrs = map[string]error{"4": fmt.Errorf("%w：钥匙串", host.ErrIdentity)}
 	before := *e.state.Target(chosen.group.Key)
@@ -102,7 +102,7 @@ func TestManualIgnitionSkipsUnconfirmedAgyAccount(t *testing.T) {
 	}
 	after := *e.state.Target(chosen.group.Key)
 	after.LastAttemptEpoch = before.LastAttemptEpoch
-	if after.ConsecutiveFailures != 0 || after.LastError != "" || e.state.Credentials["4"] != nil || e.confirmPending(chosen.group.Key) {
+	if after.ConsecutiveFailures != 0 || after.LastError != "" || e.state.Credentials["4"] != nil {
 		t.Fatalf("manual failure changed state: target %+v credential %+v", after, e.state.Credentials["4"])
 	}
 }
@@ -130,7 +130,7 @@ func TestManualIgnitionOfClaudeDoesNotReadTheCredential(t *testing.T) {
 func TestAgyIgnitionNeedsAnIdentityChecker(t *testing.T) {
 	ctx := context.Background()
 	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
-	h, e, _ := agyHost(t, c)
+	h, e := agyHost(t, c)
 	e.host = plainHost{h}
 	chosen := agyTarget(t, e)
 	err := e.igniteTarget(ctx, e.config(), chosen, true)
@@ -173,7 +173,7 @@ func TestAgyIdentityErrorShowsNoValues(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
-			h, e, _ := agyHost(t, c)
+			h, e := agyHost(t, c)
 			logs := &logHost{fakeHost: h}
 			e.host = logs
 			chosen := agyTarget(t, e)
@@ -215,7 +215,7 @@ func TestAgyIdentityErrorShowsNoValues(t *testing.T) {
 // first confirmed sign-in ends the wait.
 func TestAgyIgnitionFailsClosed(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
-	h, e, _ := agyHost(t, c)
+	h, e := agyHost(t, c)
 	ctx := context.Background()
 	chosen := agyTarget(t, e)
 	h.credErrs = map[string]error{"4": errors.New("plugin-auth: unknown Magpie format")}
@@ -248,7 +248,7 @@ func TestAgyIdentityConfirmedBeforeEachCandidate(t *testing.T) {
 		Message: `{"error":{"message":"model not found","type":"invalid_request_error","code":"model_not_found"}}`}
 	for _, manual := range []bool{false, true} {
 		c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
-		h, e, _ := agyHost(t, c)
+		h, e := agyHost(t, c)
 		ctx := context.Background()
 		chosen := agyTarget(t, e)
 		h.listModels = func() ([]string, error) { return []string{"gemini-3.8-flash-high", "gemini-3.5-flash"}, nil }
@@ -299,7 +299,7 @@ func TestAgyIdentityConfirmedBeforeEachCandidate(t *testing.T) {
 // first confirmation: the next query does not take it for a new one.
 func TestAgyRejectionKeepsTheSignInSent(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
-	h, e, _ := agyHost(t, c)
+	h, e := agyHost(t, c)
 	ctx := context.Background()
 	const signedInAgain = `{"access_token":"t4b","refresh_token":"r4b"}`
 	h.listModels = func() ([]string, error) { return []string{"gemini-3.8-flash-high", "gemini-3.5-flash"}, nil }
@@ -329,7 +329,7 @@ func TestAgyRejectionKeepsTheSignInSent(t *testing.T) {
 
 // checkerHost confirms identities with confirm (host.IdentityChecker).
 type checkerHost struct {
-	*agyCards
+	*fakeHost
 	confirm func() (string, error)
 	calls   int
 }
@@ -342,19 +342,18 @@ func (h *checkerHost) ConfirmIdentity(context.Context, host.Account) (string, er
 // A host.IdentityChecker confirms the account in place of Credential.
 func TestIgnitionAsksTheIdentityChecker(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
-	h, e, _ := agyHost(t, c)
+	h, e := agyHost(t, c)
 	chosen := agyTarget(t, e)
-	checker := &checkerHost{agyCards: e.host.(*agyCards), confirm: func() (string, error) { return "fp", nil }}
+	checker := &checkerHost{fakeHost: h, confirm: func() (string, error) { return "fp", nil }}
 	e.host = checker
 	h.credErrs = map[string]error{"4": errors.New("Credential is not asked")}
-	if err := e.igniteTarget(context.Background(), e.config(), chosen, true); !errors.Is(err, ErrIgnitionPending) {
+	if err := e.igniteTarget(context.Background(), e.config(), chosen, true); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	// Once before the model list, once before the request.
 	if len(h.executed) != 1 || checker.calls != 2 {
 		t.Fatalf("executed %d, confirmations %d", len(h.executed), checker.calls)
 	}
-	delete(e.magpieConfirms, chosen.group.Key)
 	checker.confirm = func() (string, error) { return "", agySwitched }
 	if err := e.igniteTarget(context.Background(), e.config(), chosen, true); !errors.Is(err, host.ErrIdentity) || len(h.executed) != 1 {
 		t.Fatalf("err=%v executed=%d", err, len(h.executed))
@@ -362,12 +361,12 @@ func TestIgnitionAsksTheIdentityChecker(t *testing.T) {
 }
 
 // After ignition finds the credential rejected, only a new sign-in lets
-// ignition try again: Magpie's new readings do not, as agy can read the
-// quota while Google rejects the request. Each query reads the sign-in
-// from local files (noteSignIn), as the quota itself comes from Magpie.
+// ignition try again: neither queries nor manual refreshes do. Each query
+// reads the sign-in from local files (noteSignIn), as Lamplighter reads no
+// quota of the account.
 func TestAgyNewSignInResumesIgnition(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
-	h, e, world := agyHost(t, c)
+	h, e := agyHost(t, c)
 	ctx := context.Background()
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{StatusCode: 401}, rejected401
@@ -378,11 +377,10 @@ func TestAgyNewSignInResumesIgnition(t *testing.T) {
 	}
 	for i := 0; i < 3; i++ {
 		c.add(10 * time.Minute)
-		r := agyReading("4", c.t, agyPool("Gemini", 100, c.t.Add(-time.Minute)))
-		world.reading = &r
 		e.poll(ctx, e.config(), c.t, "", false)
-		e.queueAgyManual("4")
-		workAgy(e)
+		if err := manualRefresh(e, "4"); err != nil {
+			t.Fatalf("manual refresh: %v", err)
+		}
 		e.performDue(ctx, e.config())
 	}
 	if !e.credentialBlocked("4") || len(h.executed) != 1 {
@@ -401,24 +399,18 @@ func TestAgyNewSignInResumesIgnition(t *testing.T) {
 }
 
 // Two groups of an agy-cli account ignite one after the other: the first
-// waits for its confirmation when the second finds the credential
-// rejected. The first one's confirmation does not end the problem found
-// after its request was sent; a manual ignition sent after the problem
-// does.
-func TestAgyEarlierConfirmationKeepsALaterProblem(t *testing.T) {
+// works, the second finds the credential rejected. The first one's success
+// came before the problem and does not end it; a manual ignition that
+// works after the problem does.
+func TestAgyManualIgnitionAfterAProblemEndsIt(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
-	h, e, world := agyHost(t, c)
+	h, e := agyHost(t, c)
 	ctx := context.Background()
 	cfg := e.config()
 	p := cfg.Provider("antigravity")
 	p.Groups = []string{"Gemini", "Claude / GPT"}
 	cfg.Providers["antigravity"] = p
 	e.Configure(cfg, nil)
-	c.add(time.Minute)
-	ended := c.t.Add(-time.Minute)
-	r := agyReading("4", c.t, agyPool("Gemini", 100, ended), agyPool("Claude & GPT", 100, ended))
-	world.reading = &r
-	e.pollKept(ctx)
 	var gemini, other target
 	for _, candidate := range e.collectTargets(e.config()) {
 		if strings.Contains(candidate.group.Key, "gemini") {
@@ -430,45 +422,28 @@ func TestAgyEarlierConfirmationKeepsALaterProblem(t *testing.T) {
 	if gemini.cred == nil || other.cred == nil {
 		t.Fatalf("targets %+v", e.collectTargets(e.config()))
 	}
-	sentA := c.t
-	if err := e.igniteTarget(ctx, e.config(), gemini, false); !errors.Is(err, ErrIgnitionPending) {
+	if err := e.igniteTarget(ctx, e.config(), gemini, false); err != nil || len(eventsOf(e, "ignite")) != 1 {
 		t.Fatalf("first ignition: %v", err)
 	}
 	c.add(time.Second)
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{StatusCode: 401}, rejected401
 	}
-	if err := e.igniteTarget(ctx, e.config(), other, false); errors.Is(err, ErrIgnitionPending) || !e.credentialBlocked("4") {
+	if err := e.igniteTarget(ctx, e.config(), other, false); err == nil || !e.credentialBlocked("4") {
 		t.Fatalf("second ignition: %v, credential %+v", err, e.state.Credentials["4"])
 	}
-	world.refresh = func() *host.KeptQuota {
-		next := agyReading("4", c.t.Add(10*time.Second), agyPool("Gemini", 99, sentA.Add(5*time.Hour)), agyPool("Claude & GPT", 100, ended))
-		return &next
-	}
-	c.add(magpieConfirmDelays[0])
-	workAgy(e)
-	if e.confirmPending(gemini.group.Key) || len(eventsOf(e, "ignite")) != 1 {
-		t.Fatalf("first ignition not confirmed: events %+v", e.Status().Events)
-	}
-	if !e.credentialBlocked("4") || len(eventsOf(e, "credential_restored")) != 0 {
-		t.Fatalf("an earlier request ended a later problem: credential %+v", e.state.Credentials["4"])
+	if len(eventsOf(e, "credential_restored")) != 0 {
+		t.Fatalf("events %+v", e.Status().Events)
 	}
 
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{StatusCode: 200}, nil
 	}
 	c.add(time.Minute)
-	sentB := c.t
-	if err := e.igniteTarget(ctx, e.config(), other, true); !errors.Is(err, ErrIgnitionPending) {
+	if err := e.igniteTarget(ctx, e.config(), other, true); err != nil {
 		t.Fatalf("manual ignition: %v", err)
 	}
-	world.refresh = func() *host.KeptQuota {
-		next := agyReading("4", c.t.Add(10*time.Second), agyPool("Gemini", 99, sentA.Add(5*time.Hour)), agyPool("Claude & GPT", 99, sentB.Add(5*time.Hour)))
-		return &next
-	}
-	c.add(magpieConfirmDelays[0])
-	workAgy(e)
-	if e.confirmPending(other.group.Key) || e.credentialBlocked("4") || len(eventsOf(e, "credential_restored")) != 1 {
+	if e.credentialBlocked("4") || len(eventsOf(e, "credential_restored")) != 1 {
 		t.Fatalf("a later manual ignition: credential %+v, events %+v", e.state.Credentials["4"], e.Status().Events)
 	}
 }

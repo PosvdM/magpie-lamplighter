@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,15 +59,10 @@ type keptWindow struct {
 	// of resetsAt. GET /v1/magpie/quotas turns it into resetsAt from the
 	// time it answers (quotaReport), and keptOf does the same.
 	ResetSecs int64 `json:"resetSecs"`
-	// Pool is the Antigravity quota pool a window draws on, such as
-	// "Gemini"; Family is set on the per-model windows of a pool.
-	Pool   string `json:"pool"`
-	Family string `json:"family"`
 }
 
-// KeptQuotas returns Magpie's last readings of the Codex, Claude and
-// agy-cli accounts that are switched on, an agy-cli reading with the plan
-// the account list gives the account (planOf). A card that does not decode or convert is
+// KeptQuotas returns Magpie's last readings of the Codex and Claude
+// accounts that are switched on. A card that does not decode or convert is
 // logged and left out; the other cards are returned. The call, with the
 // account list it reads, ends within keptTimeout.
 func (h *Host) KeptQuotas(ctx context.Context) ([]host.KeptQuota, error) {
@@ -83,7 +77,6 @@ func (h *Host) KeptQuotas(ctx context.Context) ([]host.KeptQuota, error) {
 	if resp.Data == nil {
 		return nil, fmt.Errorf("GET %s: %w: no data list", routeOf(keptPath), host.ErrFormat)
 	}
-	listedAt := now()
 	listed, err := h.listAccounts(ctx)
 	if err != nil {
 		return nil, err
@@ -108,22 +101,10 @@ func (h *Host) KeptQuotas(ctx context.Context) ([]host.KeptQuota, error) {
 		k, ok, err := keptOf(q, a.Pin, now())
 		h.noteCardError(a.Pin, err)
 		if ok && err == nil {
-			k.Plan, k.PlanAt = planOf(k, a, listedAt)
 			out = append(out, k)
 		}
 	}
 	return out, nil
-}
-
-// planOf is the plan of the account list to give with k, the reading of
-// a, and when the list was begun to be read, listedAt: only an agy-cli
-// reading carries them (host.KeptQuota Plan and PlanAt).
-func planOf(k host.KeptQuota, a listedAccount, listedAt time.Time) (string, time.Time) {
-	plan := strings.TrimSpace(a.Plan)
-	if !k.Active || plan == "" {
-		return "", time.Time{}
-	}
-	return plan, listedAt
 }
 
 // cardID is what tells whose a card is, read from a card that may not
@@ -156,11 +137,17 @@ func (b badCard) name() string {
 // another shape, such as one with a readAt that is no time or a used
 // given as text, costs only itself. The cards that decode are returned
 // in their order; each of the others is a badCard, its error wrapping
-// host.ErrFormat.
+// host.ErrFormat. A card of a provider whose usage Magpie withholds
+// (providers.UsageWithheld), such as an older Magpie still gives, is left
+// out before it is decoded: Lamplighter reads none of it, so its shape
+// is no error.
 func decodeCards[T any](raw []json.RawMessage) ([]T, []badCard) {
 	out := make([]T, 0, len(raw))
 	var bad []badCard
 	for i, r := range raw {
+		if withheldCard(r) {
+			continue
+		}
 		var card T
 		if err := json.Unmarshal(r, &card); err != nil {
 			b := badCard{index: i, err: fmt.Errorf("%w: %v", host.ErrFormat, err)}
@@ -171,6 +158,17 @@ func decodeCards[T any](raw []json.RawMessage) ([]T, []badCard) {
 		out = append(out, card)
 	}
 	return out, bad
+}
+
+// withheldCard reports whether the card r is of a provider whose usage
+// Magpie withholds. Only its provider is read: a field of another type
+// elsewhere in the card does not keep the provider from decoding.
+func withheldCard(r json.RawMessage) bool {
+	var id struct {
+		Provider string `json:"provider"`
+	}
+	_ = json.Unmarshal(r, &id)
+	return providers.UsageWithheld(id.Provider)
 }
 
 // noteBadCards logs each of bad, cards that do not decode, as
@@ -232,13 +230,12 @@ func (h *Host) noteCardError(pin string, err error) {
 
 // keptOf converts the card q of the account pin into a KeptQuota; ok is
 // false for a card without a reading time or windows Lamplighter reads,
-// and for an agy-cli card that is no new reading of Magpie's own
-// (agyFresh). A window that tells its reset only in seconds (ResetSecs)
-// is placed from at, the time of the answer.
+// and for a card of a provider other than Codex and Claude: Magpie reads
+// no usage of the Antigravity providers (providers.UsageWithheld), and a
+// card an older Magpie still gives is not read either. A window that
+// tells its reset only in seconds (ResetSecs) is placed from at, the time
+// of the answer.
 func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, err error) {
-	if q.Provider == agyCLI && !agyFresh(q) {
-		return host.KeptQuota{}, false, nil
-	}
 	readAt := q.ReadAt
 	if readAt == nil {
 		readAt = q.AsOf
@@ -255,37 +252,18 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 		ws[i] = w
 	}
 	var groups []quota.RawGroup
-	var unread []string
 	switch q.Provider {
 	case "codex":
 		groups, err = keptCodex(ws)
 	case "claude":
 		groups, err = keptClaude(ws)
-	case agyCLI:
-		groups, unread, err = keptAgy(ws)
 	default:
 		return host.KeptQuota{}, false, nil
 	}
 	if err != nil || len(groups) == 0 {
 		return host.KeptQuota{}, false, err
 	}
-	k = host.KeptQuota{Pin: pin, Groups: groups, ReadAt: readAt.UTC()}
-	if q.Provider == agyCLI {
-		k.Active, k.Unread = true, unread
-	}
-	return k, true, nil
-}
-
-// agyFresh reports whether the agy-cli card q is a reading Magpie made
-// this time: it has readAt, and no error, readError, readDeferred or
-// asOf. When agy reads nothing, such as while its sign-in waits to be
-// renewed, the card has only error; when a reading fails or is put off,
-// Magpie shows the last good one with asOf and readError or readDeferred
-// (lastQuotas in internal/provider/quota_last.go), and may give a window
-// whose reset has passed since as unused and without a reset. Such a card
-// tells nothing of the account as it is now: neither 0% nor 100%.
-func agyFresh(q keptQuota) bool {
-	return q.Error == "" && q.ReadError == "" && !q.ReadDeferred && q.AsOf == nil && q.ReadAt != nil && !q.ReadAt.IsZero()
+	return host.KeptQuota{Pin: pin, Groups: groups, ReadAt: readAt.UTC()}, true, nil
 }
 
 // counted is whether w is a reading of a share used: not a text row, an
@@ -403,98 +381,9 @@ func keptClaude(ws []keptWindow) ([]quota.RawGroup, error) {
 	return groups, nil
 }
 
-// agyCLI is the provider id of the agy-cli plugin
-// (@magpie-community/opencode-agy-cli-auth), which serves Antigravity.
-const agyCLI = "agy-cli"
-
-// agyKept maps the length in the name of a pool's own window to the
-// window: "5 hours" and "7 days" (the plugin's cadence in usage.mjs).
-var agyKept = map[string]struct {
-	label  string
-	period time.Duration
-	weekly bool
-}{
-	"5 hours": {quota.LabelFiveHour, quota.FiveHours, false},
-	"7 days":  {quota.LabelSevenDay, quota.SevenDays, true},
-}
-
-// keptAgy converts an agy-cli card into one group per quota pool
-// (providers.AntigravityPool), with the pool's 5-hour and 7-day windows.
-//
-// The plugin reads agy's /usage (parseUsageReport in its usage.mjs): each
-// pool has windows of its own, {pool: "Gemini", name: "5 hours"}, and a
-// window per model family drawing on it, named after the family and with
-// family set. GET ?kept=1 puts the pool's name before its own windows'
-// ("Gemini · 5 hours", Magpie's PooledWindows) and leaves out the model
-// windows; the refresh answers the plugin's names as they are. Only the
-// pool's own 5-hour and 7-day windows are read.
-//
-// A pool with a window that has no figure ("Limits not available", which
-// Magpie sends as a text row) is not read: its key is returned in unread
-// and none of its windows is, so that its group stays as it was and is not
-// taken for one that is gone. A pool none of whose own windows is read
-// (all text rows, or none listed) is left out.
-func keptAgy(ws []keptWindow) (groups []quota.RawGroup, unread []string, err error) {
-	type pool struct {
-		group  quota.RawGroup
-		unread bool
-	}
-	var pools []*pool
-	index := map[string]*pool{}
-	for _, w := range ws {
-		name := strings.TrimSpace(w.Pool)
-		if name == "" || w.Family != "" {
-			continue
-		}
-		window := strings.TrimSpace(w.Name)
-		if before, after, ok := strings.Cut(window, " · "); ok && strings.EqualFold(strings.TrimSpace(before), name) {
-			window = strings.TrimSpace(after)
-		}
-		spec, known := agyKept[strings.ToLower(window)]
-		g, named := providers.AntigravityPool(name)
-		if !known || !named {
-			continue
-		}
-		p := index[g.Key]
-		if p == nil {
-			p = &pool{group: quota.RawGroup{Key: g.Key, SourceLabel: g.SourceLabel}}
-			index[g.Key] = p
-			pools = append(pools, p)
-		}
-		if w.Text || w.Unlimited || w.Lane != "" || w.Balance != nil {
-			p.unread = true
-			continue
-		}
-		if w.Used == nil {
-			return nil, nil, fmt.Errorf("%w: a pool window has no used", host.ErrFormat)
-		}
-		id := g.FiveHour
-		if spec.weekly {
-			id = g.Weekly
-		}
-		if slices.ContainsFunc(p.group.Windows, func(x quota.Window) bool { return x.ID == id }) {
-			return nil, nil, fmt.Errorf("%w: pool window %q appears twice", host.ErrFormat, window)
-		}
-		p.group.Windows = append(p.group.Windows, keptWindowOf(w, id, spec.label, spec.period))
-	}
-	for _, p := range pools {
-		switch {
-		case p.unread:
-			unread = append(unread, p.group.Key)
-		case len(p.group.Windows) > 0:
-			slices.SortStableFunc(p.group.Windows, func(a, b quota.Window) int { return int(a.Period - b.Period) })
-			groups = append(groups, p.group)
-		}
-	}
-	return groups, unread, nil
-}
-
 // Minimum time between two quota refreshes of one account. A Claude
-// refresh runs Claude Code's /usage, and an agy-cli refresh agy's /usage,
-// which sends Google a dozen Code Assist requests; the others ask the
-// vendor once.
+// refresh runs Claude Code's /usage; the others ask the vendor once.
 const (
-	agyRefreshGap    = 15 * time.Minute
 	claudeRefreshGap = 10 * time.Minute
 	refreshGap       = time.Minute
 )
@@ -513,6 +402,9 @@ const (
 	// is no new reading (refreshStale). Magpie's kept reading still
 	// stands.
 	codeRefreshStale = "refresh_stale"
+	// codeUsageWithheld: Magpie reads no usage of the account's provider
+	// (providers.UsageWithheld); no refresh is sent.
+	codeUsageWithheld = "usage_withheld"
 )
 
 // cardState is what a card of GET /v1/magpie/quotas?kept=1
@@ -612,7 +504,7 @@ func shortReason(s string) string {
 }
 
 // ErrRefreshLimited is returned when an account's quota was refreshed too
-// recently; see agyRefreshGap.
+// recently; see claudeRefreshGap.
 var ErrRefreshLimited = host.ErrRefreshLimited
 
 // RefreshQuota asks Magpie to read the quota of the account pin again;
@@ -623,17 +515,19 @@ func (h *Host) RefreshQuota(caller context.Context, pin string) error {
 }
 
 // RefreshKept asks Magpie to read the quota of the account pin again, and
-// returns the account's card of the answer as a KeptQuota (keptOf), an
-// agy-cli card with the plan of the account list (planOf), found when
-// there is one to use; it implements host.KeptRefresher. The cards of the answer are decoded one
-// by one (decodeCards): a card of another account that does not decode is
-// logged and left out.
+// returns the account's card of the answer as a KeptQuota (keptOf), found
+// when there is one to use; it implements host.KeptRefresher. The cards
+// of the answer are decoded one by one (decodeCards): a card of another
+// account that does not decode is logged and left out.
 //
 // Right before, it reads the account list again: the account must still
 // be a subscription account that is switched on and has a name, since the
 // gateway refreshes every account of the provider when no name is given.
-// Those failures, and a gateway that cannot be reached, answers 5xx or
-// runs out of time, are a *host.Error with the codes above.
+// An account whose usage Magpie withholds (providers.UsageWithheld) is
+// refused once the account list shows it, before the kept quota is read
+// or a refresh is sent. Those failures, and a gateway that
+// cannot be reached, answers 5xx or runs out of time, are a *host.Error
+// with the codes above.
 //
 // The time of the account's kept reading (GET ?kept=1) is read before the
 // refresh. When the card the refresh answers is no newer reading
@@ -643,28 +537,21 @@ func (h *Host) RefreshQuota(caller context.Context, pin string) error {
 // error that wraps host.ErrFormat. A newer card that does not convert, or
 // the account's card that does not decode, is settled by keptAfter: that
 // error, unless the kept quota has a newer reading that converts, which is
-// returned marked Reread. So a call without an error always returns a card
-// newer than the reading before the refresh; only one not marked Reread is
-// the refresh's own card, which alone confirms an ignition.
+// returned in its place. So a call without an error always returns a card
+// newer than the reading before the refresh.
 //
 // The account list and the kept reading end within refreshLookTimeout,
 // and the refresh itself within refreshTimeout, so that a slow reading
 // before it does not shorten the refresh. Both also end with caller.
 //
-// It refuses within agyRefreshGap (agy-cli), claudeRefreshGap (Claude) or
-// refreshGap (others) of the last refresh sent for the same account,
-// whatever its result. A call that fails or whose caller has ended before
-// the refresh is sent does not count. Right before it sends the refresh,
-// it calls host.RefreshSending with the time the gap counts from; an
-// error of it stops the refresh unsent, and does not count either. The refresh of an agy-cli account
-// that confirms an ignition (host.IsConfirmingIgnition) is not held by
-// the gap, and still starts it; the engine sends at most three of them
-// per ignition.
+// It refuses within claudeRefreshGap (Claude) or refreshGap (others) of
+// the last refresh sent for the same account, whatever its result. A call
+// that fails or whose caller has ended before the refresh is sent does
+// not count.
 func (h *Host) RefreshKept(caller context.Context, pin string) (host.KeptQuota, bool, error) {
 	look, cancelLook := context.WithTimeout(caller, refreshLookTimeout)
 	defer cancelLook()
 	route := http.MethodPost + " " + refreshPath
-	listedAt := now()
 	listed, err := h.listAccounts(look)
 	if err != nil {
 		return host.KeptQuota{}, false, refreshError(caller, route, err)
@@ -686,9 +573,10 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (host.KeptQuota, 
 		return host.KeptQuota{}, false, &host.Error{Method: route, Code: codeAccountNotFound, Message: "Magpie 没有给出这个账号的名称"}
 	case !*a.On:
 		return host.KeptQuota{}, false, &host.Error{Method: route, Code: codeAccountOff, Message: "这个账号已在 Magpie 中停用"}
+	case providers.UsageWithheld(a.Provider):
+		return host.KeptQuota{}, false, &host.Error{Method: route, Code: codeUsageWithheld, Message: "Magpie 不读取这个账号的额度"}
 	}
-	confirming := host.IsConfirmingIgnition(caller)
-	if _, _, err := h.refreshAllowed(a, false, confirming); err != nil {
+	if err := h.refreshAllowed(a, false); err != nil {
 		return host.KeptQuota{}, false, err
 	}
 	var kept struct {
@@ -715,13 +603,7 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (host.KeptQuota, 
 		return host.KeptQuota{}, false, fmt.Errorf("%s: %w", route, ended(caller))
 	}
 	// Checked again: another call may have sent a refresh meanwhile.
-	at, last, err := h.refreshAllowed(a, true, confirming)
-	if err != nil {
-		return host.KeptQuota{}, false, err
-	}
-	if err := host.RefreshSending(caller, at); err != nil {
-		// The caller stopped the refresh: it was not sent.
-		h.unsend(a.Pin, at, last)
+	if err := h.refreshAllowed(a, true); err != nil {
 		return host.KeptQuota{}, false, err
 	}
 	ctx, cancel := context.WithTimeout(caller, refreshTimeout)
@@ -750,17 +632,16 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (host.KeptQuota, 
 	i := cardIndex(states, a)
 	if own := ownBadCard(bad, a); i < 0 && own != nil {
 		// The account's card is there, but does not decode.
-		return h.keptAfter(ctx, a, before, listedAt, fmt.Errorf("%s: %s: %w", route, a.Pin, own.err))
+		return h.keptAfter(ctx, a, before, fmt.Errorf("%s: %s: %w", route, a.Pin, own.err))
 	}
 	if i >= 0 {
 		card = states[i]
 		k, usable, convErr = cards[i].kept(a.Pin, answered)
-		k.Plan, k.PlanAt = planOf(k, a, listedAt)
 	}
 	stale := refreshStale(card, i >= 0, before)
 	switch {
 	case convErr != nil && stale == "":
-		return h.keptAfter(ctx, a, before, listedAt, fmt.Errorf("%s: %s: %w", route, a.Pin, convErr))
+		return h.keptAfter(ctx, a, before, fmt.Errorf("%s: %s: %w", route, a.Pin, convErr))
 	case convErr != nil:
 		// The card is no new reading and does not convert either: the
 		// format is wrong, whatever the refresh did.
@@ -806,12 +687,10 @@ func ended(ctx context.Context) error {
 // (failed, which wraps host.ErrFormat). The kept card counts only when it
 // is a new reading as the refresh would be (refreshStale against before,
 // the time of the account's reading before the refresh) and converts;
-// then it is returned as the refresh's card, marked Reread: the refresh
-// did not answer it, so it may show the quota and count as a refresh that
-// worked, but confirms no ignition. Otherwise, the kept card being the old
-// reading or none, it returns failed: neither success nor a stale refresh
-// can be told. listedAt is when the account list of a was begun to be read.
-func (h *Host) keptAfter(ctx context.Context, a listedAccount, before *time.Time, listedAt time.Time, failed error) (host.KeptQuota, bool, error) {
+// then it is returned as the refresh's card, and counts as a refresh that
+// worked. Otherwise, the kept card being the old reading or none, it
+// returns failed: neither success nor a stale refresh can be told.
+func (h *Host) keptAfter(ctx context.Context, a listedAccount, before *time.Time, failed error) (host.KeptQuota, bool, error) {
 	var kept struct {
 		Data *[]json.RawMessage `json:"data"`
 	}
@@ -831,8 +710,6 @@ func (h *Host) keptAfter(ctx context.Context, a listedAccount, before *time.Time
 	if err != nil || !usable {
 		return host.KeptQuota{}, false, failed
 	}
-	k.Plan, k.PlanAt = planOf(k, a, listedAt)
-	k.Reread = true
 	return k, true, nil
 }
 
@@ -851,52 +728,28 @@ func (c refreshedCard) kept(pin string, at time.Time) (host.KeptQuota, bool, err
 }
 
 // refreshAllowed returns ErrRefreshLimited when a refresh of a was sent
-// within its gap (agyRefreshGap, claudeRefreshGap or refreshGap), unless
-// confirming lets an agy-cli refresh through. With send, an allowed
-// refresh is recorded as sent at at, now, and last is the time recorded
-// before, zero for none.
-func (h *Host) refreshAllowed(a listedAccount, send, confirming bool) (at, last time.Time, err error) {
+// within its gap (claudeRefreshGap or refreshGap). With send, an allowed
+// refresh is recorded as sent now.
+func (h *Host) refreshAllowed(a listedAccount, send bool) error {
 	gap := refreshGap
-	switch a.Provider {
-	case "claude":
+	if a.Provider == "claude" {
 		gap = claudeRefreshGap
-	case agyCLI:
-		gap = agyRefreshGap
-		if confirming {
-			gap = 0
-		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	last = h.refreshed[a.Pin]
-	at = now()
+	last := h.refreshed[a.Pin]
+	at := now()
 	if !last.IsZero() && at.Sub(last) < gap {
-		return time.Time{}, last, fmt.Errorf("%w：%s 在 %s 后才能再次刷新", ErrRefreshLimited, a.Pin, (gap - at.Sub(last)).Round(time.Second))
+		return fmt.Errorf("%w：%s 在 %s 后才能再次刷新", ErrRefreshLimited, a.Pin, (gap - at.Sub(last)).Round(time.Second))
 	}
 	if !send {
-		return at, last, nil
+		return nil
 	}
 	if h.refreshed == nil {
 		h.refreshed = map[string]time.Time{}
 	}
 	h.refreshed[a.Pin] = at
-	return at, last, nil
-}
-
-// unsend forgets the refresh of the account pin recorded as sent at at,
-// which was not sent after all: the time recorded before, last, stands
-// again.
-func (h *Host) unsend(pin string, at, last time.Time) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if !h.refreshed[pin].Equal(at) {
-		return
-	}
-	if last.IsZero() {
-		delete(h.refreshed, pin)
-	} else {
-		h.refreshed[pin] = last
-	}
+	return nil
 }
 
 // refreshError is err of a RefreshQuota request, as codeGatewayUnavailable

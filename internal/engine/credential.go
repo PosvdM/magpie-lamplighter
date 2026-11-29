@@ -260,9 +260,9 @@ func (e *Engine) ignitionCredential(ctx context.Context, cred *Cred) (string, er
 }
 
 // noteSignIn reads the fingerprint of the sign-in of cred, an agy-cli
-// account (identityChecked), with each query, as Credential gives that of
-// a Codex or Claude account: the quota of such an account comes from
-// Magpie, so no query reads its sign-in otherwise. A new sign-in lets
+// account (identityChecked), with each tracked query, as Credential gives
+// that of a Codex or Claude account: Lamplighter reads no quota of such an
+// account, so nothing else reads its sign-in between ignitions. A new sign-in lets
 // ignition try again (noteFingerprint). Only a host.IdentityChecker
 // reads it, from local files alone; a sign-in that is not confirmed
 // changes nothing.
@@ -274,17 +274,6 @@ func (e *Engine) noteSignIn(ctx context.Context, cred *Cred) {
 	if fingerprint, err := checker.ConfirmIdentity(ctx, hostAccount(cred)); err == nil {
 		e.noteFingerprint(cred, fingerprint)
 	}
-}
-
-// sentAfterProblem reports whether a request of cred sent at sent went
-// out after the account's credential problem was last found
-// (store.CredentialState FailedAt), or the account has none.
-func (e *Engine) sentAfterProblem(cred *Cred, sent time.Time) bool {
-	if e.state == nil {
-		return true
-	}
-	st := e.state.Credentials[cred.AuthIndex]
-	return st == nil || st.Reason == "" || sent.After(st.FailedAt)
 }
 
 // noteQueryFailure handles a failed quota query of cred. A suspended account
@@ -306,8 +295,6 @@ func (e *Engine) noteQueryFailure(ctx context.Context, cred *Cred, fingerprint s
 		return
 	}
 	if st.Reason == d.Reason {
-		st.FailedAt = now
-		e.dirty = true
 		return
 	}
 	if st.QueryReason != d.Reason {
@@ -333,7 +320,6 @@ func (e *Engine) noteCredentialProblem(ctx context.Context, cred *Cred, group st
 	if st.Reason == d.Reason {
 		// An unknown fingerprint stays unknown; see noteFingerprint.
 		st.Fingerprint = fingerprint
-		st.FailedAt = e.now()
 		if source == sourceIgnite {
 			st.Ignited = true
 		}
@@ -344,7 +330,7 @@ func (e *Engine) noteCredentialProblem(ctx context.Context, cred *Cred, group st
 	now := e.now()
 	*st = store.CredentialState{
 		Reason: d.Reason, Status: d.StatusText(), Code: d.Code, Summary: credentialSummary(d), AppealURL: redact.Text(d.AppealURL),
-		Source: source, Group: group, Since: now.Unix(), FailedAt: now, Fingerprint: fingerprint, Ignited: ignited,
+		Source: source, Group: group, Since: now.Unix(), Fingerprint: fingerprint, Ignited: ignited,
 		Notice: noticeProblem, NoticeAt: now.Unix(),
 	}
 	e.publishCredential(cred.AuthIndex, d.Reason)

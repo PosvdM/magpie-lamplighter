@@ -410,6 +410,58 @@ test("cards leave out hidden groups and groups without windows", () => {
   assert.deepEqual(cards.children[1].children.filter(node => node.attrs.class === "error-text").map(node => node.textContent), ["failed"]);
 });
 
+test("an account whose usage Magpie withholds says so on its card, keeps its plan and has no refresh button", () => {
+  const cards = saveNode("DIV");
+  const element = (tag, attrs = {}, children = []) => {
+    const node = saveNode(tag.toUpperCase(), attrs);
+    if (attrs.text) node.textContent = attrs.text;
+    children.filter(Boolean).forEach(child => node.appendChild(child));
+    return node;
+  };
+  const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden"], {
+    accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
+    status: { accounts: [
+      { name: "a", provider: "antigravity", title: "Antigravity", plan: "Pro", usage_withheld: true, groups: [
+        { key: "antigravity:agy-cli/1:antigravity:gemini-models", label: "Gemini", source_label: "Gemini", windows: [] },
+        { key: "antigravity:agy-cli/1:antigravity:claude-and-gpt-models", label: "Claude / GPT", source_label: "Claude / GPT", windows: [] },
+      ] },
+      { name: "b", provider: "codex", title: "GPT", groups: [] },
+    ] },
+    rawConfig: {}, masked: false, renderAccountSettings: () => {}, accountWeight: () => 1,
+    fmtWeight: String, parseTime: () => null, $: () => cards,
+    clear: node => { node.textContent = ""; }, el: element,
+    translate: (key, value) => value === undefined ? key : key + ": " + value,
+    maskedNodes: text => [element("span", { text })], providerTitle: () => "Antigravity",
+    quotaRow: () => element("div", { class: "quota-row" }), freshness: () => null,
+    snapshotButton: label => element("button", { "aria-label": label }),
+  });
+  ctx.renderAccounts();
+  const [withheld, codex] = cards.children;
+  const blocks = withheld.children.filter(node => node.attrs.class === "quota-group");
+  assert.deepEqual(blocks.map(block => block.children.map(node => node.textContent)), [["usage_withheld", "usage_withheld_note"]]);
+  assert.equal(withheld.children.filter(node => node.attrs.class === "error-text").length, 0);
+  const footer = withheld.children.at(-1);
+  assert.deepEqual(footer.children.map(node => node.textContent || node.attrs["aria-label"]), ["plan: Pro", "snapshot_card"]);
+  assert.deepEqual(codex.children.at(-1).children.map(node => node.textContent || node.attrs["aria-label"] || ""), ["", "refresh", "snapshot_card"]);
+});
+
+test("the card note of an account whose usage Magpie withholds has its text in both languages", () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(pageVar("I18N"), ctx);
+  assert.equal(vm.runInContext("I18N.zh.usage_withheld", ctx), "Magpie 不读取 Antigravity 的额度");
+  assert.equal(vm.runInContext("I18N.en.usage_withheld", ctx), "Magpie doesn't read Antigravity quota");
+  for (const lang of ["zh", "en"]) {
+    for (const key of ["usage_withheld_note", "withheld_due", "ignite_confirm_withheld"]) assert.ok(vm.runInContext("I18N." + lang + "." + key, ctx), lang + " " + key);
+    // The confirmation of a manual ignition promises no new window.
+    const confirm = vm.runInContext("I18N." + lang + ".ignite_confirm_withheld", ctx);
+    assert.ok(confirm.includes("{0}"), lang);
+    assert.doesNotMatch(confirm, lang === "zh" ? /会开始一个新的/ : /This starts/, lang);
+    for (const key of ["refresh_queued", "refreshed_all_queued", "ignite_pending", "confirming", "confirming_note"]) {
+      assert.equal(vm.runInContext("I18N." + lang + "." + key, ctx), undefined, lang + " " + key);
+    }
+  }
+});
+
 test("ignition group choices skip empty names from accounts and the config", () => {
   const ctx = context(["groupChoices"], {
     status: { accounts: [{ provider: "antigravity", groups: [
@@ -1837,6 +1889,20 @@ test("a quota group of an account with several names its service apart from the 
   assert.deepEqual(plain(pooled.map((r) => r.name)), ["Antigravity · Gemini", "Antigravity · Claude / GPT"]);
   assert.deepEqual(plain(pooled.map((r) => [r.prefix, r.short])), [["Antigravity · ", "AG · "], ["Antigravity · ", "AG · "]]);
   assert.deepEqual(plain(pooled[1].children.map((c) => c.name)), ["Antigravity · Claude / GPT", "Antigravity · Claude / GPT#b"]);
+
+  // An account whose usage Magpie withholds gets no rows, also for samples
+  // the history still has of it, and counts in no total.
+  status.accounts[3] = { auth_index: "5", provider: "antigravity", usage_withheld: true, groups: [
+    { key: "antigravity:5:gemini", label: "Gemini#b", source_label: "Gemini", windows: [] },
+    { key: "antigravity:5:cg", label: "Claude / GPT#b", source_label: "Claude / GPT", windows: [] },
+  ] };
+  const without = ctx.chartRows();
+  assert.deepEqual(plain(without.map((r) => r.name)), ["GPT", "Claude", "Antigravity · Gemini", "Antigravity · Claude / GPT"]);
+  assert.ok(without.every((r) => !r.children && !r.inactive));
+  assert.equal(without[3].last, 65);
+  ctx.chartSort = "low";
+  assert.deepEqual(plain(ctx.chartRows().map((r) => r.last)), [40, 50, 65, 100]);
+  ctx.chartSort = "default";
 
   // A narrow label column uses the short form of the service, which always
   // stays in front of the group label.
@@ -3667,6 +3733,21 @@ test("Services lists the quota groups of each service to show, checked unless hi
   assert.deepEqual(shown("antigravity"), [["antigravity|Gemini", true], ["antigravity|Claude / GPT", true]]);
 });
 
+// Magpie reads no quota of a service with usage_withheld, so it has no
+// windows to hide: Services shows no quota groups for it, even with
+// entries in hidden_groups, which stay there without effect.
+test("a service whose usage Magpie withholds lists no quota groups to show", () => {
+  const accounts = [{ provider: "antigravity", usage_withheld: true, groups: [{ source_label: "Gemini" }, { source_label: "Claude / GPT" }] }];
+  const { ctx, boxes } = shownGroupsContext(accounts);
+  const hidden = { hidden_groups: ["antigravity|Claude / GPT", "antigravity|Gemini"] };
+  ctx.renderAllShownGroups(hidden, null);
+  assert.equal(boxes.antigravity.hidden, false);
+  ctx.providerList = () => [{ id: "antigravity", usage_withheld: true, groups: ["Gemini", "Claude / GPT"] }, { id: "claude" }, { id: "codex" }];
+  ctx.renderAllShownGroups(hidden, null);
+  assert.equal(boxes.antigravity.hidden, true);
+  assert.deepEqual(boxes.antigravity.list.inputs, []);
+});
+
 test("the shown groups save as hidden_groups, keeping hidden groups the page does not list", async () => {
   const box = (id, checked) => ({ type: "checkbox", name: "", checked, value: "on", attrs: { "data-shown-group": id },
     getAttribute(name) { return this.attrs[name] ?? null; }, hasAttribute(name) { return name in this.attrs; },
@@ -3836,8 +3917,9 @@ test("the shown groups have their text in both languages", () => {
   }
 });
 
-test("a target waiting for its confirmation shows it and cannot be ignited", () => {
+test("a target of an account whose usage Magpie withholds shows how it is scheduled and can be ignited", () => {
   const rows = saveNode("TBODY"), card = saveNode("DIV"), note = saveNode("P");
+  const asked = [];
   const element = (tag, attrs = {}, children = []) => {
     const node = saveNode(tag.toUpperCase(), attrs);
     if (attrs.text) node.textContent = attrs.text;
@@ -3846,7 +3928,7 @@ test("a target waiting for its confirmation shows it and cannot be ignited", () 
   };
   const ctx = context(["targetStatus", "renderTargets"], {
     status: { config: { ignition: { enabled: true, start_hour: 7, end_hour: 23 } }, targets: [
-      { key: "antigravity:4:gemini", label: "Gemini", confirming: true, next_due: "", consecutive_failures: 0 },
+      { key: "antigravity:4:gemini", label: "Gemini", usage_withheld: true, next_due: "2026-11-21T12:00:00Z", consecutive_failures: 0 },
       { key: "antigravity:5:gemini", label: "Gemini", next_due: "2026-11-21T10:00:00Z", consecutive_failures: 0 },
     ] },
     $: id => ({ targets: rows, "ignition-card": card, "ignition-note": note })[id],
@@ -3854,11 +3936,16 @@ test("a target waiting for its confirmation shows it and cannot be ignited", () 
     translate: (key, value) => value === undefined ? key : key + ": " + value,
     groupTitle: (key, label) => label, parseTime: () => null, badge: (kind, text) => element("span", { class: kind, text }),
     maskedNodes: text => [element("span", { text })], fmtDateTime: String, fmtDateTimeDay: String,
+    confirmed: (button, message) => { asked.push(message); return false; },
   });
   ctx.renderTargets();
   const buttons = rows.children.map(row => row.children[6].children[0]);
-  assert.equal(buttons[0].attrs.disabled, true);
-  assert.equal(buttons[1].attrs.disabled, false);
-  assert.equal(rows.children[0].children[5].textContent, "confirmingconfirming_note");
+  assert.ok(buttons.every(button => !button.attrs.disabled));
+  // Its confirmation does not promise a new 5-hour window.
+  buttons.forEach(button => button.attrs.onclick());
+  assert.deepEqual(asked, ["ignite_confirm_withheld: Gemini", "ignite_confirm: Gemini"]);
+  assert.equal(rows.children[0].children[5].textContent, "normalwithheld_due");
+  // No reading gives the window's reset.
+  assert.equal(rows.children[0].children[2].textContent, "—");
   assert.equal(rows.children[1].children[5].textContent, "normal");
 });
