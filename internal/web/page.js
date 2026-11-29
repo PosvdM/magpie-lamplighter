@@ -226,7 +226,8 @@
       pace_reference: "匀速参考",
       pace_extended: "匀速参考（往回延长）",
       legend_pace_extended: "匀速参考往回延长到本周期起点（周期中途预定重置变了）",
-      legend_pooled: "多账号的服务显示合计额度，点击行查看详情，再点一次展开各账号",
+      legend_pooled: "多账号的服务显示合计额度，点击行查看详情，点击 ▸ 或再点一次展开各账号",
+      legend_band: "阴影：账号间的最低到最高",
       legend_estimated: "合计中有账号缺数据，按它前后的读数估算",
       data_table: "数据表",
       col_quota: "额度", col_account: "账号", col_latest: "最新", col_min: "最低", col_max: "最高", col_samples: "样本", col_to_reset: "距重置",
@@ -336,7 +337,7 @@
       overview_aria: "各额度剩余百分比总览",
       ignition_lane: "点火", lane_ok: "{0} 成功", lane_failed: " · {0} 失败",
       total: "合计", total_suffix: " 合计", estimated_suffix: "（估算）", more_accounts: "　… 另 {0} 个账号",
-      pooled_note: "{0} 个账号合计，阴影为账号间的最低到最高",
+      pooled_note: "{0} 个账号合计",
       stat_total: "合计", stat_current: "当前", stat_pace: "匀速", stat_diff: "差值", stat_to_reset: "距重置",
       projected_5h: "按当前速度", projected_7d: "按本周期日均",
       legend_projection_5h: "按当前速度的延长线", legend_projection_7d: "按本周期日均的延长线", legend_hatch: "无数据或尚未到来",
@@ -417,7 +418,8 @@
       pace_reference: "Even pace",
       pace_extended: "Even pace (extended back)",
       legend_pace_extended: "Even pace extended back to the cycle start (the reset moved within the cycle)",
-      legend_pooled: "Services with several accounts show their total; click a row for details, click again to list the accounts",
+      legend_pooled: "Services with several accounts show their total; click a row for details, and click ▸ or the row again to list the accounts",
+      legend_band: "Shade: the lowest to the highest account",
       legend_estimated: "An account of the total is missing data; estimated from its readings before and after",
       data_table: "Data table",
       col_quota: "Quota", col_account: "Account", col_latest: "Latest", col_min: "Lowest", col_max: "Highest", col_samples: "Samples", col_to_reset: "Until reset",
@@ -527,7 +529,7 @@
       overview_aria: "Remaining quota overview",
       ignition_lane: "Ignition", lane_ok: "{0} succeeded", lane_failed: " · {0} failed",
       total: "Total", total_suffix: " total", estimated_suffix: " (estimated)", more_accounts: "　… {0} more accounts",
-      pooled_note: "Total of {0} accounts; the shade spans the lowest to the highest account",
+      pooled_note: "Total of {0} accounts",
       stat_total: "Total", stat_current: "Now", stat_pace: "Even pace", stat_diff: "Difference", stat_to_reset: "Until reset",
       projected_5h: "At the current rate", projected_7d: "At this cycle's daily average",
       legend_projection_5h: "Projection at the current rate", legend_projection_7d: "Projection at this cycle's daily average", legend_hatch: "No data, or not yet",
@@ -2364,6 +2366,10 @@
   // other quotas follow in API order. The status API orders the quota groups
   // of an account the same way.
   var LANE = 22, LANE_GAP = 6, AXIS_H = 22, EVENT_H = 24;
+  // Overview row names start after the triangle of a pooled row, and the
+  // accounts of an expanded total one step further in. The triangle's click
+  // area spans its row's height and this width from the left edge.
+  var NAME_X = 18, NAME_INDENT = 16, TOGGLE_W = 22;
   // A rise of this many points between two samples is a reset.
   var RESET_JUMP = 5;
   // Quotas report whole percents; steps this small are a steady decline.
@@ -2995,9 +3001,11 @@
       rowY[r.id] = y0;
       var selected = chartSelected === r.id;
       if (selected) root.appendChild(svg("rect", { x: 0, y: y0 - 3, width: g.width, height: LANE + 6, rx: 6, fill: cssVar("--chart-select") }));
-      var lx = 4 + f.depth * 18;
-      if (r.children) root.appendChild(svgText({ x: lx, y: y0 + 15, "font-size": 10, fill: cssVar("--text-tertiary") }, chartExpanded[r.id] ? "▾" : "▸"));
-      var nameX = lx + (r.children ? 14 : 0);
+      // The triangle of a pooled row sits at the left edge; the names of all
+      // rows line up after it, and the accounts of an expanded total one
+      // step further in.
+      if (r.children) root.appendChild(svgText({ x: 4, y: y0 + 15, "font-size": 10, fill: cssVar("--text-tertiary") }, chartExpanded[r.id] ? "▾" : "▸"));
+      var nameX = NAME_X + f.depth * NAME_INDENT;
       // Row names are semibold (.row-name in page.css); a pooled row keeps
       // room for its account count after the name.
       var size = f.depth ? 12 : 13, measure = function (text) { return textWidth(text, size, 600); };
@@ -3029,6 +3037,19 @@
       });
       hit.addEventListener("pointermove", function (e) { hoverAt(e, root, r.id, "overview"); });
       root.appendChild(hit);
+      // The triangle selects its row and expands or collapses it in one
+      // click. Its area lies over the row's, so a click reaches only one.
+      if (r.children) {
+        var toggle = svg("rect", { x: 0, y: y0 - 3, width: TOGGLE_W, height: LANE + 6, fill: "transparent", style: "cursor:pointer" });
+        toggle.addEventListener("click", function () {
+          chartExpanded[r.id] = !chartExpanded[r.id];
+          saveChartExpanded();
+          chartSelected = r.id;
+          renderChart();
+        });
+        toggle.addEventListener("pointermove", function (e) { hoverAt(e, root, r.id, "overview"); });
+        root.appendChild(toggle);
+      }
     });
 
     // Ignitions at the same moment merge into one mark with a count.
@@ -3196,38 +3217,78 @@
   // A current reset this many seconds from the last one in the history is a
   // new reset the history does not hold yet.
   var RESET_DRIFT = 60;
+  // A reset this close to one window length after its reading is a
+  // placeholder of a window that has not started, if the next reading moves
+  // it on by the time passed, within the same tolerance. The engine judges
+  // rolling placeholders with the same 120 s.
+  var SLIDE_TOLERANCE = 120;
 
   // The even pace of one account's window, as segments [a, b, x]: from a to
-  // b the pace is 100 × (x − t) / length, falling to 0% at the reset x.
+  // b the pace is 100 × (x − t) / length, falling to 0% at the reset x. A
+  // segment with x = 0 is a window that has not started, full at 100%.
   // resets lists [t, x] in time order: from the sample at t on, the window
   // was due to reset at x, 0 when unknown. Each entry draws from t, or one
   // window length before x when that is later, until the next entry or x.
   // A window reset early gets a new entry, so the line of the old reset
-  // stops there instead of being squeezed down to 0%; no line is drawn
-  // where the reset is unknown. current is the reset in the status, 0 when
-  // the status reports the window without a reset, or null when it does not
-  // report the window. When it differs from the last entry, the history does
-  // not hold it yet, and it applies from now: a new reset draws from now, an
-  // unknown one ends the line now.
-  function paceSegments(resets, length, current, now) {
+  // stops there instead of being squeezed down to 0%. Where the reset is
+  // unknown, the window has not started: the pace is 100% until the next
+  // entry, or without one up to the end of the axis. A rolling placeholder
+  // (slidingReset) is also 100% until the next entry, instead of a sawtooth
+  // that falls for one poll interval and jumps back to 100%. current is the
+  // reset in the status, 0 when the status reports the window without a
+  // reset, or null when it does not report the window. When it differs from
+  // the last entry, the history does not hold it yet, and it applies from
+  // now: a new reset draws from now, an unknown one is 100% from now on.
+  // points are the account's samples [t, remaining], for slidingReset.
+  function paceSegments(resets, length, current, now, points) {
     var list = (resets || []).filter(function (r) { return Array.isArray(r) && isFinite(r[0]) && isFinite(r[1]); });
     var last = list[list.length - 1];
     var lastKnown = !!last && last[1] > 0;
     if (current != null && isFinite(current) && (!last || now >= last[0])) {
-      if (current > 0 ? !lastKnown || Math.abs(current - last[1]) > RESET_DRIFT : lastKnown) list = list.concat([[now, current > 0 ? current : 0]]);
+      if (current > 0 ? !lastKnown || Math.abs(current - last[1]) > RESET_DRIFT : !last || lastKnown) list = list.concat([[now, current > 0 ? current : 0]]);
     }
     var out = [];
     if (!(length > 0)) return out;
+    var unused = unusedBetween(points);
     // A segment cut by an unknown reset leaves out its end, the time from
     // which the reset is unknown, as the 4th element.
     list.forEach(function (r, i) {
-      var x = r[1];
-      if (!(x > 0)) return;
-      var next = list[i + 1];
+      var x = r[1], next = list[i + 1];
+      if (!(x > 0) || slidingReset(r, next, length, unused)) {
+        var end = next ? next[0] : Infinity;
+        if (end > r[0]) out.push([r[0], end, 0, false]);
+        return;
+      }
       var a = Math.max(r[0], x - length), b = next ? Math.min(next[0], x) : x;
       if (b > a) out.push([a, b, x, !!next && !(next[1] > 0) && next[0] <= x]);
     });
     return out;
+  }
+
+  // Whether the entry r of the resets is a rolling placeholder: its reset is
+  // one window length after it, the next entry moves the reset on by the
+  // time passed between them before it came due, and no quota was used
+  // meanwhile. A window that ran to its reset, such as one started by an
+  // ignition that left it at 100%, is no placeholder. The last entry has no
+  // next one to tell, so it is never a placeholder.
+  function slidingReset(r, next, length, unused) {
+    if (!next || !(next[1] > 0) || next[0] >= r[1] || Math.abs(r[1] - r[0] - length) > SLIDE_TOLERANCE) return false;
+    var moved = next[1] - r[1];
+    return moved > RESET_DRIFT && Math.abs(moved - (next[0] - r[0])) <= SLIDE_TOLERANCE && unused(r[0], next[0]);
+  }
+
+  // A test whether every sample from a up to b is at 100%, true without
+  // samples. The calls must come in time order with ranges that do not
+  // overlap, so all of them together read each sample about once.
+  function unusedBetween(points) {
+    var pts = points || [], k = 0;
+    return function (a, b) {
+      while (k < pts.length && pts[k][0] < a) k++;
+      for (var j = k; j < pts.length && pts[j][0] < b; j++) {
+        if (!(pts[j][1] >= 100)) return false;
+      }
+      return true;
+    };
   }
 
   // Where a line of the even pace starts after its cycle began, because
@@ -3242,6 +3303,8 @@
     var out = [];
     points = points || [];
     segments.forEach(function (s, i) {
+      // A window that has not started is full: no line to extend.
+      if (!(s[2] > 0)) return;
       var prev = segments[i - 1];
       if (prev && prev[1] === s[0] && !prev[3] && Math.abs(prev[2] - s[2]) <= RESET_DRIFT) return;
       if (s[0] <= s[2] - length + RESET_DRIFT) return;
@@ -3255,19 +3318,20 @@
   }
 
   // The even pace at t, or null outside the segments. Where two segments
-  // meet, the later one counts, and where the reset becomes unknown there
-  // is none.
+  // meet, the later one counts; a line cut where the reset becomes unknown
+  // leaves that moment to the 100% that follows.
   function paceAt(segments, length, t) {
     var value = null;
     segments.forEach(function (s) {
-      if (t >= s[0] && (s[3] ? t < s[1] : t <= s[1])) value = 100 * (s[2] - t) / length;
+      if (t >= s[0] && (s[3] ? t < s[1] : t <= s[1])) value = s[2] > 0 ? 100 * (s[2] - t) / length : 100;
     });
     return value;
   }
 
   // The even pace of a total: the mean of its accounts' even pace weighted
-  // like the total, only while every account has one. parts are
-  // {weight, segments}.
+  // like the total, only while every account has one. An idle account has
+  // one, 100%, so only an account without resets breaks the total. parts
+  // are {weight, segments}.
   function pooledPace(parts, length, t) {
     var sum = 0, total = 0;
     for (var i = 0; i < parts.length; i++) {
@@ -3304,7 +3368,7 @@
   function rowPace(row, now) {
     var length = WINDOW_SECONDS[historyWindow];
     var parts = !length ? [] : (row.children || [row]).map(function (r) {
-      var segments = paceSegments(r.resets, length, r.reset, now);
+      var segments = paceSegments(r.resets, length, r.reset, now, r.points);
       return { weight: row.children ? r.weight : 1, segments: segments, extensions: paceExtensions(segments, r.points, length) };
     });
     var breaks = [];
@@ -3546,6 +3610,9 @@
     // dashes of the even pace and the dots of the projection.
     if (extendedD) plot.appendChild(svg("path", { d: extendedD, fill: "none", stroke: cssVar("--text-tertiary"), "stroke-opacity": 0.8, "stroke-width": 1.5, "stroke-dasharray": "8 3 1.5 3" }));
     $("legend-pace-extended").hidden = !extendedD;
+    // The band of a total is explained in the legend, which keeps the
+    // heading to one short line.
+    $("legend-band").hidden = !group;
     var estimatedShown = false;
     pieces.forEach(function (piece) {
       if (group) splitAtResets(piece.pts, [3, 4]).parts.forEach(function (part) {
@@ -3802,6 +3869,7 @@
     var overview = $("chart"), head = $("chart-detail-head"), detail = $("chart-detail");
     chartBehind = false;
     $("legend-estimated").hidden = true;
+    $("legend-band").hidden = true;
     overview.classList.toggle("loading", historyLoading !== "" && historyLoading !== historyKey(historyWindow, historyRange));
     clear(overview); clear(head); clear(detail);
     clear($("chart-table"));

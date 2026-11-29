@@ -565,7 +565,8 @@ test("saved messages and dynamic failure reasons follow language changes", () =>
 });
 
 const HOUR = 3600, DAY = 86400, WEEK = 7 * DAY;
-function pace() { return context(["paceSegments", "paceAt", "pooledPace"], { RESET_DRIFT: 60 }); }
+const PACE = ["paceSegments", "slidingReset", "unusedBetween", "paceAt", "pooledPace"];
+function pace() { return context(PACE, { RESET_DRIFT: 60, SLIDE_TOLERANCE: 120 }); }
 // Arrays from the VM context have another prototype.
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
@@ -595,21 +596,40 @@ test("reset times that drift by seconds keep one continuous line", () => {
   assert.ok(Math.abs(after - 60) < 0.05);
 });
 
-test("no even pace while the reset is unknown, and a new status reset applies from now", () => {
+test("the even pace is 100% while the reset is unknown, and a new status reset applies from now", () => {
   const ctx = pace();
   const L = 5 * HOUR, x = 3000 * DAY, now = x + 2 * HOUR;
   const segs = ctx.paceSegments([[x - 4 * HOUR, x], [x - HOUR, 0]], L, x + 4 * HOUR, now);
-  assert.equal(ctx.paceAt(segs, L, x - 2 * HOUR) > 0, true);
-  assert.equal(ctx.paceAt(segs, L, x - 30 * 60), null);
+  assert.ok(Math.abs(ctx.paceAt(segs, L, x - 2 * HOUR) - 40) < 1e-9);
+  assert.equal(ctx.paceAt(segs, L, x - 30 * 60), 100);
   // From the moment the reset is unknown, not only after it.
-  assert.equal(ctx.paceAt(segs, L, x - HOUR), null);
-  assert.ok(ctx.paceAt(segs, L, x - HOUR - 1) > 0);
-  assert.equal(ctx.paceAt(segs, L, now - 60), null);
+  assert.equal(ctx.paceAt(segs, L, x - HOUR), 100);
+  assert.ok(Math.abs(ctx.paceAt(segs, L, x - HOUR - 1) - 100 * (HOUR + 1) / L) < 1e-9);
+  assert.equal(ctx.paceAt(segs, L, now - 60), 100);
   assert.ok(Math.abs(ctx.paceAt(segs, L, now) - 40) < 1e-9);
   assert.ok(Math.abs(ctx.paceAt(segs, L, x + 3 * HOUR) - 20) < 1e-9);
-  assert.deepEqual(plain(ctx.paceSegments([], L, 0, now)), []);
   assert.deepEqual(plain(ctx.paceSegments(undefined, L, null, now)), []);
   assert.deepEqual(plain(ctx.paceSegments([[now - HOUR, now + HOUR]], 0, null, now)), []);
+});
+
+test("a window the status reports without a reset and the history has no resets for is at 100% from now on", () => {
+  const ctx = pace();
+  const L = 5 * HOUR, now = 3500 * DAY;
+  for (const resets of [[], undefined]) {
+    const segs = ctx.paceSegments(resets, L, 0, now);
+    assert.deepEqual(plain(segs), [[now, null, 0, false]]);
+    assert.equal(segs[0][1], Infinity);
+    assert.equal(ctx.paceAt(segs, L, now - 1), null);
+    assert.equal(ctx.paceAt(segs, L, now), 100);
+    assert.equal(ctx.paceAt(segs, L, now + HOUR), 100);
+  }
+  // Without the window in the status there is still none.
+  assert.deepEqual(plain(ctx.paceSegments([], L, null, now)), []);
+  // A total with such an account counts it at 100% from now on.
+  const a = { weight: 1, segments: ctx.paceSegments([], L, 0, now) };
+  const b = { weight: 1, segments: ctx.paceSegments([[now - HOUR, now + 4 * HOUR]], L, now + 4 * HOUR, now) };
+  assert.equal(ctx.pooledPace([a, b], L, now - 60), null);
+  assert.ok(Math.abs(ctx.pooledPace([a, b], L, now) - (100 + 80) / 2) < 1e-9);
 });
 
 test("a total has an even pace only while every account has one", () => {
@@ -754,29 +774,125 @@ test("the confirmation deadline ends a wait even when no status arrives", async 
   assert.equal(await ctx.whenApplied("a1"), true);
 });
 
-test("a current window whose reset became unknown ends the even pace now", () => {
+test("a current window whose reset became unknown is at 100% from now on", () => {
   const ctx = pace();
   const L = WEEK, now = 5000 * DAY, x = now + 3 * DAY;
   const history = [[now - 2 * DAY, x]];
-  // Reset unknown in the status: the line stops now, including the future.
+  // Reset unknown in the status: the line stops now, and the pace is 100%
+  // from now on, including the future.
   let segs = ctx.paceSegments(history, L, 0, now);
-  assert.ok(ctx.paceAt(segs, L, now - 1) > 0);
-  assert.equal(ctx.paceAt(segs, L, now), null);
-  assert.equal(ctx.paceAt(segs, L, now + HOUR), null);
-  assert.equal(ctx.paceAt(segs, L, x - 1), null);
+  assert.ok(Math.abs(ctx.paceAt(segs, L, now - 1) - 100 * (3 * DAY + 1) / L) < 1e-9);
+  assert.equal(ctx.paceAt(segs, L, now), 100);
+  assert.equal(ctx.paceAt(segs, L, now + HOUR), 100);
+  assert.equal(ctx.paceAt(segs, L, x + DAY), 100);
   // Without the window in the status, the history holds.
   segs = ctx.paceSegments(history, L, null, now);
-  assert.ok(ctx.paceAt(segs, L, now + HOUR) > 0);
+  assert.ok(Math.abs(ctx.paceAt(segs, L, now + HOUR) - 100 * (3 * DAY - HOUR) / L) < 1e-9);
   segs = ctx.paceSegments(history, L, undefined, now);
-  assert.ok(ctx.paceAt(segs, L, now + HOUR) > 0);
-  // Already unknown in the history: nothing more to add.
-  assert.deepEqual(plain(ctx.paceSegments([[now - DAY, 0]], L, 0, now)), []);
-  // A total breaks with the account whose reset became unknown.
+  assert.ok(ctx.paceAt(segs, L, now + HOUR) < 100);
+  // Already unknown in the history: nothing more to add, 100% to the end.
+  segs = ctx.paceSegments([[now - DAY, 0]], L, 0, now);
+  assert.deepEqual(plain(segs), [[now - DAY, null, 0, false]]);
+  assert.equal(segs[0][1], Infinity);
+  assert.equal(ctx.paceAt(segs, L, now + 10 * DAY), 100);
+  // Neither resets nor the window in the status: no even pace.
+  assert.deepEqual(plain(ctx.paceSegments([], L, null, now)), []);
+  // A total goes on with the idle account at 100%.
   const a = { weight: 1, segments: ctx.paceSegments(history, L, 0, now) };
   const b = { weight: 1, segments: ctx.paceSegments([[now - DAY, now + 6 * DAY]], L, now + 6 * DAY, now) };
-  assert.ok(ctx.pooledPace([a, b], L, now - 1) > 0);
-  assert.equal(ctx.pooledPace([a, b], L, now), null);
-  assert.equal(ctx.pooledPace([a, b], L, now + HOUR), null);
+  assert.ok(Math.abs(ctx.pooledPace([a, b], L, now - 1) - (100 * (3 * DAY + 1) / L + 100 * (6 * DAY + 1) / L) / 2) < 1e-9);
+  assert.ok(Math.abs(ctx.pooledPace([a, b], L, now) - (100 + 100 * 6 / 7) / 2) < 1e-9);
+  assert.ok(Math.abs(ctx.pooledPace([a, b], L, now + HOUR) - (100 + 100 * (6 * DAY - HOUR) / L) / 2) < 1e-9);
+});
+
+// Times in minutes from the start of a day, for the resets of idle
+// accounts below.
+const at = (minutes) => 7000 * DAY + minutes * 60;
+
+test("a rolling placeholder is a flat 100% without a sawtooth, and an ignited window falls as usual", () => {
+  const ctx = pace();
+  const L = 5 * HOUR;
+  // Idle from 03:00: every 5 minutes the reset is the reading time plus 5
+  // hours, a few seconds early. At 07:00 a request starts the window, due
+  // at 12:00, and the reading after its reset shows a placeholder again.
+  const resets = [[at(-60), at(180)]];
+  for (let m = 180; m < 420; m += 5) resets.push([at(m) + 4, at(m + 300)]);
+  resets.push([at(420) + 4, at(720)], [at(720) + 4, at(1020)]);
+  const points = [[at(-30), 40], [at(170), 12]];
+  for (let m = 180; m < 420; m += 5) points.push([at(m) + 4, 100]);
+  points.push([at(420) + 4, 99], [at(425), 98], [at(720) + 4, 100]);
+  const now = at(730);
+  const segs = ctx.paceSegments(resets, L, at(1020), now, points);
+  // One flat segment per placeholder, each meeting the next at 100%.
+  const flat = segs.filter((s) => s[2] === 0);
+  assert.equal(flat.length, 48);
+  assert.ok(flat.every((s, i) => i === 0 || flat[i - 1][1] === s[0]));
+  for (let m = 180; m < 420; m += 5) {
+    assert.equal(ctx.paceAt(segs, L, at(m) + 4), 100);
+    assert.equal(ctx.paceAt(segs, L, at(m) + 3 * 60), 100);
+  }
+  // Before 03:00 the window ran down to its reset.
+  assert.ok(Math.abs(ctx.paceAt(segs, L, at(120)) - 20) < 1e-9);
+  // The ignited window starts at 100% where the placeholders end and falls
+  // to its reset, though the next entry moves the reset by the time passed.
+  assert.ok(Math.abs(ctx.paceAt(segs, L, at(420) + 4) - 100 * (300 * 60 - 4) / L) < 1e-9);
+  assert.ok(Math.abs(ctx.paceAt(segs, L, at(570)) - 50) < 1e-9);
+  assert.ok(ctx.paceAt(segs, L, at(719)) < 1);
+  // Even if the samples stayed at 100%, as after an ignition that used
+  // less than a point: it ran to its reset.
+  const full = points.map((p) => [p[0], Math.max(p[1], p[0] >= at(420) ? 100 : 0)]);
+  assert.ok(ctx.paceAt(ctx.paceSegments(resets, L, at(1020), now, full), L, at(719)) < 1);
+  // A flat segment extends nothing.
+  const ext = extension();
+  assert.deepEqual(plain(ext.paceExtensions(ext.paceSegments(resets, L, at(1020), now, points), points, L)), []);
+});
+
+test("a moving reset is no placeholder when quota was used or the move does not match the time", () => {
+  const ctx = pace();
+  const L = 5 * HOUR, resets = [[at(0), at(300)], [at(5), at(305)], [at(10), at(310)]];
+  const idle = [[at(0), 100], [at(5), 100], [at(10), 100]];
+  assert.equal(ctx.paceAt(ctx.paceSegments(resets, L, null, at(10), idle), L, at(3)), 100);
+  // A sample below 100% between two readings: the window was running.
+  const used = [[at(0), 100], [at(3), 97], [at(5), 96], [at(10), 95]];
+  let segs = ctx.paceSegments(resets, L, null, at(10), used);
+  assert.ok(Math.abs(ctx.paceAt(segs, L, at(3)) - 100 * 297 / 300) < 1e-9);
+  // The reset more than 120 s off one window length after the reading.
+  segs = ctx.paceSegments([[at(0), at(290)], [at(5), at(295)]], L, null, at(5), idle);
+  assert.ok(ctx.paceAt(segs, L, at(3)) < 100);
+  // The reset moving by more than the time passed: a new cycle.
+  segs = ctx.paceSegments([[at(0), at(300)], [at(5), at(400)]], L, null, at(5), idle);
+  assert.ok(ctx.paceAt(segs, L, at(3)) < 100);
+  // A reset that moves within RESET_DRIFT is the same window.
+  segs = ctx.paceSegments([[at(0), at(300)], [at(5), at(300) + 30]], L, null, at(5), idle);
+  assert.ok(ctx.paceAt(segs, L, at(3)) < 100);
+  // The last placeholder has no next reading to tell and falls as usual.
+  segs = ctx.paceSegments(resets, L, null, at(10), idle);
+  assert.ok(Math.abs(ctx.paceAt(segs, L, at(12)) - 100 * 298 / 300) < 1e-9);
+});
+
+test("a total of an idle and a running account stays continuous", () => {
+  const ctx = pace();
+  const L = 5 * HOUR;
+  // Two Claude accounts overnight: the reset is unknown while idle, from
+  // the reset of the last window until the next request.
+  const second = [[at(902), at(1079)], [at(1080), 0], [at(1081), at(1380)], [at(1380), 0], [at(1440 + 168), at(1440 + 460)]];
+  const first = [[at(1320), 0], [at(1321), at(1440 + 180)], [at(1440 + 180), 0]];
+  const now = at(1440 + 200);
+  const a = { weight: 1, segments: ctx.paceSegments(second, L, at(1440 + 460), now) };
+  const b = { weight: 1, segments: ctx.paceSegments(first, L, 0, now) };
+  const total = (t) => ctx.pooledPace([a, b], L, t);
+  // 23:00 to 02:48: the second account idle at 100%, the first falling to
+  // its 03:00 reset.
+  for (let m = 1380; m <= 1440 + 168; m += 7) assert.notEqual(total(at(m)), null, String(m));
+  assert.ok(Math.abs(total(at(1380)) - (100 + 100 * 240 / 300) / 2) < 1e-9);
+  // At 02:48 the second account's window starts near 100%.
+  const before = total(at(1440 + 168) - 1), after = total(at(1440 + 168));
+  assert.ok(Math.abs(before - after) < 3, before + " " + after);
+  // Until 03:00, the first account's reset, the total keeps falling, then
+  // jumps back.
+  assert.ok(total(at(1440 + 180) - 1) < 50);
+  assert.ok(total(at(1440 + 180)) > 95);
+  assert.ok(total(now) > 90);
 });
 
 // ---- Events ----
@@ -993,7 +1109,7 @@ test("credential events show the reason, a summary and an appeal link", () => {
 // ---- Even pace extended back to the cycle start ----
 
 function extension() {
-  return context(["paceSegments", "paceAt", "pooledPace", "paceExtensions", "extendedPace"], { RESET_DRIFT: 60, RESET_JUMP: 5 });
+  return context(PACE.concat(["paceExtensions", "extendedPace"]), { RESET_DRIFT: 60, SLIDE_TOLERANCE: 120, RESET_JUMP: 5 });
 }
 
 // Synthetic samples shaped like a 7-day window whose quota came back to
@@ -3385,10 +3501,15 @@ test("hiding the detail row while masked and remembering selects the first row s
   draw();
   assert.equal(ctx.chartSelected, "group:antigravity|Claude / GPT");
   assert.match(nodes["chart-detail-head"].textContent, /Claude \/ GPT · quota_5h/);
+  // A total names its accounts in the heading and explains its band in the
+  // legend.
+  assert.match(nodes["chart-detail-head"].textContent, /pooled_note 2/);
+  assert.equal(nodes["legend-band"].hidden, false);
 
   ctx.status.config = { hidden_groups: ["antigravity|Claude / GPT"] };
   draw();
   assert.equal(ctx.chartSelected, "antigravity:4:gemini|five-hour");
+  assert.equal(nodes["legend-band"].hidden, true);
   assert.equal(ctx.masked, true);
   // The detail of the first row shown names it with the account suffix in
   // a masked span, and the chart's label speaks of the account by number.
@@ -3425,6 +3546,60 @@ test("a remembered expanded total shown again is drawn expanded", async () => {
   assert.equal(ctx.chartSelected, "antigravity:4:gemini|five-hour");
   await settle();
   assert.deepEqual(writes, []);
+});
+
+test("overview names line up after the triangle, and the triangle expands its total in one click", () => {
+  const { ctx, nodes, texts, find, draw } = hiddenChartContext();
+  vm.runInContext(pageVar("LANE") + pageVar("NAME_X") + source.match(/  function geometry\([^]*?\n  }/)[0], ctx);
+  const svg = ctx.svg;
+  ctx.svg = (tag, attrs) => { const n = svg(tag, attrs); n.on = {}; n.addEventListener = (type, fn) => { n.on[type] = fn; }; return n; };
+  let saved = 0;
+  ctx.saveChartExpanded = () => { saved++; };
+  ctx.renderChart = () => draw();
+  const rooms = [];
+  ctx.fitName = (name, prefix, room) => { rooms.push([name, room]); return name; };
+  const TOTAL = "group:antigravity|Claude / GPT";
+  const names = () => texts(nodes.chart).filter((t) => t.attrs.class === "row-name" && t.textContent !== "ignition_lane").map((t) => [t.textContent, t.attrs.x]);
+  const toggles = () => find(nodes.chart, (n) => n.tag === "rect" && n.on && n.on.click && n.attrs.width === 22);
+  const rowHit = () => find(nodes.chart, (n) => n.tag === "rect" && n.on && n.on.click && n.attrs.width !== 22 && n.attrs.y === toggles()[0].attrs.y)[0];
+  draw();
+  // A plain row and a pooled row start their names at the same place, after
+  // the pooled row's triangle at the left edge.
+  assert.deepEqual(names(), [["Antigravity · Gemini#am", 18], ["Antigravity · Claude / GPT", 18]]);
+  assert.deepEqual(texts(nodes.chart).filter((t) => t.textContent === "▸").map((t) => t.attrs.x), [4]);
+  assert.equal(toggles().length, 1);
+  assert.equal(toggles()[0].attrs.height, 28);
+  assert.match(toggles()[0].attrs.style, /cursor:pointer/);
+  assert.equal(typeof toggles()[0].on.pointermove, "function");
+  // A click on the row selects it without expanding it.
+  rowHit().on.click();
+  assert.equal(ctx.chartSelected, TOTAL);
+  assert.ok(!ctx.chartExpanded[TOTAL]);
+  assert.equal(saved, 0);
+  // A click on the triangle of a row not selected selects and expands it.
+  ctx.chartSelected = "antigravity:4:gemini|five-hour";
+  draw();
+  toggles()[0].on.click();
+  assert.equal(ctx.chartSelected, TOTAL);
+  assert.equal(ctx.chartExpanded[TOTAL], true);
+  assert.equal(saved, 1);
+  // The accounts sit one step further in.
+  assert.deepEqual(names(), [["Antigravity · Gemini#am", 18], ["Antigravity · Claude / GPT", 18], ["am@example.com", 34], ["b2@example.com", 34]]);
+  assert.ok(texts(nodes.chart).some((t) => t.textContent === "▾"));
+  // Clicked again, it collapses and stays selected.
+  toggles()[0].on.click();
+  assert.equal(ctx.chartSelected, TOTAL);
+  assert.equal(ctx.chartExpanded[TOTAL], false);
+  assert.equal(saved, 2);
+  // On a narrow screen the names still have room in the 132 px label area.
+  ctx.chartExpanded[TOTAL] = true;
+  nodes.chart.clientWidth = 500;
+  rooms.length = 0;
+  draw();
+  const room = Object.fromEntries(rooms);
+  assert.equal(room["Antigravity · Gemini#am"], 132 - 18 - 6);
+  assert.equal(room["am@example.com"], 132 - 34 - 6);
+  assert.ok(room["Antigravity · Claude / GPT"] > 0 && room["Antigravity · Claude / GPT"] < 132 - 18 - 6);
 });
 
 // A box of "Quota groups shown" with the inputs it holds.
