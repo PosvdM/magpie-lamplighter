@@ -215,8 +215,9 @@ func (h *Host) noteCardError(pin string, err error) {
 // false for a card without a reading time or windows Lamplighter reads,
 // and for a card of a provider other than Codex and Claude: Magpie reads
 // no usage of the Antigravity providers (providers.UsageWithheld), and a
-// card an older Magpie still gives is not read either. A window that tells its reset only in seconds (ResetSecs)
-// is placed from at, the time of the answer.
+// card an older Magpie still gives is not read either. A window that
+// tells its reset only in seconds (ResetSecs) is placed from at, the time
+// of the answer.
 func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, err error) {
 	readAt := q.ReadAt
 	if readAt == nil {
@@ -498,9 +499,9 @@ func (h *Host) RefreshQuota(caller context.Context, pin string) error {
 
 // RefreshKept asks Magpie to read the quota of the account pin again, and
 // returns the account's card of the answer as a KeptQuota (keptOf), found
-// when there is one to use; it implements host.KeptRefresher. The cards of the answer are decoded one
-// by one (decodeCards): a card of another account that does not decode is
-// logged and left out.
+// when there is one to use; it implements host.KeptRefresher. The cards
+// of the answer are decoded one by one (decodeCards): a card of another
+// account that does not decode is logged and left out.
 //
 // Right before, it reads the account list again: the account must still
 // be a subscription account that is switched on and has a name, since the

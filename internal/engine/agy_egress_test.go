@@ -173,11 +173,11 @@ func useGatewayGuard(t *testing.T, allowed string) *egressGuard {
 
 // Lamplighter sends an agy-cli account's requests to Magpie alone: the
 // confirmation of its sign-in reads local files, and its scheduled query,
-// manual refresh, ignition and the confirmation of the ignition reach no
-// other address, through the gateway client, package egress or Go's
-// default transport; every connection of the gateway client goes to
-// MAGPIE_ADDR. The test runs Magpie's real Host and the engine's real
-// egress. Neither reads nor refreshes the account's quota.
+// the reading of Magpie's kept quotas, a manual refresh and an ignition
+// reach no other address, through the gateway client, package egress or
+// Go's default transport; every connection of the gateway client goes to
+// MAGPIE_ADDR. None of them reads or refreshes the account's quota. The
+// test runs Magpie's real Host and the engine's real egress.
 func TestAgyAccountReachesOnlyMagpie(t *testing.T) {
 	for _, v := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy", "NO_PROXY", "no_proxy"} {
 		t.Setenv(v, "")
