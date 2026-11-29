@@ -176,6 +176,41 @@ func TestKeptQuotasSkipsABadCard(t *testing.T) {
 	}
 }
 
+// A card of an Antigravity provider is left out before it is decoded, so
+// one that an older Magpie gives in a shape that does not decode is not
+// logged either.
+func TestKeptQuotasSkipsWithheldCardsBeforeDecoding(t *testing.T) {
+	const cards = `{"data":[
+ {"provider":"agy-cli","kind":"subscription","user":"c@example.com","readAt":"not a time","windows":[]},
+ {"provider":"agy-tui","kind":"subscription","user":"c@example.com","readAt":"2026-11-21T07:58:00Z","windows":[{"name":"5 hours","used":"ten"}]},
+ {"provider":"antigravity","kind":["subscription"],"user":"c@example.com","windows":{}},
+ {"provider":"codex","kind":"subscription","user":"a@example.com · Team","readAt":"2026-11-21T07:58:00Z","windows":[{"name":"5 hours","used":10,"resetsAt":"2026-11-21T10:00:00Z"}]}]}`
+	_, h := newGateway(t, map[string]string{
+		"GET /v1/magpie/accounts": accountsOnJSON,
+		"GET /v1/magpie/quotas":   cards,
+	})
+	var logged strings.Builder
+	h.Logger = log.New(&logged, "", 0)
+	got, err := h.KeptQuotas(context.Background())
+	if err != nil || len(got) != 1 || got[0].Pin != "codex/1a2b3c4d5e6f7a8b" {
+		t.Fatalf("kept %+v, %v", got, err)
+	}
+	if logged.Len() != 0 {
+		t.Fatalf("log:\n%s", logged.String())
+	}
+	// The same cards still fail to decode as cards of another provider.
+	other := strings.NewReplacer(`"agy-cli"`, `"claude"`, `"agy-tui"`, `"claude"`, `"antigravity"`, `"claude"`).Replace(cards)
+	var resp struct {
+		Data []json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(other), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if _, bad := decodeCards[keptQuota](resp.Data); len(bad) != 3 {
+		t.Fatalf("%d bad cards, want 3", len(bad))
+	}
+}
+
 // agyKeptJSON and agyRefreshJSON are an agy-cli card of GET ?kept=1 and
 // of POST /v1/magpie/quotas/refresh, as Magpie gave them before v0.1.5042.
 const agyKeptJSON = `{"provider":"agy-cli","kind":"subscription","user":"c@example.com","plan":"Google AI Pro","readAt":"2026-11-21T07:58:00Z","windows":[

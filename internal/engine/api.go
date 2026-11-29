@@ -419,12 +419,17 @@ type ProviderInfo struct {
 	// by GroupsHint.
 	Groups     []string        `json:"groups,omitempty"`
 	GroupsHint *providers.Text `json:"groups_hint,omitempty"`
+	// UsageWithheld is set for a provider whose usage Magpie withholds
+	// (providers.UsageWithheld): its accounts have no windows, so the
+	// settings offer no "Quota groups shown" for it, and its entries in
+	// hidden_groups have no effect.
+	UsageWithheld bool `json:"usage_withheld,omitempty"`
 }
 
 func providerInfos() []ProviderInfo {
 	var out []ProviderInfo
 	for _, p := range providers.All() {
-		info := ProviderInfo{ID: p.ID, Title: p.Title, Ignite: p.Ignition != nil}
+		info := ProviderInfo{ID: p.ID, Title: p.Title, Ignite: p.Ignition != nil, UsageWithheld: providerUsageWithheld(p)}
 		if p.Ignition != nil {
 			hint := p.Ignition.Hint
 			info.ModelHint = &hint
@@ -437,6 +442,21 @@ func providerInfos() []ProviderInfo {
 		out = append(out, info)
 	}
 	return out
+}
+
+// providerUsageWithheld reports whether Magpie withholds the usage of the
+// accounts of p: its ID or one of its aliases, the Magpie providers of its
+// accounts, is in providers.UsageWithheld.
+func providerUsageWithheld(p *providers.Provider) bool {
+	if providers.UsageWithheld(p.ID) {
+		return true
+	}
+	for _, alias := range p.Aliases {
+		if providers.UsageWithheld(alias) {
+			return true
+		}
+	}
+	return false
 }
 
 // warmupReader is implemented by a host that can read Magpie's warm-up
@@ -738,8 +758,10 @@ const historyLead = 24 * time.Hour
 // With kind "5h" or "7d" only windows of that kind are returned, otherwise
 // all windows. The samples of accounts whose usage Magpie withholds
 // (GroupView withheld, or withheldGroupKey for an account not loaded) are
-// left out, also those Magpie read before it
-// stopped: they tell nothing of the quota now.
+// left out, also those Magpie read before it stopped: they tell nothing
+// of the quota now. The scan of the history files drops them, so that
+// they take no memory and do not count toward the bucket limit of
+// store.History.QuerySampled.
 func (e *Engine) History(span time.Duration, kind string) (HistoryResponse, error) {
 	return e.historyContext(context.Background(), span, kind, false, nil)
 }
@@ -763,15 +785,21 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		return resp, nil
 	}
 	history := &store.History{Dir: dataDir + "/history"}
+	keep := func(record store.Record) bool {
+		if record.Kind == "s" && (withheld[record.Group] || withheldGroupKey(record.Group)) {
+			return false
+		}
+		return accept == nil || accept(record)
+	}
 	var records []store.Record
 	var window store.HistoryWindow
 	var err error
 	if bounded {
 		// MCP 保留有限桶用于预测及响应，不构造管理图表的重置事件。
 		bucket := max(resp.Bucket, max(1, int64(span.Seconds())/2000))
-		records, err = history.QuerySampled(ctx, resp.From.Add(-historyLead), now, bucket, accept)
+		records, err = history.QuerySampled(ctx, resp.From.Add(-historyLead), now, bucket, keep)
 	} else {
-		window, err = history.QueryWindow(ctx, resp.From, now)
+		window, err = history.QueryWindow(ctx, resp.From, now, keep)
 		records = window.Records
 	}
 	if err != nil {
@@ -787,9 +815,6 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	visit := func(record store.Record) error {
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if record.Kind == "s" && (withheld[record.Group] || withheldGroupKey(record.Group)) {
-			return nil
 		}
 		key := record.Group + "|" + record.Window
 		if !bounded && record.Kind == "s" {

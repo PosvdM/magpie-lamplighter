@@ -125,10 +125,10 @@ func ignitionTarget(cfg config.Config, group *GroupView) bool {
 // withheldReset is when the 5-hour window of a target of an account whose
 // usage Magpie withholds ends, as far as Lamplighter can tell without a
 // reading: 5 hours after its last successful ignition, zero when it has
-// none. Schedule.DueAt then ignites it at the start of the daily hours and
-// again once 5 hours have passed since the last success. A window the
-// user started with a request of their own is not seen: the target is
-// ignited all the same.
+// none. Schedule.DueAfter then ignites it at the start of the daily hours
+// and again 5 hours plus grace_seconds after the last success (see
+// target.dueAt). A window the user started with a request of their own is
+// not seen: the target is ignited all the same.
 func withheldReset(ts *store.TargetState) time.Time {
 	if ts.LastSuccessEpoch <= 0 {
 		return time.Time{}
@@ -161,6 +161,18 @@ func (e *Engine) collectTargets(cfg config.Config) []target {
 	return out
 }
 
+// dueAt returns when t should be ignited next: Schedule.DueAfter for a
+// target of an account whose usage Magpie withholds, whose reset is
+// withheldReset, so that it waits for reset plus grace_seconds and keeps
+// to the daily hours however late the engine checks; Schedule.DueAt for
+// the others.
+func (t target) dueAt(schedule ignite.Schedule, ts *store.TargetState, now time.Time) time.Time {
+	if t.group.withheld {
+		return schedule.DueAfter(ts, t.reset, now)
+	}
+	return schedule.DueAt(ts, t.reset, now)
+}
+
 func sortTargets(targets []target) {
 	for i := 1; i < len(targets); i++ {
 		for j := i; j > 0 && targets[j].group.Label < targets[j-1].group.Label; j-- {
@@ -180,7 +192,7 @@ func (e *Engine) nextDue(cfg config.Config) time.Time {
 		if e.credentialBlocked(t.cred.AuthIndex) {
 			continue
 		}
-		due := schedule.DueAt(e.state.Target(t.group.Key), t.reset, now)
+		due := t.dueAt(schedule, e.state.Target(t.group.Key), now)
 		if w, blocked := exhaustedWindow(t.group, now); blocked {
 			// Wake at the reset; the next poll shows whether the quota is back.
 			if w.Reset.IsZero() {
@@ -232,7 +244,7 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 			view.BlockedWindow = quota.ShortLabel(w.Label)
 			view.BlockedUntil = w.Reset
 		} else if cfg.Ignition.Enabled && !e.credentialBlocked(t.cred.AuthIndex) {
-			view.NextDue = schedule.DueAt(ts, t.reset, now)
+			view.NextDue = t.dueAt(schedule, ts, now)
 		}
 		views = append(views, view)
 	}
@@ -267,7 +279,7 @@ func (e *Engine) performDue(ctx context.Context, cfg config.Config) bool {
 		if e.credentialBlocked(t.cred.AuthIndex) {
 			continue
 		}
-		due := schedule.DueAt(e.state.Target(t.group.Key), t.reset, now)
+		due := t.dueAt(schedule, e.state.Target(t.group.Key), now)
 		if due.After(now.Add(250 * time.Millisecond)) {
 			continue
 		}

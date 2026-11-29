@@ -600,7 +600,12 @@ func (e *Engine) pollWith(ctx context.Context, cfg config.Config, slot time.Time
 			continue
 		}
 		if timeUp(ctx) {
-			// A manual refresh has no time left for this account.
+			// A manual refresh has no time left for this account. An
+			// account whose usage Magpie withholds has no quota to
+			// refresh, so it has no error for it either.
+			if cred.usageWithheld() {
+				continue
+			}
 			errs[cred.AuthIndex] = errManualTimeUp.Error()
 			failed[cred.AuthIndex] = errManualTimeUp
 			continue

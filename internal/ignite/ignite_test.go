@@ -338,3 +338,47 @@ func TestOvernightWindowWaitsAfterEnd(t *testing.T) {
 		t.Fatalf("reset after the end: due %v", due.In(shanghai))
 	}
 }
+
+// DueAfter, for a target whose window is known only from its own
+// ignitions, waits for reset plus grace_seconds even when it is checked
+// after the reset, and keeps to the daily ignition hours. DueAt for the
+// same reset ignites at once.
+func TestDueAfterKeepsGraceAndCutoff(t *testing.T) {
+	s := schedule()
+	s.Cfg.GraceSeconds = 60
+	at := func(hour, minute, second int) time.Time {
+		return time.Date(2026, 10, 4, hour, minute, second, 0, shanghai)
+	}
+	nextStart := local(7, 0).AddDate(0, 0, 1)
+	for _, c := range []struct {
+		name       string
+		reset, now time.Time
+		want       time.Time
+	}{
+		{"checked after the reset", at(15, 0, 0), at(15, 0, 10), at(15, 1, 0)},
+		{"checked after reset plus grace", at(15, 0, 0), at(15, 2, 0), at(15, 2, 0)},
+		{"checked before the reset", at(15, 0, 0), at(14, 0, 0), at(15, 1, 0)},
+		{"grace ends after the cutoff", at(22, 29, 30), at(22, 29, 50), nextStart},
+		{"checked at the cutoff", at(22, 29, 30), at(22, 30, 0), nextStart},
+		{"reset before the daily start", at(5, 0, 0), at(5, 30, 0), local(7, 0)},
+		{"daily start reached", at(5, 0, 0), local(7, 0), local(7, 0)},
+		{"never ignited", time.Time{}, at(12, 0, 0), at(12, 0, 0)},
+	} {
+		if due := s.DueAfter(&store.TargetState{}, c.reset, c.now); !due.Equal(c.want) {
+			t.Errorf("%s: due %v, want %v", c.name, due.In(shanghai), c.want.In(shanghai))
+		}
+	}
+	// DueAt, used for readings of a 5-hour window, is unchanged.
+	if due := s.DueAt(&store.TargetState{}, at(15, 0, 0), at(15, 0, 10)); !due.Equal(at(15, 0, 10)) {
+		t.Fatalf("DueAt after the reset: %v", due.In(shanghai))
+	}
+	if due := s.DueAt(&store.TargetState{}, at(22, 29, 30), at(22, 30, 0)); !due.Equal(at(22, 30, 0)) {
+		t.Fatalf("DueAt at the cutoff: %v", due.In(shanghai))
+	}
+	// A retry delay later than reset plus grace holds the target.
+	retry := at(15, 10, 0)
+	ts := &store.TargetState{RetryAtEpoch: float64(retry.Unix())}
+	if due := s.DueAfter(ts, at(15, 0, 0), at(15, 0, 10)); !due.Equal(retry) {
+		t.Fatalf("held: due %v", due.In(shanghai))
+	}
+}

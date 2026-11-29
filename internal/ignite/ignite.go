@@ -138,6 +138,34 @@ func (s Schedule) DueAt(ts *store.TargetState, reset, now time.Time) time.Time {
 	return now
 }
 
+// DueAfter returns when a target whose window is known only from its own
+// ignitions should be ignited next: reset is when that window ends, zero
+// when there is none, which DueAt handles. The target is due at reset
+// plus grace_seconds even when the engine checks only after that time,
+// not earlier than the end of a hold (HeldUntil), and within the daily
+// ignition hours: a due time past the end of the hours moves to the next
+// start_hour.
+func (s Schedule) DueAfter(ts *store.TargetState, reset, now time.Time) time.Time {
+	if reset.IsZero() {
+		return s.DueAt(ts, reset, now)
+	}
+	due := reset.Add(time.Duration(s.Cfg.GraceSeconds) * time.Second)
+	if hold := s.HeldUntil(ts, now); hold.After(due) {
+		due = hold
+	}
+	if due.Before(now) {
+		due = now
+	}
+	localDue, start, end := s.bounds(due)
+	if localDue.Before(start) {
+		return start.UTC()
+	}
+	if localDue.After(end) {
+		return s.NextDailyStart(due)
+	}
+	return due.UTC()
+}
+
 // Observe records one 5-hour reset observation and returns whether the
 // window is a rolling placeholder. A fixed future reset clears the failure
 // state, because it shows that the window is running.

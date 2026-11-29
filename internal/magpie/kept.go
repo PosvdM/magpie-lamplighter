@@ -137,11 +137,17 @@ func (b badCard) name() string {
 // another shape, such as one with a readAt that is no time or a used
 // given as text, costs only itself. The cards that decode are returned
 // in their order; each of the others is a badCard, its error wrapping
-// host.ErrFormat.
+// host.ErrFormat. A card of a provider whose usage Magpie withholds
+// (providers.UsageWithheld), such as an older Magpie still gives, is left
+// out before it is decoded: Lamplighter reads none of it, so its shape
+// is no error.
 func decodeCards[T any](raw []json.RawMessage) ([]T, []badCard) {
 	out := make([]T, 0, len(raw))
 	var bad []badCard
 	for i, r := range raw {
+		if withheldCard(r) {
+			continue
+		}
 		var card T
 		if err := json.Unmarshal(r, &card); err != nil {
 			b := badCard{index: i, err: fmt.Errorf("%w: %v", host.ErrFormat, err)}
@@ -152,6 +158,17 @@ func decodeCards[T any](raw []json.RawMessage) ([]T, []badCard) {
 		out = append(out, card)
 	}
 	return out, bad
+}
+
+// withheldCard reports whether the card r is of a provider whose usage
+// Magpie withholds. Only its provider is read: a field of another type
+// elsewhere in the card does not keep the provider from decoding.
+func withheldCard(r json.RawMessage) bool {
+	var id struct {
+		Provider string `json:"provider"`
+	}
+	_ = json.Unmarshal(r, &id)
+	return providers.UsageWithheld(id.Provider)
 }
 
 // noteBadCards logs each of bad, cards that do not decode, as
@@ -507,7 +524,8 @@ func (h *Host) RefreshQuota(caller context.Context, pin string) error {
 // be a subscription account that is switched on and has a name, since the
 // gateway refreshes every account of the provider when no name is given.
 // An account whose usage Magpie withholds (providers.UsageWithheld) is
-// refused before anything is sent. Those failures, and a gateway that
+// refused once the account list shows it, before the kept quota is read
+// or a refresh is sent. Those failures, and a gateway that
 // cannot be reached, answers 5xx or runs out of time, are a *host.Error
 // with the codes above.
 //

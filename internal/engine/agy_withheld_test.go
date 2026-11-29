@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -352,5 +353,208 @@ func TestListQuotasSaysWhyAgyHasNoFigures(t *testing.T) {
 	}
 	if !strings.Contains(withheldNote, "neither 0% nor 100%") {
 		t.Fatalf("note %q", withheldNote)
+	}
+}
+
+// An agy-cli target waits for 5 hours plus grace_seconds after its last
+// success even when the engine checks only after the 5 hours, and is not
+// ignited at the end of the daily hours when its grace ends after them.
+func TestAgyIgnitionKeepsGraceAndCutoff(t *testing.T) {
+	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	cfg := e.config()
+	cfg.Ignition.GraceSeconds = 60
+	e.Configure(cfg, nil)
+	cfg = e.config()
+	ctx := context.Background()
+	nextDue := func() time.Time {
+		e.refreshTargets(cfg)
+		for _, v := range e.Status().Targets {
+			if v.Key == agyGemini {
+				return v.NextDue
+			}
+		}
+		t.Fatal("missing the Gemini target")
+		return time.Time{}
+	}
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 1 {
+		t.Fatalf("first ignition: %d requests", len(h.executed))
+	}
+	at := func(hour, minute, second int) time.Time {
+		return time.Date(2026, 11, 29, hour, minute, second, 0, shanghai)
+	}
+	// Checked 10 seconds after the 5 hours, within the grace.
+	c.t = at(15, 0, 10)
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 1 {
+		t.Fatalf("ignited within the grace: %d requests", len(h.executed))
+	}
+	if due := nextDue(); !due.Equal(at(15, 1, 0)) {
+		t.Fatalf("next due %v", due.In(shanghai))
+	}
+	c.t = at(15, 1, 0)
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 2 {
+		t.Fatalf("after the grace: %d requests", len(h.executed))
+	}
+	// A success at 17:29:30 ends its window at 22:29:30, and the grace at
+	// 22:30:30, after the daily hours end at 22:30.
+	e.state.Target(agyGemini).LastSuccessEpoch = float64(at(17, 29, 30).Unix())
+	c.t = at(22, 30, 0)
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 2 {
+		t.Fatalf("ignited at the end of the daily hours: %d requests", len(h.executed))
+	}
+	if due := nextDue(); !due.Equal(time.Date(2026, 11, 30, 7, 0, 0, 0, shanghai)) {
+		t.Fatalf("next due %v", due.In(shanghai))
+	}
+}
+
+// A manual refresh of every account that runs out of time before the
+// agy-cli account gives it no error: it has no quota to refresh. Neither
+// the card nor list_quotas reports a failed query of it.
+func TestManualRefreshOutOfTimeLeavesAgyWithoutError(t *testing.T) {
+	shortManualBudget(t, 600*time.Millisecond, 200*time.Millisecond)
+	e, h, _, c := newRenewEngine(t)
+	monitorAgy(e)
+	e.host = &slowHost{fakeHost: h, expired: map[string]bool{"1": true, "2": true, "3": true}}
+	if err := manualRefresh(e, ""); err != nil {
+		t.Fatal(err)
+	}
+	timedOut := false
+	for _, a := range e.Status().Accounts {
+		timedOut = timedOut || a.AuthIndex == "3" && strings.Contains(a.Error, "超过手动刷新的时限")
+	}
+	if !timedOut {
+		t.Fatalf("the refresh did not run out of time: %+v", e.Status().Accounts)
+	}
+	if a := agyStatus(t, e); a.Error != "" {
+		t.Fatalf("agy-cli account error %q", a.Error)
+	}
+	e.host = h
+	e.refreshTargets(e.config())
+	e.mu.Lock()
+	e.running, e.lastPoll = true, c.t
+	e.mu.Unlock()
+	result, err := NewMCPBackend(e).CallTool(context.Background(), "list_quotas", map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range result.(map[string]any)["accounts_without_windows"].([]any) {
+		if m := r.(map[string]any); m["provider"] == "antigravity" {
+			found = true
+			if m["recent_error"] != "" {
+				t.Fatalf("Antigravity row %+v", m)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no Antigravity row in %+v", result)
+	}
+}
+
+// The samples of agy-cli accounts are dropped while the history files are
+// scanned: however many old ones there are, they do not fill the bucket
+// limit of a long MCP history query, which still returns the others.
+func TestLongHistoryIsNotFilledByAgySamples(t *testing.T) {
+	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	h := standardHost(c)
+	e, _ := newTestEngine(t, h, c)
+	monitorAgy(e)
+	ctx := context.Background()
+	e.poll(ctx, e.config(), c.t, "", false)
+	// 25 windows of hourly samples over 35 days are 21,000 buckets of an
+	// hour, more than the 20,000 of store.History.QuerySampled.
+	var records []store.Record
+	start := c.t.Add(-35 * 24 * time.Hour)
+	for hour := 0; hour < 35*24; hour++ {
+		at := start.Add(time.Duration(hour) * time.Hour).Unix()
+		for w := 0; w < 25; w++ {
+			records = append(records, store.Record{Kind: "s", Time: at, Group: agyGemini, Window: fmt.Sprintf("old-%d", w), Remaining: 50})
+		}
+	}
+	records = append(records, store.Record{Kind: "s", Time: c.t.Add(-time.Hour).Unix(), Group: "codex:1:codex:main", Window: quota.WindowFiveHour, Remaining: 60})
+	if err := e.history.Append(records...); err != nil {
+		t.Fatal(err)
+	}
+	for _, accept := range []func(store.Record) bool{nil, func(store.Record) bool { return true }} {
+		resp, err := e.mcpHistoryRange(ctx, "36d", "", accept)
+		if err != nil {
+			t.Fatalf("history: %v", err)
+		}
+		codex := false
+		for _, s := range resp.Series {
+			if strings.HasPrefix(s.Group, "antigravity:") {
+				t.Fatalf("series of Antigravity %+v", s.Group)
+			}
+			codex = codex || s.Group == "codex:1:codex:main"
+		}
+		if !codex {
+			t.Fatalf("series %+v", resp.Series)
+		}
+	}
+	resp, err := e.HistoryRange(ctx, "36d", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range resp.Series {
+		if strings.HasPrefix(s.Group, "antigravity:") {
+			t.Fatalf("page series of Antigravity %+v", s.Group)
+		}
+	}
+}
+
+// refresh_quotas lists the accounts it skipped from the status after the
+// refresh: called before the first round, it still lists the agy-cli
+// account, and an account switched off meanwhile is not listed.
+func TestRefreshQuotasSkipsAgyByTheAccountsAfterTheRefresh(t *testing.T) {
+	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	h := standardHost(c)
+	e, _ := newTestEngine(t, h, c)
+	monitorAgy(e)
+	e.mu.Lock()
+	e.running = true
+	e.mu.Unlock()
+	if n := len(e.Status().Accounts); n != 0 {
+		t.Fatalf("%d accounts before the first round", n)
+	}
+	b := NewMCPBackend(e)
+	refresh := func() map[string]any {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			cmd := <-e.cmdCh
+			e.runCommand(context.Background(), cmd)
+		}()
+		out, err := b.refresh(context.Background(), map[string]string{})
+		if err != nil || out.(map[string]any)["ok"] != true {
+			t.Fatalf("refresh_quotas = %#v, %v", out, err)
+		}
+		<-done
+		return out.(map[string]any)
+	}
+	out := refresh()
+	skipped, _ := out["skipped"].([]any)
+	if len(skipped) != 1 || skipped[0].(map[string]any)["reason"] != withheldNote {
+		t.Fatalf("before the first round: %#v", out)
+	}
+	// Switched off in Magpie before the next refresh.
+	h.auths[4].Disabled = true
+	c.add(2 * time.Minute)
+	if out := refresh(); out["skipped"] != nil {
+		t.Fatalf("an account switched off is listed: %#v", out)
+	}
+}
+
+// The settings offer no "Quota groups shown" for a provider whose usage
+// Magpie withholds.
+func TestProviderInfoMarksUsageWithheld(t *testing.T) {
+	for _, info := range providerInfos() {
+		if info.UsageWithheld != (info.ID == "antigravity") {
+			t.Errorf("%s: usage_withheld %v", info.ID, info.UsageWithheld)
+		}
 	}
 }

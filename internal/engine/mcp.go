@@ -745,9 +745,13 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 		out := map[string]any{"ok": true, "as_of": describeTime(e.now(), e.now())}
 		if auth == "" {
 			// The accounts whose usage Magpie withholds were not refreshed.
+			// They are read from the status after the refresh, which loaded
+			// the account list again: the status before it may predate the
+			// first round or a change of the accounts.
+			after := e.Status()
 			skipped := []any{}
-			for i, label := range accountLabels(s.Accounts) {
-				if s.Accounts[i].UsageWithheld {
+			for i, label := range accountLabels(after.Accounts) {
+				if after.Accounts[i].UsageWithheld {
 					skipped = append(skipped, map[string]any{"account": label, "reason": withheldNote})
 				}
 			}
