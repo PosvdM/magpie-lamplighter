@@ -3482,10 +3482,15 @@ test("hiding the detail row while masked and remembering selects the first row s
   draw();
   assert.equal(ctx.chartSelected, "group:antigravity|Claude / GPT");
   assert.match(nodes["chart-detail-head"].textContent, /Claude \/ GPT · quota_5h/);
+  // A total names its accounts in the heading and explains its band in the
+  // legend.
+  assert.match(nodes["chart-detail-head"].textContent, /pooled_note 2/);
+  assert.equal(nodes["legend-band"].hidden, false);
 
   ctx.status.config = { hidden_groups: ["antigravity|Claude / GPT"] };
   draw();
   assert.equal(ctx.chartSelected, "antigravity:4:gemini|five-hour");
+  assert.equal(nodes["legend-band"].hidden, true);
   assert.equal(ctx.masked, true);
   // The detail of the first row shown names it with the account suffix in
   // a masked span, and the chart's label speaks of the account by number.
@@ -3522,6 +3527,60 @@ test("a remembered expanded total shown again is drawn expanded", async () => {
   assert.equal(ctx.chartSelected, "antigravity:4:gemini|five-hour");
   await settle();
   assert.deepEqual(writes, []);
+});
+
+test("overview names line up after the triangle, and the triangle expands its total in one click", () => {
+  const { ctx, nodes, texts, find, draw } = hiddenChartContext();
+  vm.runInContext(pageVar("LANE") + pageVar("NAME_X") + source.match(/  function geometry\([^]*?\n  }/)[0], ctx);
+  const svg = ctx.svg;
+  ctx.svg = (tag, attrs) => { const n = svg(tag, attrs); n.on = {}; n.addEventListener = (type, fn) => { n.on[type] = fn; }; return n; };
+  let saved = 0;
+  ctx.saveChartExpanded = () => { saved++; };
+  ctx.renderChart = () => draw();
+  const rooms = [];
+  ctx.fitName = (name, prefix, room) => { rooms.push([name, room]); return name; };
+  const TOTAL = "group:antigravity|Claude / GPT";
+  const names = () => texts(nodes.chart).filter((t) => t.attrs.class === "row-name" && t.textContent !== "ignition_lane").map((t) => [t.textContent, t.attrs.x]);
+  const toggles = () => find(nodes.chart, (n) => n.tag === "rect" && n.on && n.on.click && n.attrs.width === 22);
+  const rowHit = () => find(nodes.chart, (n) => n.tag === "rect" && n.on && n.on.click && n.attrs.width !== 22 && n.attrs.y === toggles()[0].attrs.y)[0];
+  draw();
+  // A plain row and a pooled row start their names at the same place, after
+  // the pooled row's triangle at the left edge.
+  assert.deepEqual(names(), [["Antigravity · Gemini#am", 18], ["Antigravity · Claude / GPT", 18]]);
+  assert.deepEqual(texts(nodes.chart).filter((t) => t.textContent === "▸").map((t) => t.attrs.x), [4]);
+  assert.equal(toggles().length, 1);
+  assert.equal(toggles()[0].attrs.height, 28);
+  assert.match(toggles()[0].attrs.style, /cursor:pointer/);
+  assert.equal(typeof toggles()[0].on.pointermove, "function");
+  // A click on the row selects it without expanding it.
+  rowHit().on.click();
+  assert.equal(ctx.chartSelected, TOTAL);
+  assert.ok(!ctx.chartExpanded[TOTAL]);
+  assert.equal(saved, 0);
+  // A click on the triangle of a row not selected selects and expands it.
+  ctx.chartSelected = "antigravity:4:gemini|five-hour";
+  draw();
+  toggles()[0].on.click();
+  assert.equal(ctx.chartSelected, TOTAL);
+  assert.equal(ctx.chartExpanded[TOTAL], true);
+  assert.equal(saved, 1);
+  // The accounts sit one step further in.
+  assert.deepEqual(names(), [["Antigravity · Gemini#am", 18], ["Antigravity · Claude / GPT", 18], ["am@example.com", 34], ["b2@example.com", 34]]);
+  assert.ok(texts(nodes.chart).some((t) => t.textContent === "▾"));
+  // Clicked again, it collapses and stays selected.
+  toggles()[0].on.click();
+  assert.equal(ctx.chartSelected, TOTAL);
+  assert.equal(ctx.chartExpanded[TOTAL], false);
+  assert.equal(saved, 2);
+  // On a narrow screen the names still have room in the 132 px label area.
+  ctx.chartExpanded[TOTAL] = true;
+  nodes.chart.clientWidth = 500;
+  rooms.length = 0;
+  draw();
+  const room = Object.fromEntries(rooms);
+  assert.equal(room["Antigravity · Gemini#am"], 132 - 18 - 6);
+  assert.equal(room["am@example.com"], 132 - 34 - 6);
+  assert.ok(room["Antigravity · Claude / GPT"] > 0 && room["Antigravity · Claude / GPT"] < 132 - 18 - 6);
 });
 
 // A box of "Quota groups shown" with the inputs it holds.

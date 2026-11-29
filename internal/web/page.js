@@ -226,7 +226,8 @@
       pace_reference: "匀速参考",
       pace_extended: "匀速参考（往回延长）",
       legend_pace_extended: "匀速参考往回延长到本周期起点（周期中途预定重置变了）",
-      legend_pooled: "多账号的服务显示合计额度，点击行查看详情，再点一次展开各账号",
+      legend_pooled: "多账号的服务显示合计额度，点击行查看详情，点击 ▸ 或再点一次展开各账号",
+      legend_band: "阴影：账号间的最低到最高",
       legend_estimated: "合计中有账号缺数据，按它前后的读数估算",
       data_table: "数据表",
       col_quota: "额度", col_account: "账号", col_latest: "最新", col_min: "最低", col_max: "最高", col_samples: "样本", col_to_reset: "距重置",
@@ -336,7 +337,7 @@
       overview_aria: "各额度剩余百分比总览",
       ignition_lane: "点火", lane_ok: "{0} 成功", lane_failed: " · {0} 失败",
       total: "合计", total_suffix: " 合计", estimated_suffix: "（估算）", more_accounts: "　… 另 {0} 个账号",
-      pooled_note: "{0} 个账号合计，阴影为账号间的最低到最高",
+      pooled_note: "{0} 个账号合计",
       stat_total: "合计", stat_current: "当前", stat_pace: "匀速", stat_diff: "差值", stat_to_reset: "距重置",
       projected_5h: "按当前速度", projected_7d: "按本周期日均",
       legend_projection_5h: "按当前速度的延长线", legend_projection_7d: "按本周期日均的延长线", legend_hatch: "无数据或尚未到来",
@@ -417,7 +418,8 @@
       pace_reference: "Even pace",
       pace_extended: "Even pace (extended back)",
       legend_pace_extended: "Even pace extended back to the cycle start (the reset moved within the cycle)",
-      legend_pooled: "Services with several accounts show their total; click a row for details, click again to list the accounts",
+      legend_pooled: "Services with several accounts show their total; click a row for details, and click ▸ or the row again to list the accounts",
+      legend_band: "Shade: the lowest to the highest account",
       legend_estimated: "An account of the total is missing data; estimated from its readings before and after",
       data_table: "Data table",
       col_quota: "Quota", col_account: "Account", col_latest: "Latest", col_min: "Lowest", col_max: "Highest", col_samples: "Samples", col_to_reset: "Until reset",
@@ -527,7 +529,7 @@
       overview_aria: "Remaining quota overview",
       ignition_lane: "Ignition", lane_ok: "{0} succeeded", lane_failed: " · {0} failed",
       total: "Total", total_suffix: " total", estimated_suffix: " (estimated)", more_accounts: "　… {0} more accounts",
-      pooled_note: "Total of {0} accounts; the shade spans the lowest to the highest account",
+      pooled_note: "Total of {0} accounts",
       stat_total: "Total", stat_current: "Now", stat_pace: "Even pace", stat_diff: "Difference", stat_to_reset: "Until reset",
       projected_5h: "At the current rate", projected_7d: "At this cycle's daily average",
       legend_projection_5h: "Projection at the current rate", legend_projection_7d: "Projection at this cycle's daily average", legend_hatch: "No data, or not yet",
@@ -2364,6 +2366,10 @@
   // other quotas follow in API order. The status API orders the quota groups
   // of an account the same way.
   var LANE = 22, LANE_GAP = 6, AXIS_H = 22, EVENT_H = 24;
+  // Overview row names start after the triangle of a pooled row, and the
+  // accounts of an expanded total one step further in. The triangle's click
+  // area spans its row's height and this width from the left edge.
+  var NAME_X = 18, NAME_INDENT = 16, TOGGLE_W = 22;
   // A rise of this many points between two samples is a reset.
   var RESET_JUMP = 5;
   // Quotas report whole percents; steps this small are a steady decline.
@@ -2995,9 +3001,11 @@
       rowY[r.id] = y0;
       var selected = chartSelected === r.id;
       if (selected) root.appendChild(svg("rect", { x: 0, y: y0 - 3, width: g.width, height: LANE + 6, rx: 6, fill: cssVar("--chart-select") }));
-      var lx = 4 + f.depth * 18;
-      if (r.children) root.appendChild(svgText({ x: lx, y: y0 + 15, "font-size": 10, fill: cssVar("--text-tertiary") }, chartExpanded[r.id] ? "▾" : "▸"));
-      var nameX = lx + (r.children ? 14 : 0);
+      // The triangle of a pooled row sits at the left edge; the names of all
+      // rows line up after it, and the accounts of an expanded total one
+      // step further in.
+      if (r.children) root.appendChild(svgText({ x: 4, y: y0 + 15, "font-size": 10, fill: cssVar("--text-tertiary") }, chartExpanded[r.id] ? "▾" : "▸"));
+      var nameX = NAME_X + f.depth * NAME_INDENT;
       // Row names are semibold (.row-name in page.css); a pooled row keeps
       // room for its account count after the name.
       var size = f.depth ? 12 : 13, measure = function (text) { return textWidth(text, size, 600); };
@@ -3029,6 +3037,19 @@
       });
       hit.addEventListener("pointermove", function (e) { hoverAt(e, root, r.id, "overview"); });
       root.appendChild(hit);
+      // The triangle selects its row and expands or collapses it in one
+      // click. Its area lies over the row's, so a click reaches only one.
+      if (r.children) {
+        var toggle = svg("rect", { x: 0, y: y0 - 3, width: TOGGLE_W, height: LANE + 6, fill: "transparent", style: "cursor:pointer" });
+        toggle.addEventListener("click", function () {
+          chartExpanded[r.id] = !chartExpanded[r.id];
+          saveChartExpanded();
+          chartSelected = r.id;
+          renderChart();
+        });
+        toggle.addEventListener("pointermove", function (e) { hoverAt(e, root, r.id, "overview"); });
+        root.appendChild(toggle);
+      }
     });
 
     // Ignitions at the same moment merge into one mark with a count.
@@ -3589,6 +3610,9 @@
     // dashes of the even pace and the dots of the projection.
     if (extendedD) plot.appendChild(svg("path", { d: extendedD, fill: "none", stroke: cssVar("--text-tertiary"), "stroke-opacity": 0.8, "stroke-width": 1.5, "stroke-dasharray": "8 3 1.5 3" }));
     $("legend-pace-extended").hidden = !extendedD;
+    // The band of a total is explained in the legend, which keeps the
+    // heading to one short line.
+    $("legend-band").hidden = !group;
     var estimatedShown = false;
     pieces.forEach(function (piece) {
       if (group) splitAtResets(piece.pts, [3, 4]).parts.forEach(function (part) {
@@ -3845,6 +3869,7 @@
     var overview = $("chart"), head = $("chart-detail-head"), detail = $("chart-detail");
     chartBehind = false;
     $("legend-estimated").hidden = true;
+    $("legend-band").hidden = true;
     overview.classList.toggle("loading", historyLoading !== "" && historyLoading !== historyKey(historyWindow, historyRange));
     clear(overview); clear(head); clear(detail);
     clear($("chart-table"));
