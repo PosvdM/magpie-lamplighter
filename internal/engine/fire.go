@@ -125,9 +125,10 @@ func ignitionTarget(cfg config.Config, group *GroupView) bool {
 // withheldReset is when the 5-hour window of a target of an account whose
 // usage Magpie withholds ends, as far as Lamplighter can tell without a
 // reading: 5 hours after its last successful ignition, zero when it has
-// none. Schedule.DueAfter then ignites it at the start of the daily hours
-// and again 5 hours plus grace_seconds after the last success (see
-// target.dueAt). A window the user started with a request of their own is
+// none. Schedule.DueAfter then ignites it at once within the daily hours
+// when it has none, and otherwise 5 hours plus grace_seconds after the
+// last success, at the next start_hour when that falls outside the hours
+// (see target.dueAt). A window the user started with a request of their own is
 // not seen: the target is ignited all the same.
 func withheldReset(ts *store.TargetState) time.Time {
 	if ts.LastSuccessEpoch <= 0 {
