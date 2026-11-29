@@ -3245,7 +3245,7 @@
     var last = list[list.length - 1];
     var lastKnown = !!last && last[1] > 0;
     if (current != null && isFinite(current) && (!last || now >= last[0])) {
-      if (current > 0 ? !lastKnown || Math.abs(current - last[1]) > RESET_DRIFT : lastKnown) list = list.concat([[now, current > 0 ? current : 0]]);
+      if (current > 0 ? !lastKnown || Math.abs(current - last[1]) > RESET_DRIFT : !last || lastKnown) list = list.concat([[now, current > 0 ? current : 0]]);
     }
     var out = [];
     if (!(length > 0)) return out;

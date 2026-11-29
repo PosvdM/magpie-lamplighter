@@ -608,9 +608,28 @@ test("the even pace is 100% while the reset is unknown, and a new status reset a
   assert.equal(ctx.paceAt(segs, L, now - 60), 100);
   assert.ok(Math.abs(ctx.paceAt(segs, L, now) - 40) < 1e-9);
   assert.ok(Math.abs(ctx.paceAt(segs, L, x + 3 * HOUR) - 20) < 1e-9);
-  assert.deepEqual(plain(ctx.paceSegments([], L, 0, now)), []);
   assert.deepEqual(plain(ctx.paceSegments(undefined, L, null, now)), []);
   assert.deepEqual(plain(ctx.paceSegments([[now - HOUR, now + HOUR]], 0, null, now)), []);
+});
+
+test("a window the status reports without a reset and the history has no resets for is at 100% from now on", () => {
+  const ctx = pace();
+  const L = 5 * HOUR, now = 3500 * DAY;
+  for (const resets of [[], undefined]) {
+    const segs = ctx.paceSegments(resets, L, 0, now);
+    assert.deepEqual(plain(segs), [[now, null, 0, false]]);
+    assert.equal(segs[0][1], Infinity);
+    assert.equal(ctx.paceAt(segs, L, now - 1), null);
+    assert.equal(ctx.paceAt(segs, L, now), 100);
+    assert.equal(ctx.paceAt(segs, L, now + HOUR), 100);
+  }
+  // Without the window in the status there is still none.
+  assert.deepEqual(plain(ctx.paceSegments([], L, null, now)), []);
+  // A total with such an account counts it at 100% from now on.
+  const a = { weight: 1, segments: ctx.paceSegments([], L, 0, now) };
+  const b = { weight: 1, segments: ctx.paceSegments([[now - HOUR, now + 4 * HOUR]], L, now + 4 * HOUR, now) };
+  assert.equal(ctx.pooledPace([a, b], L, now - 60), null);
+  assert.ok(Math.abs(ctx.pooledPace([a, b], L, now) - (100 + 80) / 2) < 1e-9);
 });
 
 test("a total has an even pace only while every account has one", () => {
