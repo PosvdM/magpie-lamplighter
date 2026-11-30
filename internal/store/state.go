@@ -26,8 +26,9 @@ type WindowState struct {
 	// by ReminderKey, to the reset time of the cycle whose reset reminder
 	// for that lead was sent.
 	ResetNotices map[string]string `json:"reset_notices,omitempty"`
-	// Exhausted is set when the window was seen used up in its current cycle.
-	Exhausted bool `json:"exhausted,omitempty"`
+	// Lowest is the lowest remaining percentage seen in the current cycle,
+	// nil before the first reading of the cycle.
+	Lowest *float64 `json:"lowest,omitempty"`
 	// Long is set once the window was seen more than a day before its
 	// reset, which makes a window of unknown kind count as a 7-day window.
 	Long bool `json:"long,omitempty"`
@@ -61,17 +62,22 @@ func ReminderKey(hours float64) string {
 // UnmarshalJSON reads a window state. The reset_notice_1h_for and
 // reset_notice_1d_for keys of older states hold the reminders sent 1 and 24
 // hours before a reset; they are read into ResetNotices, so that a reminder
-// already sent is not sent again.
+// already sent is not sent again. Older states have no lowest, only
+// exhausted, set when the cycle was used up; see legacyLowest.
 func (ws *WindowState) UnmarshalJSON(data []byte) error {
 	type plain WindowState
 	var aux struct {
 		*plain
 		Notice1hFor string `json:"reset_notice_1h_for"`
 		Notice1dFor string `json:"reset_notice_1d_for"`
+		Exhausted   bool   `json:"exhausted"`
 	}
 	aux.plain = (*plain)(ws)
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
+	}
+	if ws.Lowest == nil {
+		ws.Lowest = legacyLowest(aux.Exhausted, ws.Remaining)
 	}
 	for key, reset := range map[string]string{ReminderKey(1): aux.Notice1hFor, ReminderKey(24): aux.Notice1dFor} {
 		if reset == "" || ws.ResetNotices[key] != "" {
@@ -93,8 +99,39 @@ type PendingRecovery struct {
 	// Previous is the last remaining percentage of the ended cycle, or nil
 	// when no reading close enough to the reset exists.
 	Previous *float64 `json:"previous,omitempty"`
-	// Exhausted is set when the ended cycle was used up.
-	Exhausted bool `json:"exhausted,omitempty"`
+	// Lowest is the lowest remaining percentage seen in the ended cycle, or
+	// nil when unknown. Whether the cycle fell to the critical threshold is
+	// decided when the notification is sent, with the threshold of that time.
+	Lowest *float64 `json:"lowest,omitempty"`
+}
+
+// UnmarshalJSON reads a pending recovery. Older states have no lowest,
+// only exhausted, set when the ended cycle was used up; such a cycle is
+// read as having fallen to 0%.
+func (p *PendingRecovery) UnmarshalJSON(data []byte) error {
+	type plain PendingRecovery
+	var aux struct {
+		*plain
+		Exhausted bool `json:"exhausted"`
+	}
+	aux.plain = (*plain)(p)
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if p.Lowest == nil && aux.Exhausted {
+		p.Lowest = legacyLowest(true, 0)
+	}
+	return nil
+}
+
+// legacyLowest returns the lowest remaining percentage of a cycle in a
+// state written before it was kept: 0% for a cycle seen used up, otherwise
+// the last reading, as the quota of a cycle seldom rises before its reset.
+func legacyLowest(exhausted bool, remaining float64) *float64 {
+	if exhausted {
+		remaining = 0
+	}
+	return &remaining
 }
 
 // GroupState holds the notification baselines of one quota group.
