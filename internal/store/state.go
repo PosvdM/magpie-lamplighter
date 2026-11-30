@@ -26,9 +26,11 @@ type WindowState struct {
 	// by ReminderKey, to the reset time of the cycle whose reset reminder
 	// for that lead was sent.
 	ResetNotices map[string]string `json:"reset_notices,omitempty"`
-	// Lowest is the lowest remaining percentage seen in the current cycle,
-	// nil before the first reading of the cycle.
-	Lowest *float64 `json:"lowest,omitempty"`
+	// Lowest is the lowest remaining percentage read in the current cycle
+	// before its reset time, nil while there is none. It is written as null
+	// rather than left out: a state without the key comes from an older
+	// version, see UnmarshalJSON.
+	Lowest *float64 `json:"lowest"`
 	// Long is set once the window was seen more than a day before its
 	// reset, which makes a window of unknown kind count as a 7-day window.
 	Long bool `json:"long,omitempty"`
@@ -62,7 +64,7 @@ func ReminderKey(hours float64) string {
 // UnmarshalJSON reads a window state. The reset_notice_1h_for and
 // reset_notice_1d_for keys of older states hold the reminders sent 1 and 24
 // hours before a reset; they are read into ResetNotices, so that a reminder
-// already sent is not sent again. Older states have no lowest, only
+// already sent is not sent again. Older states have no lowest key, only
 // exhausted, set when the cycle was used up; see legacyLowest.
 func (ws *WindowState) UnmarshalJSON(data []byte) error {
 	type plain WindowState
@@ -71,13 +73,17 @@ func (ws *WindowState) UnmarshalJSON(data []byte) error {
 		Notice1hFor string `json:"reset_notice_1h_for"`
 		Notice1dFor string `json:"reset_notice_1d_for"`
 		Exhausted   bool   `json:"exhausted"`
+		// Lowest shadows WindowState.Lowest to tell a missing key from null.
+		Lowest json.RawMessage `json:"lowest"`
 	}
 	aux.plain = (*plain)(ws)
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
-	if ws.Lowest == nil {
+	if aux.Lowest == nil {
 		ws.Lowest = legacyLowest(aux.Exhausted, ws.Remaining)
+	} else if err := json.Unmarshal(aux.Lowest, &ws.Lowest); err != nil {
+		return err
 	}
 	for key, reset := range map[string]string{ReminderKey(1): aux.Notice1hFor, ReminderKey(24): aux.Notice1dFor} {
 		if reset == "" || ws.ResetNotices[key] != "" {

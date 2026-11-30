@@ -371,7 +371,7 @@ func (a *Alerts) newBaseline(w quota.Window, keep *store.WindowState, now time.T
 		LastSeen:         now.Unix(),
 		Long:             long,
 	}
-	lowerTo(ws, w.Remaining)
+	lowerTo(ws, w, now)
 	if keep != nil {
 		ws.ResetNotices = maps.Clone(keep.ResetNotices)
 		ws.EndedReset, ws.Long = keep.EndedReset, keep.Long || long
@@ -415,10 +415,17 @@ func endedCycle(old *store.WindowState, now time.Time) *float64 {
 	return &previous
 }
 
-// lowerTo records remaining as the lowest reading of the current cycle of
-// ws when it is lower than the ones seen so far.
-func lowerTo(ws *store.WindowState, remaining float64) {
-	if ws.Lowest == nil || remaining < *ws.Lowest {
+// lowerTo records the remaining percentage of w as the lowest reading of
+// the current cycle of ws when it is lower than the ones seen so far. Like
+// the last reading of a cycle (endedCycle), only readings taken before the
+// reset time they report count: after a reset a provider may keep
+// reporting the passed reset time with the new cycle's value, which must
+// not count for the cycle that ended.
+func lowerTo(ws *store.WindowState, w quota.Window, now time.Time) {
+	if !w.Reset.IsZero() && !now.Before(w.Reset) {
+		return
+	}
+	if remaining := w.Remaining; ws.Lowest == nil || remaining < *ws.Lowest {
 		ws.Lowest = &remaining
 	}
 }
@@ -596,7 +603,7 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 			}
 			old.Lowest = nil
 		}
-		lowerTo(old, w.Remaining)
+		lowerTo(old, w, now)
 		if p := old.PendingRecovery; p != nil {
 			mode := a.Cfg.RecoveryNotify.For(sevenDay)
 			switch {

@@ -160,3 +160,59 @@ func jsonInt(v int64) string {
 	out, _ := json.Marshal(v)
 	return string(out)
 }
+
+// After a reset a provider may report the new cycle's quota with the passed
+// reset time for a while. Such readings do not count for the cycle that
+// ended.
+func TestRecoveryAfterCriticalIgnoresReadingsAfterTheReset(t *testing.T) {
+	cfg := config.Default()
+	cfg.RecoveryNotify.FiveHour = config.RecoveryAfterCritical
+	sender := &fakeSender{}
+	st := store.NewState()
+	a := alerts(cfg, sender)
+	r1 := time.Date(2026, 10, 4, 2, 0, 0, 0, time.UTC)
+	r2 := r1.Add(5 * time.Hour)
+	a.ProcessGroup(context.Background(), st, fiveHour(60, r1), r1.Add(-time.Hour))
+	a.ProcessGroup(context.Background(), st, fiveHour(40, r1), r1.Add(-30*time.Second))
+	// The new cycle falls to 8% while the old reset time is still reported.
+	a.ProcessGroup(context.Background(), st, fiveHour(8, r1), r1.Add(time.Minute))
+	a.ProcessGroup(context.Background(), st, fiveHour(8, r2), r1.Add(5*time.Minute))
+	if got := recoveriesSent(sender.sent); len(got) != 0 {
+		t.Fatalf("the ended cycle never fell below 40%%: %+v", got)
+	}
+	// The new cycle stays at 8% until its reset and is notified then.
+	endCycle(a, st, 8, r2)
+	if got := recoveriesSent(sender.sent); len(got) != 1 {
+		t.Fatalf("want a recovery after the critical cycle: %+v", got)
+	}
+}
+
+// A window first seen after the reset time it reports has no reading of
+// its cycle, also after the state is saved and read again.
+func TestRecoveryAfterCriticalKeepsAnUnknownLowestAcrossARestart(t *testing.T) {
+	cfg := config.Default()
+	cfg.RecoveryNotify.FiveHour = config.RecoveryAfterCritical
+	sender := &fakeSender{}
+	a := alerts(cfg, sender)
+	r1 := time.Date(2026, 10, 4, 2, 0, 0, 0, time.UTC)
+	st := store.NewState()
+	a.ProcessGroup(context.Background(), st, fiveHour(8, r1), r1.Add(time.Minute))
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"lowest":null`) {
+		t.Fatalf("an unknown lowest is written as null: %s", raw)
+	}
+	st = store.NewState()
+	if err := json.Unmarshal(raw, st); err != nil {
+		t.Fatal(err)
+	}
+	if ws := st.Groups["g"].Windows[quota.WindowFiveHour]; ws.Lowest != nil {
+		t.Fatalf("null is read as unknown, got %v", *ws.Lowest)
+	}
+	a.ProcessGroup(context.Background(), st, fiveHour(8, r1.Add(5*time.Hour)), r1.Add(5*time.Minute))
+	if got := recoveriesSent(sender.sent); len(got) != 0 {
+		t.Fatalf("no reading of the ended cycle: %+v", got)
+	}
+}

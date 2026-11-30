@@ -312,7 +312,7 @@ Magpie 自带的预热（内置插件“预热与签到”）也会在窗口重�
 
 | 配置项 | 取值 | 说明 |
 | --- | --- | --- |
-| `recovery_notify` | `off`、`all`、`after_critical` | `all`：窗口每次重置都通知；`after_critical`：一个周期内剩余降到 `critical_threshold` 及以下后，在下一次重置时通知一次，`critical_threshold` 为 0 时只在用完后通知。阈值按重置时的设置判断，周期中途修改阈值时按新阈值。0.1.10 及更早版本的取值 `after_exhausted` 按 `after_critical` 读取，不需要修改配置 |
+| `recovery_notify` | `off`、`all`、`after_critical` | `all`：窗口每次重置都通知；`after_critical`：一个周期内剩余降到 `critical_threshold` 及以下后，在下一次重置时通知一次，`critical_threshold` 为 0 时只在用完后通知。阈值按发送通知时的设置判断：周期中途修改阈值时按新阈值，推送失败后重试时按重试时的阈值。重置之后上游仍报告旧重置时间的读数不计入上一周期。0.1.10 及更早版本的取值 `after_exhausted` 按 `after_critical` 读取，不需要修改配置 |
 | `reset_reminder` | `off`、`all`、`has_remaining` | `all`：每个提前时间都提醒；`has_remaining`：只在提醒时剩余高于 `critical_threshold` 才提醒 |
 | `reset_reminder_hours` | 小时数的数组，可为小数 | 在重置前多少小时提醒。5 小时窗口取 0.5～4.5，7 天窗口取 1～167，超出范围的值按最近的边界处理；重复的值合并，每个窗口最多 3 个，多于 3 个时取最大的 3 个；空数组恢复默认值 |
 
