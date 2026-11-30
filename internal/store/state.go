@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 )
 
 // WindowState is the notification baseline of one quota window.
@@ -26,8 +29,11 @@ type WindowState struct {
 	// by ReminderKey, to the reset time of the cycle whose reset reminder
 	// for that lead was sent.
 	ResetNotices map[string]string `json:"reset_notices,omitempty"`
-	// Exhausted is set when the window was seen used up in its current cycle.
-	Exhausted bool `json:"exhausted,omitempty"`
+	// Lowest is the lowest remaining percentage read in the current cycle
+	// before its reset time, nil while there is none. It is written as null
+	// rather than left out: a state without the key comes from an older
+	// version, see UnmarshalJSON.
+	Lowest *float64 `json:"lowest"`
 	// Long is set once the window was seen more than a day before its
 	// reset, which makes a window of unknown kind count as a 7-day window.
 	Long bool `json:"long,omitempty"`
@@ -61,16 +67,25 @@ func ReminderKey(hours float64) string {
 // UnmarshalJSON reads a window state. The reset_notice_1h_for and
 // reset_notice_1d_for keys of older states hold the reminders sent 1 and 24
 // hours before a reset; they are read into ResetNotices, so that a reminder
-// already sent is not sent again.
+// already sent is not sent again. Older states have no lowest key; see
+// legacyLowest.
 func (ws *WindowState) UnmarshalJSON(data []byte) error {
 	type plain WindowState
 	var aux struct {
 		*plain
 		Notice1hFor string `json:"reset_notice_1h_for"`
 		Notice1dFor string `json:"reset_notice_1d_for"`
+		Exhausted   bool   `json:"exhausted"`
+		// Lowest shadows WindowState.Lowest to tell a missing key from null.
+		Lowest json.RawMessage `json:"lowest"`
 	}
 	aux.plain = (*plain)(ws)
 	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if aux.Lowest == nil {
+		ws.Lowest = ws.legacyLowest(aux.Exhausted)
+	} else if err := json.Unmarshal(aux.Lowest, &ws.Lowest); err != nil {
 		return err
 	}
 	for key, reset := range map[string]string{ReminderKey(1): aux.Notice1hFor, ReminderKey(24): aux.Notice1dFor} {
@@ -93,8 +108,70 @@ type PendingRecovery struct {
 	// Previous is the last remaining percentage of the ended cycle, or nil
 	// when no reading close enough to the reset exists.
 	Previous *float64 `json:"previous,omitempty"`
-	// Exhausted is set when the ended cycle was used up.
-	Exhausted bool `json:"exhausted,omitempty"`
+	// Lowest is the lowest remaining percentage seen in the ended cycle, or
+	// nil when unknown. Whether the cycle fell to the critical threshold is
+	// decided when the notification is sent, with the threshold of that time.
+	// Like WindowState.Lowest it is written as null rather than left out.
+	Lowest *float64 `json:"lowest"`
+}
+
+// UnmarshalJSON reads a pending recovery. Older states have no lowest key,
+// only exhausted, set when the ended cycle was used up: such a cycle is
+// read as having fallen to 0%, and another one as having fallen to its
+// last reading, Previous, when it is known.
+func (p *PendingRecovery) UnmarshalJSON(data []byte) error {
+	type plain PendingRecovery
+	var aux struct {
+		*plain
+		Exhausted bool `json:"exhausted"`
+		// Lowest shadows PendingRecovery.Lowest to tell a missing key from
+		// null.
+		Lowest json.RawMessage `json:"lowest"`
+	}
+	aux.plain = (*plain)(p)
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	switch {
+	case aux.Lowest != nil:
+		return json.Unmarshal(aux.Lowest, &p.Lowest)
+	case aux.Exhausted:
+		p.Lowest = percent(0)
+	case p.Previous != nil:
+		p.Lowest = percent(*p.Previous)
+	}
+	return nil
+}
+
+// legacyResetTolerance treats two reset times as the same cycle when they
+// differ by at most this much, as notify.SameResetCycle does.
+const legacyResetTolerance = 10 * time.Second
+
+// legacyLowest returns the lowest remaining percentage of the current
+// cycle of ws, read from a state written before it was kept, or nil when
+// unknown. A cycle seen used up (exhausted) fell to 0%. Otherwise the last
+// reading of the cycle taken before its reset stands for the lowest one,
+// as the quota of a cycle seldom rises before its reset. After a reset a
+// provider may report the new cycle's value with the passed reset time;
+// when the last reading is such a one, cycle_remaining, the last reading
+// before the reset, is used if it belongs to the same cycle.
+func (ws *WindowState) legacyLowest(exhausted bool) *float64 {
+	if exhausted {
+		return percent(0)
+	}
+	reset := quota.ParseTime(ws.Reset)
+	if reset.IsZero() || ws.LastSeen < reset.Unix() {
+		return percent(ws.Remaining)
+	}
+	cycle := quota.ParseTime(ws.CycleReset)
+	if ws.CycleSeen == 0 || cycle.IsZero() || cycle.Sub(reset).Abs() > legacyResetTolerance {
+		return nil
+	}
+	return percent(ws.CycleRemaining)
+}
+
+func percent(v float64) *float64 {
+	return &v
 }
 
 // GroupState holds the notification baselines of one quota group.

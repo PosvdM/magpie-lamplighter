@@ -369,9 +369,9 @@ func (a *Alerts) newBaseline(w quota.Window, keep *store.WindowState, now time.T
 		Remaining:        w.Remaining,
 		Reset:            formatReset(w.Reset),
 		LastSeen:         now.Unix(),
-		Exhausted:        w.Remaining <= ExhaustedRemaining,
 		Long:             long,
 	}
+	lowerTo(ws, w, now)
 	if keep != nil {
 		ws.ResetNotices = maps.Clone(keep.ResetNotices)
 		ws.EndedReset, ws.Long = keep.EndedReset, keep.Long || long
@@ -413,6 +413,35 @@ func endedCycle(old *store.WindowState, now time.Time) *float64 {
 		return nil
 	}
 	return &previous
+}
+
+// lowerTo records the remaining percentage of w as the lowest reading of
+// the current cycle of ws when it is lower than the ones seen so far. Like
+// the last reading of a cycle (endedCycle), only readings taken before the
+// reset time they report count: after a reset a provider may keep
+// reporting the passed reset time with the new cycle's value, which must
+// not count for the cycle that ended.
+func lowerTo(ws *store.WindowState, w quota.Window, now time.Time) {
+	if !w.Reset.IsZero() && !now.Before(w.Reset) {
+		return
+	}
+	if remaining := w.Remaining; ws.Lowest == nil || remaining < *ws.Lowest {
+		ws.Lowest = &remaining
+	}
+}
+
+// criticalRemaining is the remaining percentage at or below which a window
+// counts as critical: critical_threshold, and with a threshold of 0 a used
+// up window.
+func (a *Alerts) criticalRemaining() float64 {
+	return math.Max(a.Cfg.CriticalThreshold, ExhaustedRemaining)
+}
+
+// criticalCycle reports whether the cycle ended by p fell to
+// criticalRemaining. It is decided when the recovery is sent, so a
+// threshold changed during the cycle applies to the whole cycle.
+func (a *Alerts) criticalCycle(p *store.PendingRecovery) bool {
+	return p.Lowest != nil && *p.Lowest <= a.criticalRemaining()
 }
 
 // unusedCycle reports whether the cycle that ended before w was never used:
@@ -527,7 +556,6 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 
 	for _, w := range g.Windows {
 		current := a.Severity(w.Remaining)
-		exhausted := w.Remaining <= ExhaustedRemaining
 		long := !w.Reset.IsZero() && w.Reset.Sub(now) > 24*time.Hour
 		old, seen := groupState.Windows[w.ID]
 		if !seen || old == nil || old.Rebase {
@@ -568,22 +596,20 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 
 		if cycleEnded(old, w, now) {
 			if !unusedCycle(old) {
-				old.PendingRecovery = &store.PendingRecovery{At: now.Unix(), Previous: endedCycle(old, now), Exhausted: old.Exhausted}
+				old.PendingRecovery = &store.PendingRecovery{At: now.Unix(), Previous: endedCycle(old, now), Lowest: old.Lowest}
 			}
 			if old.Reset != "" {
 				old.EndedReset = old.Reset
 			}
-			old.Exhausted = false
+			old.Lowest = nil
 		}
-		if exhausted {
-			old.Exhausted = true
-		}
+		lowerTo(old, w, now)
 		if p := old.PendingRecovery; p != nil {
 			mode := a.Cfg.RecoveryNotify.For(sevenDay)
 			switch {
 			case now.Sub(time.Unix(p.At, 0)) > pendingRecoveryAge,
 				mode == config.RecoveryOff,
-				mode == config.RecoveryAfterExhausted && !p.Exhausted:
+				mode == config.RecoveryAfterCritical && !a.criticalCycle(p):
 				old.PendingRecovery = nil
 			default:
 				recoveries = append(recoveries, recovery{window: w, previous: p.Previous})
@@ -593,7 +619,7 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 		resetValue := formatReset(w.Reset)
 		mode := a.Cfg.ResetReminder.For(sevenDay)
 		if resetValue != "" && mode != config.ReminderOff &&
-			(mode == config.ReminderAll || w.Remaining > math.Max(a.Cfg.CriticalThreshold, ExhaustedRemaining)) {
+			(mode == config.ReminderAll || w.Remaining > a.criticalRemaining()) {
 			hours := a.Cfg.ResetReminderHours.For(sevenDay)
 			if keys := hiddenReminders(old, hours, resetValue, w.Reset, g, now); len(keys) > 0 {
 				recordReminders(old, reminder{window: w, reset: resetValue, keys: keys})

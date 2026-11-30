@@ -64,8 +64,11 @@ const (
 	RecoveryOff = "off"
 	// RecoveryAll notifies every time a window resets.
 	RecoveryAll = "all"
-	// RecoveryAfterExhausted notifies when a window resets after it was used up.
-	RecoveryAfterExhausted = "after_exhausted"
+	// RecoveryAfterCritical notifies when a window resets after its remaining
+	// quota fell to critical_threshold in the cycle that ended.
+	RecoveryAfterCritical = "after_critical"
+	// recoveryAfterExhausted is an older mode, read as RecoveryAfterCritical.
+	recoveryAfterExhausted = "after_exhausted"
 )
 
 // Reset reminder modes.
@@ -284,7 +287,7 @@ func Default() Config {
 		NoticeThreshold:       50,
 		LowThreshold:          20,
 		CriticalThreshold:     10,
-		RecoveryNotify:        WindowModes{FiveHour: RecoveryAfterExhausted, SevenDay: RecoveryAll},
+		RecoveryNotify:        WindowModes{FiveHour: RecoveryAfterCritical, SevenDay: RecoveryAll},
 		ResetReminder:         WindowModes{FiveHour: ReminderOff, SevenDay: ReminderHasRemaining},
 		ResetReminderHours:    DefaultResetReminderHours(),
 		PollIntervalSeconds:   300,
@@ -392,6 +395,15 @@ func mode(value string, allowed ...string) string {
 	return allowed[0]
 }
 
+// recoveryMode returns the recovery notification mode of value, reading
+// the older after_exhausted as after_critical.
+func recoveryMode(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), recoveryAfterExhausted) {
+		return RecoveryAfterCritical
+	}
+	return mode(value, RecoveryOff, RecoveryAll, RecoveryAfterCritical)
+}
+
 func (c *Config) normalize() {
 	c.BarkURL = strings.TrimRight(strings.TrimSpace(c.BarkURL), "/")
 	c.BarkGroup = strings.TrimSpace(c.BarkGroup)
@@ -442,8 +454,8 @@ func (c *Config) normalize() {
 	c.Ignition.PostSuccessHoldSeconds = clamp(c.Ignition.PostSuccessHoldSeconds, 15, 0)
 	c.CodexResetUpdates.PollSeconds = clamp(c.CodexResetUpdates.PollSeconds, 300, 0)
 	c.HistoryRetentionDays = clamp(c.HistoryRetentionDays, 1, 365)
-	c.RecoveryNotify.FiveHour = mode(c.RecoveryNotify.FiveHour, RecoveryOff, RecoveryAll, RecoveryAfterExhausted)
-	c.RecoveryNotify.SevenDay = mode(c.RecoveryNotify.SevenDay, RecoveryOff, RecoveryAll, RecoveryAfterExhausted)
+	c.RecoveryNotify.FiveHour = recoveryMode(c.RecoveryNotify.FiveHour)
+	c.RecoveryNotify.SevenDay = recoveryMode(c.RecoveryNotify.SevenDay)
 	c.ResetReminder.FiveHour = mode(c.ResetReminder.FiveHour, ReminderOff, ReminderAll, ReminderHasRemaining)
 	c.ResetReminder.SevenDay = mode(c.ResetReminder.SevenDay, ReminderOff, ReminderAll, ReminderHasRemaining)
 	hours := DefaultResetReminderHours()

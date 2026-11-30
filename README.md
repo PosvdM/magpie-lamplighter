@@ -281,7 +281,7 @@ Magpie 自带的预热（内置插件“预热与签到”）也会在窗口重�
 | `notice_threshold` | `50` | 第一档提醒阈值（剩余百分比） |
 | `low_threshold` | `20` | 第二档提醒阈值 |
 | `critical_threshold` | `10` | 第三档提醒阈值 |
-| `recovery_notify` | 5 小时 `after_exhausted`，7 天 `all` | 额度恢复时通知，见下文 |
+| `recovery_notify` | 5 小时 `after_critical`，7 天 `all` | 额度恢复时通知，见下文 |
 | `reset_reminder` | 5 小时 `off`，7 天 `has_remaining` | 重置前提醒，见下文 |
 | `reset_reminder_hours` | 5 小时 `[1]`，7 天 `[24]` | 重置前提醒提前多少小时，见下文 |
 | `timezone` | 空 | 显示时间和点火时段使用的时区，IANA 名称，如 `Asia/Shanghai`；为空时点火和通知使用程序所在系统的时区（Magpie 的 Docker 镜像为 UTC），页面按浏览器的时区显示时间。要跟随系统的时区时留空，`Local` 视为无效的名称。保存时校验，无效的名称不保存；手动写入无效的名称时，插件启动时记一条警告，按留空处理 |
@@ -312,7 +312,7 @@ Magpie 自带的预热（内置插件“预热与签到”）也会在窗口重�
 
 | 配置项 | 取值 | 说明 |
 | --- | --- | --- |
-| `recovery_notify` | `off`、`all`、`after_exhausted` | `all`：窗口每次重置都通知；`after_exhausted`：窗口用完后，只在下一次重置时通知一次 |
+| `recovery_notify` | `off`、`all`、`after_critical` | `all`：窗口每次重置都通知；`after_critical`：一个周期内剩余降到 `critical_threshold` 及以下后，在下一次重置时通知一次，`critical_threshold` 为 0 时只在用完后通知。阈值按发送通知时的设置判断：周期中途修改阈值时按新阈值，推送失败后重试时按重试时的阈值。重置之后上游仍报告旧重置时间的读数不计入上一周期。0.1.10 及更早版本的取值 `after_exhausted` 按 `after_critical` 读取，不需要修改配置 |
 | `reset_reminder` | `off`、`all`、`has_remaining` | `all`：每个提前时间都提醒；`has_remaining`：只在提醒时剩余高于 `critical_threshold` 才提醒 |
 | `reset_reminder_hours` | 小时数的数组，可为小数 | 在重置前多少小时提醒。5 小时窗口取 0.5～4.5，7 天窗口取 1～167，超出范围的值按最近的边界处理；重复的值合并，每个窗口最多 3 个，多于 3 个时取最大的 3 个；空数组恢复默认值 |
 

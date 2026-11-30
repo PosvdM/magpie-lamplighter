@@ -283,7 +283,7 @@ The configuration is kept in `config.json` in the [data directory](#data-directo
 | `notice_threshold` | `50` | First alert threshold (remaining percent) |
 | `low_threshold` | `20` | Second alert threshold |
 | `critical_threshold` | `10` | Third alert threshold |
-| `recovery_notify` | 5-hour `after_exhausted`, 7-day `all` | Notify when the quota recovers; see below |
+| `recovery_notify` | 5-hour `after_critical`, 7-day `all` | Notify when the quota recovers; see below |
 | `reset_reminder` | 5-hour `off`, 7-day `has_remaining` | Remind before a reset; see below |
 | `reset_reminder_hours` | 5-hour `[1]`, 7-day `[24]` | How many hours before a reset to remind; see below |
 | `timezone` | empty | Time zone for displayed times and the ignition hours, an IANA name such as `Asia/Shanghai`; empty means ignition and notifications use the time zone of the system the program runs on (UTC in Magpie's Docker image), and the page shows times in the browser's time zone. To follow the system's time zone, leave it empty; `Local` counts as an invalid name. Checked on save, and an invalid name is not saved; an invalid name written by hand is logged as a warning at startup and treated as empty |
@@ -314,7 +314,7 @@ Recovery notices and pre-reset reminders are set per window: `five_hour` for the
 
 | Key | Values | Description |
 | --- | --- | --- |
-| `recovery_notify` | `off`, `all`, `after_exhausted` | `all`: notify on every reset; `after_exhausted`: after the window was used up, notify once at the next reset |
+| `recovery_notify` | `off`, `all`, `after_critical` | `all`: notify on every reset; `after_critical`: after the remaining quota fell to or below `critical_threshold` in a cycle, notify once at the next reset; with `critical_threshold` at 0, only after the window was used up. The threshold in effect when the notification is sent applies: a threshold changed during the cycle applies to it, and a retry after a failed delivery uses the threshold at the retry. Readings after the reset that still report the old reset time do not count for the ended cycle. The value `after_exhausted` of 0.1.10 and earlier is read as `after_critical`; the config needs no change |
 | `reset_reminder` | `off`, `all`, `has_remaining` | `all`: remind at every lead time; `has_remaining`: remind only if the remaining quota is above `critical_threshold` at that time |
 | `reset_reminder_hours` | Array of hours, fractions allowed | How many hours before a reset to remind. 0.5 to 4.5 for the 5-hour window and 1 to 167 for the 7-day window; values outside the range are moved to the nearest bound. Duplicates are merged and each window keeps at most 3 values, the largest 3 if more are given; an empty array restores the default |
 

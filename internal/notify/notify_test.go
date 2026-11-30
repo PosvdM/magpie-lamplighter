@@ -634,10 +634,12 @@ func TestMovingResetOfAnUnusedWindowIsNoRecovery(t *testing.T) {
 	}
 }
 
-func TestRecoveryAfterExhaustedNotifiesOnlyAfterUsedUpCycle(t *testing.T) {
+// With a critical threshold of 0, after_critical notifies only after a
+// used-up cycle.
+func TestRecoveryAfterCriticalWithZeroThresholdNeedsUsedUpCycle(t *testing.T) {
 	cfg := config.Default()
 	cfg.CriticalThreshold, cfg.LowThreshold, cfg.NoticeThreshold = 0, 0, 0
-	cfg.RecoveryNotify.FiveHour = config.RecoveryAfterExhausted
+	cfg.RecoveryNotify.FiveHour = config.RecoveryAfterCritical
 	sender := &fakeSender{}
 	st := store.NewState()
 	a := alerts(cfg, sender)
@@ -718,7 +720,7 @@ func TestRecoveryIsSentApartFromAlertAndRetried(t *testing.T) {
 }
 
 func TestLateReadingOfAnEndedCycleIsIgnored(t *testing.T) {
-	for _, mode := range []string{config.RecoveryAll, config.RecoveryAfterExhausted} {
+	for _, mode := range []string{config.RecoveryAll, config.RecoveryAfterCritical} {
 		cfg := config.Default()
 		cfg.RecoveryNotify.FiveHour = mode
 		sender := &fakeSender{}

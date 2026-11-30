@@ -241,16 +241,24 @@ func TestNotificationModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.RecoveryNotify != (WindowModes{FiveHour: RecoveryAfterExhausted, SevenDay: RecoveryAll}) ||
+	if cfg.RecoveryNotify != (WindowModes{FiveHour: RecoveryAfterCritical, SevenDay: RecoveryAll}) ||
 		cfg.ResetReminder != (WindowModes{FiveHour: ReminderOff, SevenDay: ReminderHasRemaining}) {
 		t.Fatalf("default modes: %+v %+v", cfg.RecoveryNotify, cfg.ResetReminder)
 	}
-	cfg, err = Parse([]byte("recovery_notify:\n  five_hour: after_exhausted\n  seven_day: bogus\nreset_reminder:\n  seven_day: has_remaining\n"))
+	cfg, err = Parse([]byte("recovery_notify:\n  five_hour: after_critical\n  seven_day: bogus\nreset_reminder:\n  seven_day: has_remaining\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.RecoveryNotify != (WindowModes{FiveHour: RecoveryAfterExhausted, SevenDay: RecoveryOff}) {
+	if cfg.RecoveryNotify != (WindowModes{FiveHour: RecoveryAfterCritical, SevenDay: RecoveryOff}) {
 		t.Fatalf("recovery_notify %+v", cfg.RecoveryNotify)
+	}
+	// The older after_exhausted mode is read as after_critical.
+	cfg, err = Parse([]byte("recovery_notify:\n  five_hour: after_exhausted\n  seven_day: \" After_Exhausted \"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RecoveryNotify != (WindowModes{FiveHour: RecoveryAfterCritical, SevenDay: RecoveryAfterCritical}) {
+		t.Fatalf("after_exhausted %+v", cfg.RecoveryNotify)
 	}
 	// A key missing from a partial block keeps its default.
 	if cfg.ResetReminder != (WindowModes{FiveHour: ReminderOff, SevenDay: ReminderHasRemaining}) {
