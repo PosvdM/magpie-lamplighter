@@ -113,10 +113,20 @@ func TestRecoveryAfterCriticalReadsOlderStates(t *testing.T) {
 	window := func(fields string) string {
 		return `{"version":1,"groups":{"g":{"active_windows":null,"windows":{"` + quota.WindowFiveHour + `":{` + fields + `}}}}}`
 	}
+	r := formatReset(reset)
+	seen := jsonInt(reset.Add(-time.Minute).Unix())
 	cycle := func(remaining string) string {
-		r := formatReset(reset)
-		return `"remaining":` + remaining + `,"reset":"` + r + `","cycle_reset":"` + r + `","cycle_remaining":` + remaining +
-			`,"cycle_seen":` + jsonInt(reset.Add(-time.Minute).Unix())
+		return `"remaining":` + remaining + `,"reset":"` + r + `","last_seen":` + seen +
+			`,"cycle_reset":"` + r + `","cycle_remaining":` + remaining + `,"cycle_seen":` + seen
+	}
+	// The last reading came after the reset, with the new cycle's value and
+	// the passed reset time; cycle holds the last reading before the reset.
+	afterReset := func(remaining, cycle string) string {
+		return `"remaining":` + remaining + `,"reset":"` + r + `","last_seen":` + jsonInt(reset.Add(time.Minute).Unix()) + cycle
+	}
+	pending := func(fields string) string {
+		return window(`"remaining":100,"reset":"` + formatReset(reset.Add(5*time.Hour)) +
+			`","pending_recovery":{"at":` + jsonInt(reset.Add(time.Minute).Unix()) + fields + `}`)
 	}
 	cases := []struct {
 		name, raw string
@@ -128,9 +138,18 @@ func TestRecoveryAfterCriticalReadsOlderStates(t *testing.T) {
 		// The last reading stands for the lowest one.
 		{"critical cycle", window(cycle("6")), 1},
 		{"cycle above the threshold", window(cycle("40")), 0},
-		// A reset detected before the upgrade and not delivered yet.
-		{"pending recovery of a used-up cycle", window(`"remaining":100,"reset":"` + formatReset(reset.Add(5*time.Hour)) +
-			`","pending_recovery":{"at":` + jsonInt(reset.Add(time.Minute).Unix()) + `,"previous":0,"exhausted":true}`), 1},
+		{"critical cycle read after the reset", window(afterReset("100", `,"cycle_reset":"`+r+`","cycle_remaining":8,"cycle_seen":`+seen)), 1},
+		{"cycle above the threshold read after the reset", window(afterReset("100", `,"cycle_reset":"`+r+`","cycle_remaining":40,"cycle_seen":`+seen)), 0},
+		// The last reading, 8%, is the new cycle's. The last reading before a
+		// reset belongs to an earlier cycle, so the cycle has none.
+		{"no reading before the reset", window(afterReset("8", `,"cycle_reset":"`+formatReset(reset.Add(-5*time.Hour))+
+			`","cycle_remaining":8,"cycle_seen":`+jsonInt(reset.Add(-5*time.Hour-time.Minute).Unix()))), 0},
+		// Resets detected before the upgrade and not delivered yet.
+		{"pending recovery of a used-up cycle", pending(`,"previous":0,"exhausted":true`), 1},
+		{"pending recovery of a critical cycle", pending(`,"previous":6`), 1},
+		{"pending recovery above the threshold", pending(`,"previous":40`), 0},
+		// Written by this version: null is not read as an older state.
+		{"pending recovery with an unknown lowest", pending(`,"previous":6,"lowest":null`), 0},
 	}
 	for _, c := range cases {
 		st := store.NewState()
@@ -143,6 +162,11 @@ func TestRecoveryAfterCriticalReadsOlderStates(t *testing.T) {
 		}
 		if strings.Contains(string(out), "exhausted") || !strings.Contains(string(out), `"lowest"`) {
 			t.Fatalf("%s: older fields are read into lowest: %s", c.name, out)
+		}
+		// The state is read again as written by this version.
+		st = store.NewState()
+		if err := json.Unmarshal(out, st); err != nil {
+			t.Fatal(err)
 		}
 		cfg := config.Default()
 		cfg.RecoveryNotify.FiveHour = config.RecoveryAfterCritical
@@ -214,5 +238,49 @@ func TestRecoveryAfterCriticalKeepsAnUnknownLowestAcrossARestart(t *testing.T) {
 	a.ProcessGroup(context.Background(), st, fiveHour(8, r1.Add(5*time.Hour)), r1.Add(5*time.Minute))
 	if got := recoveriesSent(sender.sent); len(got) != 0 {
 		t.Fatalf("no reading of the ended cycle: %+v", got)
+	}
+}
+
+// Whether a recovery is sent is decided at each attempt: a retry after a
+// failed delivery uses the configuration of the retry.
+func TestRecoveryRetryUsesTheConfigurationOfTheRetry(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(*config.Config)
+		want   int
+	}{
+		{"unchanged", func(*config.Config) {}, 1},
+		{"threshold lowered", func(c *config.Config) { c.CriticalThreshold = 10 }, 0},
+		{"mode turned off", func(c *config.Config) { c.RecoveryNotify.FiveHour = config.RecoveryOff }, 0},
+		{"mode set to all", func(c *config.Config) {
+			c.CriticalThreshold = 10
+			c.RecoveryNotify.FiveHour = config.RecoveryAll
+		}, 1},
+	}
+	for _, c := range cases {
+		cfg := config.Default()
+		cfg.CriticalThreshold = 20
+		cfg.RecoveryNotify.FiveHour = config.RecoveryAfterCritical
+		sender := &fakeSender{}
+		st := store.NewState()
+		a := alerts(cfg, sender)
+		r1 := time.Date(2026, 10, 4, 2, 0, 0, 0, time.UTC)
+		a.ProcessGroup(context.Background(), st, fiveHour(40, r1), r1.Add(-time.Hour))
+		a.ProcessGroup(context.Background(), st, fiveHour(15, r1), r1.Add(-30*time.Second))
+		r2 := r1.Add(5 * time.Hour)
+		sender.fail = true
+		a.ProcessGroup(context.Background(), st, fiveHour(100, r2), r1.Add(time.Minute))
+		if pending := st.Groups["g"].Windows[quota.WindowFiveHour].PendingRecovery; pending == nil {
+			t.Fatalf("%s: a failed recovery is kept for a retry", c.name)
+		}
+		sender.fail = false
+		c.change(&a.Cfg)
+		a.ProcessGroup(context.Background(), st, fiveHour(100, r2), r1.Add(6*time.Minute))
+		if got := recoveriesSent(sender.sent); len(got) != c.want {
+			t.Fatalf("%s: want %d recoveries, got %+v", c.name, c.want, got)
+		}
+		if pending := st.Groups["g"].Windows[quota.WindowFiveHour].PendingRecovery; pending != nil {
+			t.Fatalf("%s: the retry settles the recovery", c.name)
+		}
 	}
 }
