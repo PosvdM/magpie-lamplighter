@@ -52,7 +52,7 @@ docker exec magpie magpie plugin add magpie-lamplighter
 
 Magpie 读不到社区插件列表时，这条命令会报错，可以改用 `magpie plugin add npm:magpie-lamplighter`，直接按 npm 包名安装。
 
-安装后，侧边栏的“插件”分组中出现 **Lamplighter** 页面，打开它即可启动插件。从其他设备打开页面需要开启对外监听，见[对外访问](#对外访问)。
+安装后，侧边栏的“插件”分组中出现 **Lamplighter** 页面，打开它即可启动插件。能访问 `magpie web` 的设备可以直接在 Magpie 中打开这个页面；绕过 Magpie、直接访问 Lamplighter 时需要开启对外监听，见[对外访问](#对外访问)。
 
 新安装的插件不自动点火。开启前依次完成：
 
@@ -62,7 +62,7 @@ Magpie 读不到社区插件列表时，这条命令会报错，可以改用 `ma
 
 ### 插件选项
 
-插件只有一个选项 `port`：内部监听的端口，默认 `8317`，Magpie 的插件页面和 tool 都经它访问 Lamplighter。默认端口 8317 和对外监听的 8318 与 CPA 和 CPA 版 Lamplighter 相同，同机运行时修改 `port` 或 `public_listen`（对外监听地址）。修改 `port` 时，在 Magpie 的“插件”页面打开“已安装”，点击 Lamplighter 一行的“选项”填写 `{"port": 8320}`，或运行：
+插件只有一个选项 `port`：内部监听的端口，默认 `8317`，Magpie 的插件页面和 tool 都经它访问 Lamplighter。默认端口 8317 和对外监听的 8318 与 CPA 和 CPA 版 Lamplighter 相同，同机运行时修改 `port` 或 `public_listen`（对外监听地址）；Magpie 运行在 Docker 中、与 CPA 不在同一个网络命名空间时不冲突。修改 `port` 时，在 Magpie 的“插件”页面打开“已安装”，点击 Lamplighter 一行的“选项”填写 `{"port": 8320}`，或运行：
 
 ```sh
 magpie plugin options magpie-lamplighter '{"port": 8320}'
@@ -86,7 +86,7 @@ magpie plugin options magpie-lamplighter '{"port": 8320}'
 
 ### CPA 版用户
 
-Lamplighter 原先是 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)（CPA）的插件，仓库为 [PosvdM/cpa-plugin-lamplighter](https://github.com/PosvdM/cpa-plugin-lamplighter)。改用 Magpie 后安装本插件即可。本插件不读取 CPA 版的配置和历史数据，设置需要重新填写；两者同机运行时注意[端口](#插件选项)。
+Lamplighter 原先是 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)（CPA）的插件，仓库为 [PosvdM/cpa-plugin-lamplighter](https://github.com/PosvdM/cpa-plugin-lamplighter)。改用 Magpie 后安装本插件即可。本插件不读取 CPA 版的配置和历史数据，设置需要重新填写；两者同机运行时端口可能冲突，见[插件选项](#插件选项)。
 
 ## 配置
 
@@ -94,9 +94,9 @@ Lamplighter 原先是 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI
 
 ## 自动点火
 
-5 小时额度窗口从重置后的第一个请求开始计时，重置后没人使用时窗口不会开始。自动点火默认关闭；开启后，Lamplighter 按“设置”视图中的时区，每天 `07:00` 第一次点火，之后在每次重置后 3 秒点火，最晚到 `22:30`，更晚的重置顺延到第二天 07:00。
+5 小时额度窗口从重置后的第一个请求开始计时，重置后没人使用时窗口不会开始。自动点火默认关闭；开启后，Lamplighter 按“设置”视图中的时区，默认每天 `07:00` 第一次点火，之后在每次重置后 3 秒点火，最晚到 `22:30`，更晚的重置顺延到第二天。这些时间可以修改，见[配置文档](./docs/configuration.md#自动点火)。
 
-请求经 Magpie 网关发送，并锁定到这个账号，网关不会改用其他账号；Claude 的请求在 Magpie 中经过 Claude Code 转发，带有 Claude Code 的系统提示词，输入 token 比直接请求多。点火失败时暂停并推送通知：凭证失效或账号停用时停到在 Magpie 中重新登录，其他错误最晚停到第二天 07:00。规则见[点火](./docs/architecture.md#点火)。
+请求经 Magpie 网关发送，并锁定到这个账号，网关不会改用其他账号；Claude 的请求在 Magpie 中经过 Claude Code 转发，带有 Claude Code 的系统提示词，输入 token 比直接请求多。自动点火遇到临时错误时先重试，多次失败或遇到限流、模型不可用等错误时暂停到第二天并推送通知；凭证失效或账号停用时暂停，在 Magpie 中重新登录或“立即点火”成功后恢复。“立即点火”失败只显示错误。规则见[点火](./docs/architecture.md#点火)。
 
 ### 与 Magpie 预热的冲突
 
@@ -155,7 +155,7 @@ MCP 让编码 Agent 查询额度。有两种接法：
 | Magpie 的插件 tool | Magpie 网关的 `/mcp/magpie/tools/magpie-lamplighter` | 与 Magpie 网关相同 | 不带前缀，例如 `list_quotas` |
 | 对外监听 | 对外监听的 `/mcp`，默认 `http://127.0.0.1:8318/mcp` | MCP 密钥 | 不带前缀 |
 
-**Magpie 的插件 tool**：插件启用后即可使用，不需要在 Lamplighter 中设置。Magpie 的“插件”页面中，Lamplighter 一行可以复制 MCP 地址，网关为默认的 `127.0.0.1:3425` 时是 `http://127.0.0.1:3425/mcp/magpie/tools/magpie-lamplighter`。Magpie 的汇总入口 `/mcp/magpie/tools` 也提供这些工具，名称带 `magpie-lamplighter_` 前缀，例如 `magpie-lamplighter_list_quotas`。从其他机器或 Docker 容器外访问时，需要带 Magpie 的网关密钥。
+**Magpie 的插件 tool**：插件启用后即可使用，不需要在 Lamplighter 中设置。Magpie 也会在“资源库”的 MCP 中添加名为 `magpie-lamplighter` 的服务，开启 MCP 路由时直接提供给 Agent。Magpie 的“插件”页面中，Lamplighter 一行可以复制 MCP 地址，网关为默认的 `127.0.0.1:3425` 时是 `http://127.0.0.1:3425/mcp/magpie/tools/magpie-lamplighter`。Magpie 的汇总入口 `/mcp/magpie/tools` 也提供这些工具，名称带 `magpie-lamplighter_` 前缀，例如 `magpie-lamplighter_list_quotas`。从其他机器或 Docker 容器外访问时，需要带 Magpie 的网关密钥。
 
 **对外监听的 /mcp**：按[对外访问](#对外访问)开启，“MCP”区给出客户端配置。以下示例中的 `<key>` 是 MCP 密钥，远程连接时把地址换成反向代理的 HTTPS 地址。
 
@@ -181,7 +181,7 @@ Codex CLI（密钥放在环境变量 `LAMPLIGHTER_MCP_KEY` 中）：`codex mcp a
 | --- | --- |
 | `list_quotas(provider?, account?, model?)` | 当前各账号的额度窗口、合计、重置和预计耗尽时间、凭证状态及下次点火时间 |
 | `get_quota_history(provider?, account?, window?, range?)` | 额度历史，包括已消失的窗口 |
-| `refresh_quotas(account?)` | 立即查询额度，全局每 60 秒最多一次 |
+| `refresh_quotas(account?)` | 主动查询额度，全局每 60 秒最多一次；跳过 Antigravity 账号 |
 | `get_quota_events(since?, limit?)` | 最近的重置、耗尽、点火结果和凭证问题 |
 
 工具返回的账号标识中，邮箱只留用户名的最后两个字符（如 `***rk`），不返回完整邮箱。字段的含义见[工具数据](./docs/architecture.md#工具数据)。
@@ -227,11 +227,11 @@ Codex CLI（密钥放在环境变量 `LAMPLIGHTER_MCP_KEY` 中）：`codex mcp a
 
 ## 安全与风险
 
-- 插件读取 Magpie 配置目录中的账号登录、代理设置和预热设置。Codex 和 Claude 的 token 只在内存中使用，用于查询额度，不写入日志或磁盘。Antigravity 账号的 agy 登录文件只用于核对身份和计算指纹，其中的 token 不用于任何请求，也不写入日志或磁盘。
+- 插件读取 Magpie 配置目录中的账号登录、代理设置和预热设置。Codex 和 Claude 的 token 只在内存中使用，用于查询额度，不写入日志或磁盘。Antigravity 账号的 agy 登录文件只用于核对身份和计算指纹，其中的 token 不用于任何请求，也不写入日志或磁盘。读取的具体文件见架构文档的[凭证](./docs/architecture.md#凭证)、[网络出口](./docs/architecture.md#网络出口)和[Magpie 的预热](./docs/architecture.md#magpie-的预热)。
 - 额度直接向厂商的额度接口查询，不经过 Magpie 网关和 Claude Code，使用与 Magpie 对同一账号相同的代理；代理无法解析时跳过这次查询，不改用直连。
-- 插件只读取、不刷新 Claude 和 Codex 的 token：这两个服务刷新 token 时会更换 refresh token，插件刷新会让 Magpie 掉线。token 过期时，插件请 Magpie 重新读取这个账号的额度；Claude 的重新读取会运行 Claude Code，所以空闲的 Claude 账号大约每 8 小时运行一次 Claude Code。
+- 插件只读取、不刷新 Claude 和 Codex 的 token：这两个服务刷新 token 时会更换 refresh token，插件刷新会让 Magpie 掉线。token 过期时，插件请 Magpie 重新读取这个账号的额度，自动查询时每个账号每 30 分钟最多一次；Claude 的 setup-token 等刷新后不续期的凭证，自动查询时只用 Magpie 已有的额度记录。Claude 的重新读取会运行 Claude Code，所以空闲的 Claude 账号大约每 8 小时运行一次 Claude Code。
 - 插件不读取 Antigravity 的额度，不向 Google 发请求。
-- 插件连接的外部地址：`chatgpt.com`（Codex 额度）、`api.anthropic.com`（Claude 额度和套餐）、`api.github.com`（检查新版本）、`didcodexreset.com`（开启 Did Codex Reset 转发时），以及配置的 Bark 和 webhook 地址。点火请求只发给 Magpie 网关。
+- 插件连接的外部地址：`chatgpt.com`（Codex 额度）、`api.anthropic.com`（Claude 额度和套餐）、`api.github.com`（检查新版本）、`didcodexreset.com`（开启 Did Codex Reset 转发时），配置的 Bark 和 webhook 地址，以及所配置的代理服务器。点火请求只发给 Magpie 网关。额度查询、GitHub、Did Codex Reset、Bark 和 webhook 的请求跟随重定向，Magpie 网关的请求不跟随。
 - 错误文字写入日志、状态、事件和历史，以及在页面、接口、MCP 和推送中显示之前，邮箱只留用户名的最后两个字符（如 `***rk`），网址去掉查询参数和用户信息，看起来像 token 的字符串换成省略号。规则见[错误文本的脱敏](./docs/architecture.md#错误文本的脱敏)。
 - `bark_url`、`webhook`、`admin_key` 和 `mcp_key` 以明文保存在 `config.json` 中（文件权限 600），能读取数据目录、能访问内部监听或持有管理密钥的人都可以读取。
 - 内部监听只供 Magpie 使用，只绑定回环地址，只接受 Host 为回环地址的请求。它的接口要求令牌，令牌每次启动时重新生成，保存在数据目录的 `api-token` 中（文件权限 600）。浏览器中的其他网页拿不到令牌，不能调用接口。内部监听的页面不需要令牌，页面中带有令牌，所以同一台机器（Docker 部署时为同一个容器）上的程序仍可以从页面或 `api-token` 取得令牌并访问接口。

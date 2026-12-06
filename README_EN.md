@@ -54,7 +54,7 @@ docker exec magpie magpie plugin add magpie-lamplighter
 
 When Magpie cannot read the community plugin list, this command fails; `magpie plugin add npm:magpie-lamplighter` installs the npm package by its name directly.
 
-After installation, a **Lamplighter** page appears in the **Plugins** group of the sidebar; opening it starts the plugin. To open the page from other devices, turn on the public listener; see [Public access](#public-access).
+After installation, a **Lamplighter** page appears in the **Plugins** group of the sidebar; opening it starts the plugin. Devices that can reach `magpie web` can open the page in Magpie directly; to reach Lamplighter without going through Magpie, turn on the public listener; see [Public access](#public-access).
 
 A new installation does not ignite. Before turning ignition on:
 
@@ -64,7 +64,7 @@ A new installation does not ignite. Before turning ignition on:
 
 ### Plugin options
 
-The plugin has one option, `port`: the port of the internal listener, `8317` by default, through which Magpie's plugin page and tools reach Lamplighter. The default ports, 8317 and the public listener's 8318, are those of CPA and of the CPA edition of Lamplighter; when they run on the same machine, change `port` or `public_listen` (the public listen address). To change `port`, open **Installed** on Magpie's **Plugins** page, click **Options** on Lamplighter's row and enter `{"port": 8320}`, or run:
+The plugin has one option, `port`: the port of the internal listener, `8317` by default, through which Magpie's plugin page and tools reach Lamplighter. The default ports, 8317 and the public listener's 8318, are those of CPA and of the CPA edition of Lamplighter; when they run on the same machine, change `port` or `public_listen` (the public listen address). They do not conflict when Magpie runs in Docker, in a network namespace apart from CPA's. To change `port`, open **Installed** on Magpie's **Plugins** page, click **Options** on Lamplighter's row and enter `{"port": 8320}`, or run:
 
 ```sh
 magpie plugin options magpie-lamplighter '{"port": 8320}'
@@ -88,7 +88,7 @@ The full rules are in [进程和数据目录](./docs/architecture.md#进程和�
 
 ### Users of the CPA edition
 
-Lamplighter started as a plugin for [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (CPA), in [PosvdM/cpa-plugin-lamplighter](https://github.com/PosvdM/cpa-plugin-lamplighter). After moving to Magpie, install this plugin. It does not read the CPA edition's configuration or history, so the settings have to be entered again; when both run on the same machine, mind the [ports](#plugin-options).
+Lamplighter started as a plugin for [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (CPA), in [PosvdM/cpa-plugin-lamplighter](https://github.com/PosvdM/cpa-plugin-lamplighter). After moving to Magpie, install this plugin. It does not read the CPA edition's configuration or history, so the settings have to be entered again; when both run on the same machine, their ports may conflict; see [Plugin options](#plugin-options).
 
 ## Configuration
 
@@ -96,9 +96,9 @@ Settings are changed in the Settings view of the page and take effect on saving.
 
 ## Ignition
 
-A 5-hour quota window starts counting from the first request after a reset; if nobody uses the account after the reset, the window does not start. Ignition is off by default. Once on, Lamplighter follows the time zone set in the Settings view: the first ignition each day is at `07:00`, then 3 seconds after each reset, until `22:30`; a later reset waits until 07:00 the next day.
+A 5-hour quota window starts counting from the first request after a reset; if nobody uses the account after the reset, the window does not start. Ignition is off by default. Once on, Lamplighter follows the time zone set in the Settings view: by default, the first ignition each day is at `07:00`, then 3 seconds after each reset, until `22:30`; a later reset waits until the next day. These times can be changed; see [自动点火](./docs/configuration.md#自动点火) (Chinese).
 
-Requests go through the Magpie gateway, pinned to the account, so the gateway does not switch to another account; Claude requests are forwarded by Claude Code inside Magpie and carry Claude Code's system prompt, so they use more input tokens than a direct request. When ignition fails, it pauses and sends a notification: for an invalid credential or a suspended account until you sign in again in Magpie, for other errors until 07:00 the next day at the latest. The rules are in [点火](./docs/architecture.md#点火) (Chinese).
+Requests go through the Magpie gateway, pinned to the account, so the gateway does not switch to another account; Claude requests are forwarded by Claude Code inside Magpie and carry Claude Code's system prompt, so they use more input tokens than a direct request. Automatic ignition retries after a transient error; after repeated failures, or on errors such as rate limits or an unavailable model, it pauses until the next day and sends a notification. For an invalid credential or a suspended account it pauses until you sign in again in Magpie or **Ignite now** succeeds. A failed **Ignite now** only shows the error. The rules are in [点火](./docs/architecture.md#点火) (Chinese).
 
 ### Conflict with Magpie's warm-up
 
@@ -157,7 +157,7 @@ MCP lets coding agents read the quota. There are two ways in:
 | Magpie's plugin tools | `/mcp/magpie/tools/magpie-lamplighter` on the Magpie gateway | Same as the Magpie gateway | No prefix, such as `list_quotas` |
 | Public listener | `/mcp` on the public listener, `http://127.0.0.1:8318/mcp` by default | MCP key | No prefix |
 
-**Magpie's plugin tools**: they work once the plugin is on, with nothing to set in Lamplighter. On Magpie's **Plugins** page, Lamplighter's row can copy the MCP address, which is `http://127.0.0.1:3425/mcp/magpie/tools/magpie-lamplighter` with the gateway on its default `127.0.0.1:3425`. Magpie's combined endpoint `/mcp/magpie/tools` also serves these tools, with names prefixed by `magpie-lamplighter_`, such as `magpie-lamplighter_list_quotas`. From other machines or from outside a Docker container, requests need a Magpie gateway key.
+**Magpie's plugin tools**: they work once the plugin is on, with nothing to set in Lamplighter. Magpie also adds a server named `magpie-lamplighter` to the MCP servers in its **Library**, which agents get directly while the MCP router is on. On Magpie's **Plugins** page, Lamplighter's row can copy the MCP address, which is `http://127.0.0.1:3425/mcp/magpie/tools/magpie-lamplighter` with the gateway on its default `127.0.0.1:3425`. Magpie's combined endpoint `/mcp/magpie/tools` also serves these tools, with names prefixed by `magpie-lamplighter_`, such as `magpie-lamplighter_list_quotas`. From other machines or from outside a Docker container, requests need a Magpie gateway key.
 
 **/mcp on the public listener**: turn it on as in [Public access](#public-access); the **MCP** section gives client configurations. In the examples below, `<key>` is the MCP key; for remote connections, use the reverse proxy's HTTPS address instead.
 
@@ -183,7 +183,7 @@ Tools:
 | --- | --- |
 | `list_quotas(provider?, account?, model?)` | Each account's current quota windows, totals, reset and projected run-out times, credential state and next ignition time |
 | `get_quota_history(provider?, account?, window?, range?)` | Quota history, including windows that have disappeared |
-| `refresh_quotas(account?)` | Query the quota now, at most once every 60 seconds overall |
+| `refresh_quotas(account?)` | Query the quota from the vendors, at most once every 60 seconds overall; skips Antigravity accounts |
 | `get_quota_events(since?, limit?)` | Recent resets, exhaustion, ignition results and credential problems |
 
 In the account identifiers the tools return, emails keep only the last two characters of the user name (such as `***rk`); full emails are never returned. Field meanings are in [工具数据](./docs/architecture.md#工具数据) (Chinese).
@@ -229,11 +229,11 @@ Formats for common services follow. They are based on each service's documentati
 
 ## Security and risk
 
-- The plugin reads the account sign-ins, proxy settings and warm-up settings in Magpie's configuration directory. The Codex and Claude tokens are used only in memory, to query quotas, and never written to logs or disk. agy's sign-in files of an Antigravity account serve only to confirm the account and compute a fingerprint; their tokens serve no request and are never written to logs or disk.
+- The plugin reads the account sign-ins, proxy settings and warm-up settings in Magpie's configuration directory. The Codex and Claude tokens are used only in memory, to query quotas, and never written to logs or disk. agy's sign-in files of an Antigravity account serve only to confirm the account and compute a fingerprint; their tokens serve no request and are never written to logs or disk. The files read are listed in [凭证](./docs/architecture.md#凭证), [网络出口](./docs/architecture.md#网络出口) and [Magpie 的预热](./docs/architecture.md#magpie-的预热) (Chinese).
 - Quotas are queried directly from the vendors' quota endpoints, without going through the Magpie gateway or Claude Code, over the same proxy Magpie uses for that account; when the proxy cannot be resolved, the query is skipped instead of going direct.
-- The plugin only reads the Claude and Codex tokens and never refreshes them: refreshing replaces the refresh token on these services, so a refresh by the plugin would sign Magpie out. When a token has expired, the plugin asks Magpie to read the account's quota again; for Claude this runs Claude Code, so an idle Claude account runs Claude Code about every 8 hours.
+- The plugin only reads the Claude and Codex tokens and never refreshes them: refreshing replaces the refresh token on these services, so a refresh by the plugin would sign Magpie out. When a token has expired, the plugin asks Magpie to read the account's quota again, at most once every 30 minutes per account in automatic queries; for credentials that a refresh does not renew, such as Claude's setup-token, automatic queries use only the quota Magpie already recorded. Reading a Claude account again runs Claude Code, so an idle Claude account runs Claude Code about every 8 hours.
 - The plugin does not read Antigravity quota and sends nothing to Google.
-- External addresses the plugin connects to: `chatgpt.com` (Codex quota), `api.anthropic.com` (Claude quota and plan), `api.github.com` (update check), `didcodexreset.com` (when Did Codex Reset forwarding is on), and the configured Bark and webhook addresses. Ignition requests go only to the Magpie gateway.
+- External addresses the plugin connects to: `chatgpt.com` (Codex quota), `api.anthropic.com` (Claude quota and plan), `api.github.com` (update check), `didcodexreset.com` (when Did Codex Reset forwarding is on), the configured Bark and webhook addresses, and the configured proxy servers. Ignition requests go only to the Magpie gateway. Requests for quotas, GitHub, Did Codex Reset, Bark and webhooks follow redirects; requests to the Magpie gateway do not.
 - Before an error text is written to the log, the state, the events and the history, or shown on the page, in the API, over MCP and in notifications, emails keep only the last two characters of the user name (such as `***rk`), URLs lose their query and user info, and token-like strings become an ellipsis. The rules are in [错误文本的脱敏](./docs/architecture.md#错误文本的脱敏) (Chinese).
 - `bark_url`, `webhook`, `admin_key` and `mcp_key` are stored in plain text in `config.json` (mode 600), readable by anyone who can read the data directory, reach the internal listener or holds the admin key.
 - The internal listener serves Magpie only, binds only to loopback and accepts only requests whose Host is a loopback address. Its API takes a token, generated anew each time the program starts and kept in `api-token` in the data directory (mode 600). Other web pages in a browser cannot get the token and cannot call the API. The internal listener's page needs no token and carries it, so programs on the same machine (in the same container for Docker) can still get the token from the page or from `api-token` and reach the API.
