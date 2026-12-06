@@ -1,0 +1,153 @@
+# 配置
+
+本文列出 Lamplighter 的全部配置项。插件选项 `port`（内部监听的端口）在 Magpie 中设置，不在 `config.json` 中，见 README 的[插件选项](../README.md#插件选项)。
+
+## 配置文件
+
+配置保存在[数据目录](../README.md#数据目录)的 `config.json` 中，通常在管理页面的“设置”视图中修改，保存后立即生效，不需要重启。插件只在启动时读取这个文件，之后以页面保存的内容覆盖它。如需手动编辑，先在 Magpie 的“插件”页面停用 Lamplighter，编辑后再启用，然后打开一次页面。文件的读取和校验规则见[进程和数据目录](./architecture.md#进程和数据目录)。
+
+`ignition`、`providers` 等对象按顶层键整体保存，在页面中修改时以已保存的对象为基础。
+
+## 配置项
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `bark_url` | 空 | Bark 推送地址，写到 device key 为止；为空时不通过 Bark 推送 |
+| `bark_group` | `Magpie` | Bark 通知分组 |
+| `bark_icon` | Lamplighter 图标 | 通知图标 |
+| `webhook` | 空 | 通用 webhook，见下文 [webhook](#webhook) |
+| `notice_threshold` | `50` | 第一档提醒阈值（剩余百分比） |
+| `low_threshold` | `20` | 第二档提醒阈值 |
+| `critical_threshold` | `10` | 第三档提醒阈值 |
+| `recovery_notify` | 5 小时 `after_critical`，7 天 `all` | 额度恢复时通知，见[恢复通知和重置前提醒](#恢复通知和重置前提醒) |
+| `reset_reminder` | 5 小时 `off`，7 天 `has_remaining` | 重置前提醒，见同上 |
+| `reset_reminder_hours` | 5 小时 `[1]`，7 天 `[24]` | 重置前提醒提前多少小时，见同上 |
+| `timezone` | 空 | 显示时间和点火时段使用的时区，IANA 名称，如 `Asia/Shanghai`；为空时点火和通知使用程序所在系统的时区（Magpie 的 Docker 镜像为 UTC），页面按浏览器的时区显示时间。要跟随系统的时区时留空，`Local` 视为无效的名称。保存时校验，无效的名称不保存；手动写入无效的名称时，插件启动时记一条警告，按留空处理 |
+| `timezone_offset_hours` | 空 | 固定的 UTC 偏移，例如 `8`；只在 `timezone` 为空时使用 |
+| `poll_interval_seconds` | `300` | 主动查询间隔，最小 60 |
+| `request_timeout_seconds` | `20` | 额度查询、通知等 HTTP 请求的超时，5～120；不限制点火 |
+| `passive_skip_seconds` | `60` | 整点前多少秒内有 Magpie 的新读数时跳过主动查询；`0` 表示不跳过 |
+| `passive_skip_max_minutes` | `30` | 同一账号最多连续跳过多少分钟 |
+| `history_retention_days` | `40` | 额度历史保留天数 |
+| `remember_chart_filters` | `false` | 记住“额度变化”上次选择的额度窗口、时间范围和排序，存在 `chart_view` 中，各设备共用 |
+| `remember_chart_expanded` | `false` | 记住“额度变化”中展开的多账号分组，存在 `chart_expanded` 中，各设备共用 |
+| `chart_view`、`chart_expanded` | 空 | 页面自动写入：开启上面两项时所选的窗口、排序和各窗口的时间范围，以及展开的分组标识（服务和名称，如 `claude\|Claude`）；关闭时删除，对应开关关闭期间也不保存 |
+| `mask_accounts` | `false` | 页面自动写入：打码开关的状态 |
+| `events_show_5h_resets` | `false` | 页面自动写入：事件列表的“显示 5 小时重置” |
+| `hidden_groups` | 空 | 隐藏的额度组，元素为“服务标识\|额度组名”，如 `["claude\|Fable"]`；在“服务”区的“显示的额度组”中设置，对这个服务的所有账号生效。隐藏的额度组不在账号卡片和图表中显示，也不推送额度通知（额度下降、耗尽、恢复和重置前提醒），插件照常查询和记录它的额度。插件读取时去掉各项首尾的空白、空项和重复项；保存这一项时（包括在页面上勾选）按同样的规则写入文件，为空时删除这个键。只修改其他设置时，文件中手动写入的这一项保持原样。详细规则见[页面功能](./architecture.md#页面功能)和[通知](./architecture.md#通知) |
+| `account_names` | 空 | 账号名称，键为账号在 Magpie 中的标识（如 `codex/<id>`） |
+| `account_weights` | 空 | 多账号合计中各账号的权重，键同上，值为大于 0 的数字；未设置的账号使用套餐的默认权重，见[套餐](./architecture.md#套餐) |
+| `account_order` | 空 | 账号顺序，按账号标识排列；未列出的账号按默认顺序排在后面 |
+| `public_listen`、`web_enabled`、`admin_key`、`mcp_enabled`、`mcp_key` | | 见[对外监听](#对外监听) |
+| `mcp_public_url` | 空 | MCP 的对外地址，例如反向代理的 HTTPS 地址，页面的客户端配置用它；只接受 http 或 https 地址，没写协议时按 `https://` 处理，形式为 `主机[:端口][/路径]`；主机名只能含 ASCII 字母、数字、`.` 和 `-`，不支持方括号中的 IPv6 地址；整个地址只能含可打印 ASCII 字符，不能含空格、`?`、`#`、`\` 或用户名；为空时用对外监听地址 |
+| `config_token` | 空 | 页面保存设置时生成的确认令牌，不需要手动设置；只保存页面状态（上面页面自动写入的各项、两个“记住”开关和 `mcp_public_url`）时不更新，插件也不重新应用配置 |
+
+提醒阈值按 `100 ≥ notice_threshold ≥ low_threshold ≥ critical_threshold ≥ 0` 规整，后两档不能高于前一档。
+
+`bark_url` 和 `webhook.url` 都为空时通知关闭：不发送任何通知，也不在事件中记录推送失败。之后再填上地址，关闭期间的额度提醒不会补发。
+
+## 恢复通知和重置前提醒
+
+恢复通知和重置前提醒按窗口分别设置，`five_hour` 对应 5 小时窗口，`seven_day` 对应 7 天窗口，例如 `"reset_reminder_hours": {"five_hour": [1], "seven_day": [24, 10]}`：
+
+| 配置项 | 取值 | 说明 |
+| --- | --- | --- |
+| `recovery_notify` | `off`、`all`、`after_critical` | `all`：窗口每次重置都通知；`after_critical`：一个周期内剩余降到 `critical_threshold` 及以下后，在下一次重置时通知一次，`critical_threshold` 为 0 时只在用完后通知。0.1.10 及更早版本的取值 `after_exhausted` 按 `after_critical` 读取，不需要修改配置 |
+| `reset_reminder` | `off`、`all`、`has_remaining` | `all`：每个提前时间都提醒；`has_remaining`：只在提醒时剩余高于 `critical_threshold` 才提醒 |
+| `reset_reminder_hours` | 小时数的数组，可为小数 | 在重置前多少小时提醒。5 小时窗口取 0.5～4.5，7 天窗口取 1～167，超出范围的值按最近的边界处理；重复的值合并，每个窗口最多 3 个，多于 3 个时取最大的 3 个；空数组恢复默认值 |
+
+重置前提醒在每个提前时间各发一次，每个重置周期一次。例如 7 天窗口设为 `[24, 10]` 时，在重置前 24 小时和 10 小时各提醒一次。提醒在越过提前时间之后的第一次查询时发出，所以通常最多晚一个查询间隔。在“设置”视图的“提醒规则”中，“提前（小时）”一行按窗口填写，多个值用逗号分隔，如 `24, 10`。
+
+恢复通知的第一行是上一周期结束时的剩余额度，取自重置前 30 秒的那次主动查询。上一周期从没用过（重置前仍是 100%）时不通知。其他边界情况见[通知](./architecture.md#通知)。
+
+## 自动点火
+
+点火相关设置在 `ignition` 下：
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `false` | 是否自动点火 |
+| `start_hour` | `7` | 每天第一次点火的时间（时） |
+| `end_hour` | `22` | 每天停止点火的时间（时） |
+| `end_grace_minutes` | `30` | `end_hour` 之后再顺延的分钟数 |
+| `grace_seconds` | `3` | 重置后延迟多少秒点火 |
+| `failure_retry_seconds` | `300` | 临时错误后第一次重试的等待时间 |
+| `failure_backoff_multiplier` | `3` | 每次重试等待时间的倍数 |
+| `max_transient_failures` | `3` | 临时错误达到这个次数后停到第二天 |
+| `post_success_hold_seconds` | `60` | 点火成功后至少等待多久才可能再次点火 |
+
+点火时间、模型选择和失败保护的规则见[点火](./architecture.md#点火)。
+
+## 服务
+
+各服务的设置在 `providers` 下，键名为 `codex`、`claude`、`antigravity`：
+
+| 配置项 | 说明 |
+| --- | --- |
+| `monitor` | 是否监控，默认开启；关闭后这个服务也不点火 |
+| `ignite` | 是否自动点火；`codex` 和 `claude` 默认开启，`antigravity` 默认关闭 |
+| `model` | 指定点火模型，留空时自动选择；必须出现在 Magpie 中该服务的模型列表中，可以写模型名或带服务前缀的完整 ID，例如 `agy-cli/gemini-3-flash` |
+| `groups` | 仅 Antigravity：允许点火的额度组，默认 `["Gemini"]`；空数组 `[]` 表示一个都不点，省略时使用默认值 |
+| `models` | 仅 Antigravity：按额度组指定模型，例如 `{"Gemini": "gemini-3-flash"}` |
+
+## Did Codex Reset
+
+`codex_reset_updates` 控制 [Did Codex Reset](https://didcodexreset.com/zh.html) 转发：
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `false` | 是否转发 |
+| `poll_seconds` | `300` | 查询间隔，最小 300 |
+| `notify_current_pending` | `true` | 第一次开启时推送当前尚未生效的排期 |
+
+只转发尚未到期的排期和 48 小时内的完成记录；同一次排期有多条帖子时，只在置信度、时间或范围变化时作为排期更新再推送。Did Codex Reset 是第三方监测站，它的信号不代表 OpenAI 官方确认。
+
+## 对外监听
+
+对外监听在“设置”视图的“高级”中设置，用法见 README 的[对外访问](../README.md#对外访问)：
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `public_listen` | `127.0.0.1:8318` | 对外监听地址 |
+| `web_enabled` | `false` | 在对外监听上提供页面和接口，需要 `admin_key` |
+| `admin_key` | 空 | 管理密钥；开启 `web_enabled` 时没有密钥，页面会生成一个 |
+| `mcp_enabled` | `false` | 在对外监听上提供 `/mcp`，需要 `mcp_key` |
+| `mcp_key` | 空 | MCP 专用密钥；开启 `mcp_enabled` 时没有密钥，页面会生成一个 |
+
+页面和 MCP 都关闭时不监听。两把密钥不能相同，保存相同的密钥时页面报错；手动编辑 `config.json` 写入相同的密钥时，对外监听不提供页面、接口和 `/mcp`，页面顶部显示原因。
+
+## webhook
+
+`webhook` 是一个对象，在“设置”视图的“通知渠道”中设置。占位符和常见服务的写法见 README 的 [Webhook](../README.md#webhook)。
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `url` | 空 | 请求地址；为空时不启用 |
+| `method` | `POST` | `GET`、`POST` 或 `PUT` |
+| `headers` | 空 | 请求头，例如 `Authorization: Bearer <token>` |
+| `body` | 空 | 请求体；为空时发送内置的 JSON 消息。`GET` 请求不能设置 |
+| `success_json` | 空 | 成功条件：JSON 响应中这些顶层字段必须等于给定的值，例如 `{"code": 0}`；为空时只要求 HTTP 状态码为 2xx |
+
+占位符按所在位置自动转义：地址中做 URL 编码；JSON 请求体中做 JSON 字符串转义，所以要写在引号里；表单请求体中做表单编码；请求头中把换行换成空格。没有设置 `Content-Type` 请求头时，请求体是 JSON（占位符写在引号里）就按 JSON 发送，否则按纯文本发送。
+
+不写 `body` 时发送的 JSON：
+
+```json
+{"source":"lamplighter","kind":"quota","title":"🔴 GPT#rk · 5h 8% | 03h","body":"5h：8% | 03h | 10/10 周六 19:00\n7d：60% | 04d | 10/14 周三 09:00","text":"…","url":"","priority":"high","label":"GPT#rk","time":"2026-10-10T16:00:00+08:00"}
+```
+
+Bark 和 webhook 都配置时，每条通知同时发给两边；只要有一边发送成功就算送达，不再重试，失败的一边在事件中记为“推送失败”。
+
+## 示例
+
+```json
+{
+  "timezone": "Asia/Shanghai",
+  "bark_url": "https://api.day.app/你的device_key",
+  "ignition": {"enabled": true, "start_hour": 7, "end_hour": 22},
+  "providers": {
+    "antigravity": {"ignite": true, "groups": ["Gemini"]}
+  },
+  "codex_reset_updates": {"enabled": true}
+}
+```
