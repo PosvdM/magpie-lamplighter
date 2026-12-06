@@ -68,7 +68,7 @@ func newServerIn(t *testing.T) (*Server, *config.Store, string) {
 		t.Fatal(err)
 	}
 	e := engine.New(engine.Options{Host: &blockingHost{blocked: make(chan struct{})}, Version: "test", DataDir: filepath.Dir(path)})
-	s := New(store, cfg, nil, e, "test")
+	s := New(store, cfg, nil, e, "test", testToken)
 	t.Cleanup(s.Shutdown)
 	return s, store, path
 }
@@ -97,7 +97,7 @@ func TestShutdownEndsWaitingManagementRequests(t *testing.T) {
 	}
 	h := &blockingHost{blocked: make(chan struct{})}
 	e := engine.New(engine.Options{Host: h, Version: "test", DataDir: dir})
-	s := New(store, cfg, nil, e, "test")
+	s := New(store, cfg, nil, e, "test", testToken)
 	t.Cleanup(s.Shutdown)
 	public := freePort(t)
 	if code, out := do(t, s.Handler(), http.MethodPatch, "/api/config", `{"public_listen":"`+public+`","web_enabled":true,"admin_key":"adm"}`); code != http.StatusOK {
@@ -120,6 +120,8 @@ func TestShutdownEndsWaitingManagementRequests(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(`{}`))
 		if auth != "" {
 			req.Header.Set("Authorization", "Bearer "+auth)
+		} else {
+			req.Header.Set(pageHeader, testToken)
 		}
 		resp, err := client.Do(req)
 		if err != nil {

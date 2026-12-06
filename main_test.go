@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -10,7 +11,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,6 +110,9 @@ func TestRunWaitsForTheInstanceLock(t *testing.T) {
 	if listening(internal) || listening(public) {
 		t.Fatal("listening while another process holds the lock")
 	}
+	if _, err := os.Stat(filepath.Join(dir, tokenFile)); !os.IsNotExist(err) {
+		t.Fatalf("%s written while waiting: %v", tokenFile, err)
+	}
 	// The first process saves on its way out.
 	writeConfig(t, dir, map[string]any{"config_token": "after", "public_listen": public, "web_enabled": true, "admin_key": "k"})
 	held.Release()
@@ -118,7 +124,23 @@ func TestRunWaitsForTheInstanceLock(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// Without the token the API refuses the request; with the one in
+	// tokenFile it answers.
 	resp, err := http.Get("http://" + internal + "/api/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("without the token: %d", resp.StatusCode)
+	}
+	token, err := os.ReadFile(filepath.Join(dir, tokenFile))
+	if err != nil || len(token) == 0 {
+		t.Fatalf("token %q %v", token, err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://"+internal+"/api/config", nil)
+	req.Header.Set("X-Lamplighter-Page", string(token))
+	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +174,141 @@ func TestRunWaitsForTheInstanceLock(t *testing.T) {
 		t.Fatalf("lock not released: %v %v", ok, err)
 	}
 	again.Release()
+}
+
+// writeToken replaces the token file whole, with mode 0600, and leaves no
+// temporary file behind.
+func TestWriteToken(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, tokenFile)
+	for _, token := range []string{"first", "second"} {
+		if err := writeToken(path, token); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != token {
+			t.Fatalf("file %q %v, want %q", raw, err, token)
+		}
+	}
+	// Windows has no Unix mode bits: Stat reports 0666 for any writable
+	// file.
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("mode %v %v", info, err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries %v %v", entries, err)
+	}
+}
+
+// Readers that keep reading the token file while it is replaced see one
+// whole token each time, and the replacement waits for them: on Windows a
+// reader's open file makes the rename fail until it closes the file.
+func TestWriteTokenWhileRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), tokenFile)
+	tokens := map[string]bool{}
+	for i := range 50 {
+		tokens[fmt.Sprintf("token-%02d-%s", i, strings.Repeat("x", 40))] = true
+	}
+	if err := writeToken(path, "first-"+strings.Repeat("x", 40)); err != nil {
+		t.Fatal(err)
+	}
+	tokens["first-"+strings.Repeat("x", 40)] = true
+	stop := make(chan struct{})
+	bad := make(chan string, 8)
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				// A read may fail while the file is being replaced; the
+				// plugin host reads it again then.
+				if raw, err := os.ReadFile(path); err == nil && !tokens[string(raw)] {
+					select {
+					case bad <- string(raw):
+					default:
+					}
+				}
+				// Readers that keep the file open all the time would keep
+				// the rename failing; the plugin host reads it once per
+				// attempt.
+				time.Sleep(time.Millisecond)
+			}
+		}()
+	}
+	var last string
+	for token := range tokens {
+		if err := writeToken(path, token); err != nil {
+			close(stop)
+			readers.Wait()
+			t.Fatal(err)
+		}
+		last = token
+	}
+	close(stop)
+	readers.Wait()
+	select {
+	case raw := <-bad:
+		t.Fatalf("a reader saw %q", raw)
+	default:
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != last {
+		t.Fatalf("file %q %v, want %q", raw, err, last)
+	}
+}
+
+// writeToken waits for a reader that holds the file open, and gives an
+// error after tokenRenameWait when the reader keeps it open. Only Windows
+// refuses to rename over an open file.
+func TestWriteTokenWaitsForOpenFile(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows refuses to rename over an open file")
+	}
+	oldWait, oldRetry := tokenRenameWait, tokenRenameRetry
+	t.Cleanup(func() { tokenRenameWait, tokenRenameRetry = oldWait, oldRetry })
+	tokenRenameRetry = 10 * time.Millisecond
+	dir := t.TempDir()
+	path := filepath.Join(dir, tokenFile)
+	if err := writeToken(path, "old"); err != nil {
+		t.Fatal(err)
+	}
+
+	tokenRenameWait = 5 * time.Second
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(200*time.Millisecond, func() { reader.Close() })
+	if err := writeToken(path, "new"); err != nil {
+		t.Fatalf("writeToken did not wait for the reader: %v", err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "new" {
+		t.Fatalf("file %q %v", raw, err)
+	}
+
+	tokenRenameWait = 100 * time.Millisecond
+	reader, err = os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := writeToken(path, "newer"); err == nil {
+		t.Fatal("writeToken replaced a file that stays open")
+	}
+	reader.Close()
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "new" {
+		t.Fatalf("file %q %v, want the old token", raw, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("entries %v %v", entries, err)
+	}
 }
 
 // A process that is told to stop while it waits exits without listening.
@@ -238,7 +395,8 @@ func TestShutdownRefusesLatePatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := engine.New(engine.Options{Host: &magpie.Host{}, Version: "test", DataDir: dir})
-	srv := server.New(cfgStore, cfg, nil, e, "test")
+	token := server.NewToken()
+	srv := server.New(cfgStore, cfg, nil, e, "test", token)
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -283,6 +441,7 @@ func TestShutdownRefusesLatePatch(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPatch, "/api/config", strings.NewReader(`{"config_token":"late"}`))
 	req.Host = "127.0.0.1:8317"
+	req.Header.Set("X-Lamplighter-Page", token)
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("late patch: %d %s", rec.Code, rec.Body)

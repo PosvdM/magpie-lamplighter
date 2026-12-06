@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
-import { DEFAULT_PORT, Supervisor, binaryPath, callTool, childEnv, makeExecutable, platformDir, portOf } from "../lamplighter.js"
+import { DEFAULT_PORT, Supervisor, TOKEN_FILE, TOKEN_HEADER, binaryPath, callTool, childEnv, dataDir, makeExecutable, platformDir, portOf, tokenPath } from "../lamplighter.js"
 
 test("platformDir maps Node's names to the GOOS-GOARCH folders the package ships", () => {
   assert.equal(platformDir("linux", "x64"), "linux-amd64")
@@ -195,11 +195,15 @@ test("Supervisor.stop cancels a pending start", () => {
   assert.equal(timers[0].cleared, true)
 })
 
+// TOKEN stands for the API token file of a running program.
+const TOKEN = { tokenFile: "api-token", readToken: () => "tok" }
+
 const answer = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) })
 
 test("callTool posts the string arguments and gives the result as JSON", async () => {
   const seen = []
   const out = await callTool({
+    ...TOKEN,
     port: 9000,
     name: "get_quota_events",
     args: { since: "2026-11-01T00:00:00Z", limit: 5, ignored: undefined },
@@ -210,27 +214,29 @@ test("callTool posts the string arguments and gives the result as JSON", async (
   })
   assert.equal(seen[0].url, "http://127.0.0.1:9000/api/tools/get_quota_events")
   assert.equal(seen[0].init.method, "POST")
+  assert.equal(seen[0].init.headers[TOKEN_HEADER], "tok")
   assert.deepEqual(JSON.parse(seen[0].init.body), { since: "2026-11-01T00:00:00Z", limit: "5" })
   assert.deepEqual(JSON.parse(out), { ready: true, events: [] })
 })
 
 test("callTool throws the tool's error", async () => {
-  await assert.rejects(callTool({ port: 1, name: "list_quotas", args: {}, fetch: async () => answer(200, { error: "unknown account" }) }), /^Error: unknown account$/)
+  await assert.rejects(callTool({ ...TOKEN, port: 1, name: "list_quotas", args: {}, fetch: async () => answer(200, { error: "unknown account" }) }), /^Error: unknown account$/)
 })
 
 test("callTool reports an HTTP error with the listener's message", async () => {
-  await assert.rejects(callTool({ port: 1, name: "list_quotas", args: {}, fetch: async () => answer(400, { error: "bad body" }) }), /HTTP 400: bad body/)
-  await assert.rejects(callTool({ port: 1, name: "list_quotas", args: {}, fetch: async () => answer(502, "Bad Gateway") }), /HTTP 502: Bad Gateway/)
+  await assert.rejects(callTool({ ...TOKEN, port: 1, name: "list_quotas", args: {}, fetch: async () => answer(400, { error: "bad body" }) }), /HTTP 400: bad body/)
+  await assert.rejects(callTool({ ...TOKEN, port: 1, name: "list_quotas", args: {}, fetch: async () => answer(502, "Bad Gateway") }), /HTTP 502: Bad Gateway/)
 })
 
 test("callTool refuses arguments that are no strings", async () => {
-  await assert.rejects(callTool({ port: 1, name: "list_quotas", args: { provider: 3 }, fetch: async () => assert.fail("sent") }), /arguments must be strings/)
-  await assert.rejects(callTool({ port: 1, name: "get_quota_events", args: { limit: 2.5 }, fetch: async () => assert.fail("sent") }), /limit must be an integer/)
+  await assert.rejects(callTool({ ...TOKEN, port: 1, name: "list_quotas", args: { provider: 3 }, fetch: async () => assert.fail("sent") }), /arguments must be strings/)
+  await assert.rejects(callTool({ ...TOKEN, port: 1, name: "get_quota_events", args: { limit: 2.5 }, fetch: async () => assert.fail("sent") }), /limit must be an integer/)
 })
 
 test("callTool waits for a listener that is starting", async () => {
   let tries = 0
   const out = await callTool({
+    ...TOKEN,
     port: 1,
     name: "list_quotas",
     args: {},
@@ -247,7 +253,7 @@ test("callTool waits for a listener that is starting", async () => {
 test("callTool gives up on a listener that stays down", async () => {
   let t = 0
   await assert.rejects(
-    callTool({ port: 7, name: "list_quotas", args: {}, retryEvery: 1, startWait: 100, now: () => (t += 60), fetch: async () => { throw new TypeError("ECONNREFUSED") } }),
+    callTool({ ...TOKEN, port: 7, name: "list_quotas", args: {}, retryEvery: 1, startWait: 100, now: () => (t += 60), fetch: async () => { throw new TypeError("ECONNREFUSED") } }),
     /not running on 127\.0\.0\.1:7/,
   )
 })
@@ -256,7 +262,182 @@ test("callTool stops when the call is aborted", async () => {
   const ctl = new AbortController()
   ctl.abort()
   await assert.rejects(
-    callTool({ port: 1, name: "list_quotas", args: {}, signal: ctl.signal, fetch: async () => { throw new DOMException("aborted", "AbortError") } }),
+    callTool({ ...TOKEN, port: 1, name: "list_quotas", args: {}, signal: ctl.signal, fetch: async () => { throw new DOMException("aborted", "AbortError") } }),
     /did not answer in time/,
   )
+})
+
+test("dataDir finds the data directory as config.DataDir does", () => {
+  assert.equal(dataDir({ LAMPLIGHTER_DATA_DIR: "/d", XDG_STATE_HOME: "/s", HOME: "/h" }, "linux"), "/d")
+  assert.equal(dataDir({ LAMPLIGHTER_DATA_DIR: "", XDG_STATE_HOME: "/s", HOME: "/h" }, "linux"), "/s/lamplighter")
+  assert.equal(dataDir({ HOME: "/h", LOCALAPPDATA: "/l" }, "linux"), "/h/.local/state/lamplighter")
+  assert.equal(dataDir({ HOME: "/Users/u" }, "darwin"), "/Users/u/.local/state/lamplighter")
+  assert.equal(dataDir({}, "linux"), "")
+  assert.equal(dataDir({ XDG_STATE_HOME: "C:\\s", LOCALAPPDATA: "C:\\l" }, "win32"), "C:\\s\\lamplighter")
+  assert.equal(dataDir({ LocalAppData: "C:\\Users\\u\\AppData\\Local", USERPROFILE: "C:\\Users\\u" }, "win32"), "C:\\Users\\u\\AppData\\Local\\lamplighter")
+  assert.equal(dataDir({ USERPROFILE: "C:\\Users\\u", HOME: "/h" }, "win32"), "C:\\Users\\u\\.local\\state\\lamplighter")
+  assert.equal(dataDir({ lamplighter_data_dir: "D:\\data" }, "win32"), "D:\\data")
+  assert.equal(tokenPath({ LAMPLIGHTER_DATA_DIR: "/d" }, "linux"), "/d/" + TOKEN_FILE)
+  assert.equal(tokenPath({}, "linux"), "")
+})
+
+// As TestDataDirRefusesDriveRelative in internal/config.
+test("dataDir refuses a directory relative to a drive's current directory", () => {
+  for (const name of ["LAMPLIGHTER_DATA_DIR", "XDG_STATE_HOME"]) {
+    for (const dir of ["D:", "d:state"]) {
+      const re = new RegExp(`${name}=${dir} is relative to the current directory of drive ${dir.slice(0, 2)}; set a full path such as ${dir.slice(0, 2)}\\\\$`)
+      assert.throws(() => dataDir({ [name]: dir, LOCALAPPDATA: "C:\\l" }, "win32"), re)
+      assert.throws(() => tokenPath({ [name]: dir }, "win32"), re)
+    }
+  }
+  assert.equal(tokenPath({ LAMPLIGHTER_DATA_DIR: "D:\\" }, "win32"), "D:\\" + TOKEN_FILE)
+  assert.equal(tokenPath({ XDG_STATE_HOME: "D:/" }, "win32"), "D:\\lamplighter\\" + TOKEN_FILE)
+  assert.equal(dataDir({ LAMPLIGHTER_DATA_DIR: "\\\\srv\\share" }, "win32"), "\\\\srv\\share")
+  // Only Windows paths have a drive.
+  assert.equal(dataDir({ LAMPLIGHTER_DATA_DIR: "D:" }, "linux"), "D:")
+})
+
+test("callTool reads the token file for each call", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lamplighter-token-"))
+  try {
+    const file = path.join(dir, TOKEN_FILE)
+    const seen = []
+    const fetch = async (url, init) => {
+      seen.push(init.headers[TOKEN_HEADER])
+      return answer(200, { result: 1 })
+    }
+    fs.writeFileSync(file, "first\n")
+    await callTool({ port: 1, name: "list_quotas", args: {}, tokenFile: file, fetch })
+    fs.writeFileSync(file, "second")
+    await callTool({ port: 1, name: "list_quotas", args: {}, tokenFile: file, fetch })
+    assert.deepEqual(seen, ["first", "second"])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// The program restarted: the token read first is the old one, and the
+// file holds the new one by the next attempt.
+test("callTool tries again with the new token after a 403", async () => {
+  let file = "old"
+  const seen = []
+  const out = await callTool({
+    port: 1,
+    name: "list_quotas",
+    args: {},
+    tokenFile: "api-token",
+    readToken: () => file,
+    retryEvery: 1,
+    fetch: async (url, init) => {
+      const token = init.headers[TOKEN_HEADER]
+      seen.push(token)
+      if (token !== "new") {
+        file = "new"
+        return answer(403, { error: "请求缺少正确的 X-Lamplighter-Page 令牌" })
+      }
+      return answer(200, { result: 2 })
+    },
+  })
+  assert.equal(out, "2")
+  assert.deepEqual(seen, ["old", "new"])
+})
+
+test("callTool waits for the token file of a program that is starting", async () => {
+  let reads = 0
+  const out = await callTool({
+    port: 1,
+    name: "list_quotas",
+    args: {},
+    tokenFile: "api-token",
+    readToken: () => {
+      if (++reads < 3) throw Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" })
+      return "tok"
+    },
+    retryEvery: 1,
+    fetch: async () => answer(200, { result: 3 }),
+  })
+  assert.equal(out, "3")
+  assert.equal(reads, 3)
+})
+
+test("callTool gives up on a token file it cannot read", async () => {
+  let t = 0
+  let sent = 0
+  await assert.rejects(
+    callTool({ port: 7, name: "list_quotas", args: {}, tokenFile: "/x/api-token", readToken: () => { throw new Error("ENOENT: no such file") }, retryEvery: 1, startWait: 100, now: () => (t += 60), fetch: async () => { sent++ } }),
+    /cannot read Lamplighter's API token from \/x\/api-token: ENOENT/,
+  )
+  assert.equal(sent, 0)
+  await assert.rejects(
+    callTool({ port: 7, name: "list_quotas", args: {}, tokenFile: "", retryEvery: 1, startWait: 0, fetch: async () => assert.fail("sent") }),
+    /no data directory/,
+  )
+  await assert.rejects(
+    callTool({ port: 7, name: "list_quotas", args: {}, tokenFile: "/x/api-token", readToken: () => "", retryEvery: 1, startWait: 0, fetch: async () => assert.fail("sent") }),
+    /api-token: the file is empty/,
+  )
+})
+
+test("callTool gives up on a token that stays refused", async () => {
+  let t = 0
+  let sent = 0
+  await assert.rejects(
+    callTool({ ...TOKEN, port: 7, name: "list_quotas", args: {}, retryEvery: 1, startWait: 100, now: () => (t += 60), fetch: async () => (sent++, answer(403, { error: "请求缺少正确的 X-Lamplighter-Page 令牌" })) }),
+    /127\.0\.0\.1:7 refused the API token from api-token \(请求缺少正确的 X-Lamplighter-Page 令牌\)/,
+  )
+  assert.ok(sent >= 2, String(sent))
+})
+
+// Another program on the port may echo the request, token and all.
+test("callTool leaves the token out of its errors", async () => {
+  const echo = (status, json) => async (url, init) => {
+    const headers = JSON.stringify(init.headers)
+    return answer(status, json ? { error: `bad request ${headers}` } : `POST ${url}\n${headers}`)
+  }
+  const secret = "Zq9-secret_Wx4"
+  const call = (fetch) => callTool({ tokenFile: "api-token", readToken: () => secret, port: 7, name: "list_quotas", args: {}, retryEvery: 1, startWait: 0, fetch })
+  const checks = [
+    [echo(403, false), /refused the API token from api-token \(POST .*"X-Lamplighter-Page":"\[API token\]"/s],
+    [echo(403, true), /refused the API token .*"X-Lamplighter-Page":"\[API token\]"/],
+    [echo(200, false), /HTTP 200: POST .*"X-Lamplighter-Page":"\[API token\]"/s],
+    [echo(400, true), /HTTP 400: bad request .*"X-Lamplighter-Page":"\[API token\]"/],
+    [echo(200, true), /^Error: bad request .*"X-Lamplighter-Page":"\[API token\]"/],
+    // the token across the 300 characters that the error keeps of a body
+    [async () => answer(502, "x".repeat(295) + secret), /HTTP 502: x{295}\[API $/],
+  ]
+  for (const [fetch, re] of checks) {
+    const err = await call(fetch).then(() => assert.fail("no error"), (e) => e)
+    assert.match(String(err), re)
+    assert.ok(!err.message.includes(secret), err.message)
+  }
+})
+
+// The body of a 403 that does not end is given up after refusalWait, and
+// the next attempt reads the token again.
+test("callTool does not wait for the body of a 403", async () => {
+  let file = "old"
+  const seen = []
+  let aborted = false
+  const started = Date.now()
+  const out = await callTool({
+    port: 1,
+    name: "list_quotas",
+    args: {},
+    tokenFile: "api-token",
+    readToken: () => file,
+    retryEvery: 1,
+    refusalWait: 20,
+    fetch: async (url, init) => {
+      const token = init.headers[TOKEN_HEADER]
+      seen.push(token)
+      if (token === "new") return answer(200, { result: 4 })
+      file = "new"
+      init.signal.addEventListener("abort", () => (aborted = true))
+      return { status: 403, ok: false, text: () => new Promise(() => {}) }
+    },
+  })
+  assert.equal(out, "4")
+  assert.deepEqual(seen, ["old", "new"])
+  assert.ok(aborted, "the body was not aborted")
+  assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`)
 })

@@ -1,11 +1,11 @@
 // Package server serves the page, the HTTP API and the tool calls of the
 // Magpie plugin host, and applies configuration changes.
 //
-// The internal listener runs on loopback and takes no key: Magpie reaches
-// it for the plugin page (magpie.page.service) and for the tools of the
-// plugin host. It refuses a Host that is not loopback, and an API request
-// from a browser without the page token of the plugin page; see
-// guardInternal. The
+// The internal listener runs on loopback: Magpie reaches it for the plugin
+// page (magpie.page.service) and for the tools of the plugin host. It
+// refuses a Host that is not loopback, an API request without the API
+// token of the process, and an API request from a browser that does not
+// come from the plugin page; see guardInternal. The
 // public listener at public_listen, run by package mcp,
 // serves the same handler behind admin_key when web_enabled, and /mcp
 // behind mcp_key when mcp_enabled; see docs/architecture.md.
@@ -45,12 +45,12 @@ type Server struct {
 	engine *engine.Engine
 	mcp    *mcp.Server
 	tools  *engine.MCPBackend
-	// handler serves the internal listener: the routes with the page
-	// token in the page, behind the Host check and with CORS for the
-	// page token (guardInternal). The public listener serves the routes
-	// without them, behind the admin key.
-	handler   http.Handler
-	pageToken string // random per process; see guardInternal
+	// handler serves the internal listener: the routes with the API
+	// token in the page, behind the Host check, the token check and with
+	// CORS for the page (guardInternal). The public listener serves the
+	// routes without them, behind the admin key.
+	handler http.Handler
+	token   string // the API token; see guardInternal
 
 	mu      sync.Mutex
 	stopped bool
@@ -70,12 +70,13 @@ type Server struct {
 const errSameKeysPublic = "admin_key 与 mcp_key 相同，对外监听不提供页面、接口和 /mcp；请更换其中一个密钥"
 
 // New creates the server and applies cfg, the configuration read from
-// store, or parseErr when it could not be read.
-func New(store *config.Store, cfg config.Config, parseErr error, e *engine.Engine, version string) *Server {
+// store, or parseErr when it could not be read. token, from NewToken, is
+// the API token that every /api/ request to the internal listener carries;
+// the internal listener refuses them all when it is empty.
+func New(store *config.Store, cfg config.Config, parseErr error, e *engine.Engine, version, token string) *Server {
 	backend := engine.NewMCPBackend(e)
-	s := &Server{store: store, engine: e, mcp: mcp.New(backend, version), tools: backend}
-	s.pageToken = newPageToken()
-	s.handler = guardInternal(s.routes(web.PageWith(s.pageToken)), s.pageToken)
+	s := &Server{store: store, engine: e, mcp: mcp.New(backend, version), tools: backend, token: token}
+	s.handler = guardInternal(s.routes(web.PageWith(token)), token)
 	s.mcp.SetWeb(s.routes(web.Page()))
 	s.apply(cfg, parseErr)
 	return s

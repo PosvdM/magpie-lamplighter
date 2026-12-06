@@ -10,7 +10,7 @@
 
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { Supervisor, TOOL_TIMEOUT_MS, binaryPath, callTool, childEnv, makeExecutable, portOf } from "./lamplighter.js"
+import { Supervisor, TOOL_TIMEOUT_MS, binaryPath, callTool, childEnv, makeExecutable, portOf, tokenPath } from "./lamplighter.js"
 import { TOOLS } from "./tools.js"
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -21,6 +21,18 @@ let running = null
 
 function start(port) {
   if (running) return running
+  const env = childEnv(process.env, process.cwd())
+  // The tools read the API token that the program running in env writes.
+  // The program would not start in a data directory that tokenPath
+  // refuses either.
+  let tokenFile
+  try {
+    tokenFile = tokenPath(env)
+  } catch (e) {
+    running = { port, error: `Lamplighter cannot start: ${e?.message ?? e}` }
+    log(running.error)
+    return running
+  }
   const file = binaryPath(root)
   if (!file) {
     running = { port, error: `Lamplighter has no program for ${process.platform}/${process.arch}` }
@@ -34,12 +46,12 @@ function start(port) {
   }
   // The host runs in Magpie's configuration directory. The gateway at
   // MAGPIE_ADDR takes loopback requests without a key.
-  const supervisor = new Supervisor({ file, args: ["-listen", `127.0.0.1:${port}`], env: childEnv(process.env, process.cwd()), log })
+  const supervisor = new Supervisor({ file, args: ["-listen", `127.0.0.1:${port}`], env, log })
   supervisor.start()
   // The program ends with the host: Magpie also ends the host's whole
   // process tree when it stops the host.
   process.once("exit", () => supervisor.stop())
-  running = { port, supervisor }
+  running = { port, tokenFile, supervisor }
   return running
 }
 
@@ -54,7 +66,7 @@ function tools(state) {
       async execute(args, ctx) {
         if (state.error) throw new Error(state.error)
         const signal = AbortSignal.any([AbortSignal.timeout(TOOL_TIMEOUT_MS), ...(ctx?.abort ? [ctx.abort] : [])])
-        return callTool({ port: state.port, name, args, signal })
+        return callTool({ port: state.port, name, args, signal, tokenFile: state.tokenFile })
       },
     }
   }

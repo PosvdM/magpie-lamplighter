@@ -94,7 +94,7 @@ func TestPublicListenerFollowsConfig(t *testing.T) {
 	if code != http.StatusOK || out["public"] == nil {
 		t.Fatalf("public API with key: %d %v", code, out)
 	}
-	// The internal listener still takes no key.
+	// The internal listener takes the API token without the admin key.
 	if code, _ := do(t, h, http.MethodGet, "/api/config", ""); code != http.StatusOK {
 		t.Fatalf("internal API: %d", code)
 	}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -307,6 +308,37 @@ func TestDataDir(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "/config/state")
 	if got, _ := DataDir(); got != filepath.Join("/config/state", "lamplighter") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// On Windows a data directory relative to the current directory of a
+// drive is refused; the plugin host's dataDir refuses the same ones.
+func TestDataDirRefusesDriveRelative(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows paths have a drive")
+	}
+	for _, name := range []string{"LAMPLIGHTER_DATA_DIR", "XDG_STATE_HOME"} {
+		for _, dir := range []string{"D:", "d:state"} {
+			t.Setenv("LAMPLIGHTER_DATA_DIR", "")
+			t.Setenv("XDG_STATE_HOME", "")
+			t.Setenv(name, dir)
+			got, err := DataDir()
+			if err == nil || got != "" || !strings.Contains(err.Error(), name+"="+dir+" is relative to the current directory of drive") {
+				t.Fatalf("%s=%s: %q %v", name, dir, got, err)
+			}
+		}
+	}
+	t.Setenv("XDG_STATE_HOME", "")
+	for dir, want := range map[string]string{`D:\`: `D:\`, `D:/data`: `D:/data`, `\\srv\share`: `\\srv\share`, `\data`: `\data`, `data`: `data`} {
+		t.Setenv("LAMPLIGHTER_DATA_DIR", dir)
+		if got, err := DataDir(); err != nil || got != want {
+			t.Fatalf("%s: %q %v", dir, got, err)
+		}
+	}
+	t.Setenv("LAMPLIGHTER_DATA_DIR", "")
+	t.Setenv("XDG_STATE_HOME", `D:\`)
+	if got, err := DataDir(); err != nil || got != `D:\lamplighter` {
+		t.Fatalf("got %q %v", got, err)
 	}
 }
 
