@@ -281,6 +281,22 @@ test("dataDir finds the data directory as config.DataDir does", () => {
   assert.equal(tokenPath({}, "linux"), "")
 })
 
+// As TestDataDirRefusesDriveRelative in internal/config.
+test("dataDir refuses a directory relative to a drive's current directory", () => {
+  for (const name of ["LAMPLIGHTER_DATA_DIR", "XDG_STATE_HOME"]) {
+    for (const dir of ["D:", "d:state"]) {
+      const re = new RegExp(`${name}=${dir} is relative to the current directory of drive ${dir.slice(0, 2)}; set a full path such as ${dir.slice(0, 2)}\\\\$`)
+      assert.throws(() => dataDir({ [name]: dir, LOCALAPPDATA: "C:\\l" }, "win32"), re)
+      assert.throws(() => tokenPath({ [name]: dir }, "win32"), re)
+    }
+  }
+  assert.equal(tokenPath({ LAMPLIGHTER_DATA_DIR: "D:\\" }, "win32"), "D:\\" + TOKEN_FILE)
+  assert.equal(tokenPath({ XDG_STATE_HOME: "D:/" }, "win32"), "D:\\lamplighter\\" + TOKEN_FILE)
+  assert.equal(dataDir({ LAMPLIGHTER_DATA_DIR: "\\\\srv\\share" }, "win32"), "\\\\srv\\share")
+  // Only Windows paths have a drive.
+  assert.equal(dataDir({ LAMPLIGHTER_DATA_DIR: "D:" }, "linux"), "D:")
+})
+
 test("callTool reads the token file for each call", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lamplighter-token-"))
   try {
@@ -370,4 +386,58 @@ test("callTool gives up on a token that stays refused", async () => {
     /127\.0\.0\.1:7 refused the API token from api-token \(请求缺少正确的 X-Lamplighter-Page 令牌\)/,
   )
   assert.ok(sent >= 2, String(sent))
+})
+
+// Another program on the port may echo the request, token and all.
+test("callTool leaves the token out of its errors", async () => {
+  const echo = (status, json) => async (url, init) => {
+    const headers = JSON.stringify(init.headers)
+    return answer(status, json ? { error: `bad request ${headers}` } : `POST ${url}\n${headers}`)
+  }
+  const secret = "Zq9-secret_Wx4"
+  const call = (fetch) => callTool({ tokenFile: "api-token", readToken: () => secret, port: 7, name: "list_quotas", args: {}, retryEvery: 1, startWait: 0, fetch })
+  const checks = [
+    [echo(403, false), /refused the API token from api-token \(POST .*"X-Lamplighter-Page":"\[API token\]"/s],
+    [echo(403, true), /refused the API token .*"X-Lamplighter-Page":"\[API token\]"/],
+    [echo(200, false), /HTTP 200: POST .*"X-Lamplighter-Page":"\[API token\]"/s],
+    [echo(400, true), /HTTP 400: bad request .*"X-Lamplighter-Page":"\[API token\]"/],
+    [echo(200, true), /^Error: bad request .*"X-Lamplighter-Page":"\[API token\]"/],
+    // the token across the 300 characters that the error keeps of a body
+    [async () => answer(502, "x".repeat(295) + secret), /HTTP 502: x{295}\[API $/],
+  ]
+  for (const [fetch, re] of checks) {
+    const err = await call(fetch).then(() => assert.fail("no error"), (e) => e)
+    assert.match(String(err), re)
+    assert.ok(!err.message.includes(secret), err.message)
+  }
+})
+
+// The body of a 403 that does not end is given up after refusalWait, and
+// the next attempt reads the token again.
+test("callTool does not wait for the body of a 403", async () => {
+  let file = "old"
+  const seen = []
+  let aborted = false
+  const started = Date.now()
+  const out = await callTool({
+    port: 1,
+    name: "list_quotas",
+    args: {},
+    tokenFile: "api-token",
+    readToken: () => file,
+    retryEvery: 1,
+    refusalWait: 20,
+    fetch: async (url, init) => {
+      const token = init.headers[TOKEN_HEADER]
+      seen.push(token)
+      if (token === "new") return answer(200, { result: 4 })
+      file = "new"
+      init.signal.addEventListener("abort", () => (aborted = true))
+      return { status: 403, ok: false, text: () => new Promise(() => {}) }
+    },
+  })
+  assert.equal(out, "4")
+  assert.deepEqual(seen, ["old", "new"])
+  assert.ok(aborted, "the body was not aborted")
+  assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`)
 })

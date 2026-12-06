@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -196,6 +198,115 @@ func TestWriteToken(t *testing.T) {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries %v %v", entries, err)
+	}
+}
+
+// Readers that keep reading the token file while it is replaced see one
+// whole token each time, and the replacement waits for them: on Windows a
+// reader's open file makes the rename fail until it closes the file.
+func TestWriteTokenWhileRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), tokenFile)
+	tokens := map[string]bool{}
+	for i := range 50 {
+		tokens[fmt.Sprintf("token-%02d-%s", i, strings.Repeat("x", 40))] = true
+	}
+	if err := writeToken(path, "first-"+strings.Repeat("x", 40)); err != nil {
+		t.Fatal(err)
+	}
+	tokens["first-"+strings.Repeat("x", 40)] = true
+	stop := make(chan struct{})
+	bad := make(chan string, 8)
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				// A read may fail while the file is being replaced; the
+				// plugin host reads it again then.
+				if raw, err := os.ReadFile(path); err == nil && !tokens[string(raw)] {
+					select {
+					case bad <- string(raw):
+					default:
+					}
+				}
+				// Readers that keep the file open all the time would keep
+				// the rename failing; the plugin host reads it once per
+				// attempt.
+				time.Sleep(time.Millisecond)
+			}
+		}()
+	}
+	var last string
+	for token := range tokens {
+		if err := writeToken(path, token); err != nil {
+			close(stop)
+			readers.Wait()
+			t.Fatal(err)
+		}
+		last = token
+	}
+	close(stop)
+	readers.Wait()
+	select {
+	case raw := <-bad:
+		t.Fatalf("a reader saw %q", raw)
+	default:
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != last {
+		t.Fatalf("file %q %v, want %q", raw, err, last)
+	}
+}
+
+// writeToken waits for a reader that holds the file open, and gives an
+// error after tokenRenameWait when the reader keeps it open. Only Windows
+// refuses to rename over an open file.
+func TestWriteTokenWaitsForOpenFile(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows refuses to rename over an open file")
+	}
+	oldWait, oldRetry := tokenRenameWait, tokenRenameRetry
+	t.Cleanup(func() { tokenRenameWait, tokenRenameRetry = oldWait, oldRetry })
+	tokenRenameRetry = 10 * time.Millisecond
+	dir := t.TempDir()
+	path := filepath.Join(dir, tokenFile)
+	if err := writeToken(path, "old"); err != nil {
+		t.Fatal(err)
+	}
+
+	tokenRenameWait = 5 * time.Second
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(200*time.Millisecond, func() { reader.Close() })
+	if err := writeToken(path, "new"); err != nil {
+		t.Fatalf("writeToken did not wait for the reader: %v", err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "new" {
+		t.Fatalf("file %q %v", raw, err)
+	}
+
+	tokenRenameWait = 100 * time.Millisecond
+	reader, err = os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := writeToken(path, "newer"); err == nil {
+		t.Fatal("writeToken replaced a file that stays open")
+	}
+	reader.Close()
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "new" {
+		t.Fatalf("file %q %v, want the old token", raw, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Fatalf("entries %v %v", entries, err)
 	}
 }

@@ -18,11 +18,22 @@ const FileName = "config.json"
 // lamplighter under XDG_STATE_HOME (in Magpie's Docker image /config/state,
 // which survives an upgrade), else ~/.local/state/lamplighter, or
 // %LOCALAPPDATA%\lamplighter on Windows.
+//
+// It refuses a LAMPLIGHTER_DATA_DIR or XDG_STATE_HOME such as D: or
+// D:state on Windows: such a path is relative to the current directory of
+// the drive, which each process keeps for itself, so the plugin host
+// (dataDir in npm/lamplighter.js) could find the API token elsewhere.
 func DataDir() (string, error) {
 	if dir := os.Getenv("LAMPLIGHTER_DATA_DIR"); dir != "" {
+		if err := driveRelative("LAMPLIGHTER_DATA_DIR", dir); err != nil {
+			return "", err
+		}
 		return dir, nil
 	}
 	if dir := os.Getenv("XDG_STATE_HOME"); dir != "" {
+		if err := driveRelative("XDG_STATE_HOME", dir); err != nil {
+			return "", err
+		}
 		return filepath.Join(dir, PluginID), nil
 	}
 	if runtime.GOOS == "windows" {
@@ -35,6 +46,17 @@ func DataDir() (string, error) {
 		return "", fmt.Errorf("no data directory: %w", err)
 	}
 	return filepath.Join(home, ".local", "state", PluginID), nil
+}
+
+// driveRelative refuses dir, the value of the environment variable name,
+// when it names a drive but not its root, as D: and D:state do. Only
+// Windows paths have a drive.
+func driveRelative(name, dir string) error {
+	drive := filepath.VolumeName(dir)
+	if drive == "" || filepath.IsAbs(dir) {
+		return nil
+	}
+	return fmt.Errorf("%s=%s is relative to the current directory of drive %s; set a full path such as %s\\", name, dir, drive, drive)
 }
 
 // Store keeps the configuration in a JSON file. The page saves settings with

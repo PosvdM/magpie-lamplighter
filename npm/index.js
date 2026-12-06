@@ -23,7 +23,16 @@ function start(port) {
   if (running) return running
   const env = childEnv(process.env, process.cwd())
   // The tools read the API token that the program running in env writes.
-  const tokenFile = tokenPath(env)
+  // The program would not start in a data directory that tokenPath
+  // refuses either.
+  let tokenFile
+  try {
+    tokenFile = tokenPath(env)
+  } catch (e) {
+    running = { port, error: `Lamplighter cannot start: ${e?.message ?? e}` }
+    log(running.error)
+    return running
+  }
   const file = binaryPath(root)
   if (!file) {
     running = { port, error: `Lamplighter has no program for ${process.platform}/${process.arch}` }

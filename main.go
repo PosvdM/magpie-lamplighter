@@ -190,11 +190,26 @@ func newInternalServer(h http.Handler) *http.Server {
 	}
 }
 
+// tokenRenameWait bounds how long writeToken tries to rename the new token
+// over the old one, and tokenRenameRetry is how often it tries. Tests
+// shorten them.
+var (
+	tokenRenameWait  = 5 * time.Second
+	tokenRenameRetry = 50 * time.Millisecond
+)
+
 // writeToken replaces the file at path with token, readable only by the
 // user (mode 0600; Windows has no such bits, and the default data
-// directory under LOCALAPPDATA is the user's own). It writes a temporary file in the same directory and
-// renames it over path, so that a reader sees the old token or the new
-// one, never a part of it.
+// directory under LOCALAPPDATA is the user's own). It writes a temporary
+// file in the same directory and renames it over path, so that a reader
+// sees the old token or the new one, never a part of it.
+//
+// On Windows the rename fails while another process has path open without
+// sharing it for deletion, as Go's os.Open and Node's fs do: the plugin
+// host reading the token, or another program such as an antivirus
+// scanner. A reader holds the file only briefly, so writeToken tries again
+// every tokenRenameRetry for up to tokenRenameWait and then gives the
+// error, with which run ends before it listens.
 func writeToken(path, token string) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
@@ -211,7 +226,14 @@ func writeToken(path, token string) error {
 	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	deadline := time.Now().Add(tokenRenameWait)
+	for {
+		err := os.Rename(tmp.Name(), path)
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(tokenRenameRetry)
+	}
 }
 
 // lockDataDir takes the instance lock of dir, trying again every lockRetry
