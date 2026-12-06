@@ -10,7 +10,7 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
-import { Supervisor, callTool } from "../lamplighter.js"
+import { Supervisor, callTool, tokenPath } from "../lamplighter.js"
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 
@@ -33,7 +33,7 @@ const freePort = () =>
     })
   })
 
-test("the program starts, answers a tool call and ends with stop", { skip: !haveGo && "no Go", timeout: 180_000 }, async () => {
+test("the program starts, answers tool calls with the token it writes, and ends with stop", { skip: !haveGo && "no Go", timeout: 180_000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lamplighter-"))
   const file = path.join(dir, process.platform === "win32" ? "lamplighter.exe" : "lamplighter")
   let sup
@@ -42,26 +42,45 @@ test("the program starts, answers a tool call and ends with stop", { skip: !have
     const port = await freePort()
     let child
     const logs = []
-    sup = new Supervisor({
-      file,
-      args: ["-listen", `127.0.0.1:${port}`],
-      env: { ...process.env, LAMPLIGHTER_DATA_DIR: path.join(dir, "data"), MAGPIE_ADDR: "127.0.0.1:1" },
-      log: (line) => logs.push(line),
-      // the real spawn, keeping the child and its log out of the test's
-      spawn: (f, a, o) => (child = spawn(f, a, { ...o, stdio: "ignore" })),
-    })
-    sup.start()
-    const out = JSON.parse(await callTool({ port, name: "list_quotas", args: {}, startWait: 30_000 }))
+    const env = { ...process.env, LAMPLIGHTER_DATA_DIR: path.join(dir, "data"), MAGPIE_ADDR: "127.0.0.1:1" }
+    const tokenFile = tokenPath(env)
+    const run = () => {
+      sup = new Supervisor({
+        file,
+        args: ["-listen", `127.0.0.1:${port}`],
+        env,
+        log: (line) => logs.push(line),
+        // the real spawn, keeping the child and its log out of the test's
+        spawn: (f, a, o) => (child = spawn(f, a, { ...o, stdio: "ignore" })),
+      })
+      sup.start()
+    }
+    const stop = async () => {
+      const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })))
+      sup.stop()
+      const end = await exited
+      assert.ok(end.code === 0 || end.signal === "SIGTERM", JSON.stringify(end))
+    }
+    run()
+    const out = JSON.parse(await callTool({ port, name: "list_quotas", args: {}, tokenFile, startWait: 30_000 }))
     assert.equal(typeof out, "object")
     assert.equal(out.ready, false, JSON.stringify(out))
     // limit goes to the listener as a string, which it takes
-    const events = JSON.parse(await callTool({ port, name: "get_quota_events", args: { limit: 5 } }))
+    const events = JSON.parse(await callTool({ port, name: "get_quota_events", args: { limit: 5 }, tokenFile }))
     assert.equal(events.ready, false, JSON.stringify(events))
-    await assert.rejects(callTool({ port, name: "no_such_tool", args: {} }), /no_such_tool|unknown|未知/i)
-    const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })))
-    sup.stop()
-    const end = await exited
-    assert.ok(end.code === 0 || end.signal === "SIGTERM", JSON.stringify(end))
+    await assert.rejects(callTool({ port, name: "no_such_tool", args: {}, tokenFile }), /no_such_tool|unknown|未知/i)
+    // Without the token the listener refuses the call.
+    const refused = await fetch(`http://127.0.0.1:${port}/api/tools/list_quotas`, { method: "POST", body: "{}" })
+    assert.equal(refused.status, 403)
+    const first = fs.readFileSync(tokenFile, "utf8")
+    await stop()
+
+    // A restarted program writes a new token, which the next call reads.
+    run()
+    const again = JSON.parse(await callTool({ port, name: "list_quotas", args: {}, tokenFile, startWait: 30_000 }))
+    assert.equal(again.ready, false, JSON.stringify(again))
+    assert.notEqual(fs.readFileSync(tokenFile, "utf8"), first)
+    await stop()
     assert.deepEqual(logs, [])
   } finally {
     sup?.stop()

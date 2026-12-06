@@ -18,8 +18,46 @@ export const DEFAULT_PORT = 8317
 export const TOOL_TIMEOUT_MS = 54_000
 
 // START_WAIT_MS is how long a tool call waits for the internal listener to
-// accept connections: the program may be starting or restarting.
+// accept connections and take the API token: the program may be starting
+// or restarting.
 export const START_WAIT_MS = 10_000
+
+// TOKEN_FILE in the data directory holds the API token of the running
+// program (tokenFile in main.go), which every /api/ request carries in
+// TOKEN_HEADER. The program writes a new one each time it starts.
+export const TOKEN_FILE = "api-token"
+export const TOKEN_HEADER = "X-Lamplighter-Page"
+
+// dataDir is the program's data directory for env, the environment it
+// runs in, as config.DataDir in internal/config/store.go finds it (the
+// plugin passes no -data-dir): LAMPLIGHTER_DATA_DIR, else lamplighter
+// under XDG_STATE_HOME, else under LOCALAPPDATA on Windows, else
+// .local/state/lamplighter in the home directory (USERPROFILE on Windows,
+// HOME elsewhere, as os.UserHomeDir). It is "" when there is none.
+export function dataDir(env = process.env, platform = process.platform) {
+  const windows = platform === "win32"
+  const p = windows ? path.win32 : path.posix
+  // Windows names variables in any case.
+  const get = (name) => {
+    if (!windows) return env[name] || ""
+    const key = Object.keys(env).find((k) => k.toUpperCase() === name)
+    return (key && env[key]) || ""
+  }
+  if (get("LAMPLIGHTER_DATA_DIR")) return get("LAMPLIGHTER_DATA_DIR")
+  if (get("XDG_STATE_HOME")) return p.join(get("XDG_STATE_HOME"), "lamplighter")
+  if (windows && get("LOCALAPPDATA")) return p.join(get("LOCALAPPDATA"), "lamplighter")
+  const home = get(windows ? "USERPROFILE" : "HOME")
+  return home ? p.join(home, ".local", "state", "lamplighter") : ""
+}
+
+// tokenPath is the TOKEN_FILE of the program that runs in env, or "" when
+// it has no data directory.
+export function tokenPath(env = process.env, platform = process.platform) {
+  const dir = dataDir(env, platform)
+  return dir ? (platform === "win32" ? path.win32 : path.posix).join(dir, TOKEN_FILE) : ""
+}
+
+const readTokenFile = (file) => fs.readFileSync(file, "utf8").trim()
 
 const OS = { linux: "linux", darwin: "darwin", win32: "windows" }
 const ARCH = { x64: "amd64", arm64: "arm64" }
@@ -192,25 +230,56 @@ const sleep = (ms, signal) =>
   })
 
 // callTool runs one of Lamplighter's tools through the internal listener
-// at port: POST /api/tools/{name}, answered with {"result": …} or
-// {"error": "…"}. It gives the result as JSON text, as Lamplighter's MCP
-// server does, and throws the error, which Magpie returns as the call's
-// error. While the listener refuses connections it tries again for
-// startWait.
-export async function callTool({ port, name, args, signal, fetch = globalThis.fetch, startWait = START_WAIT_MS, retryEvery = 250, now = Date.now }) {
+// at port: POST /api/tools/{name} with the API token read from tokenFile,
+// answered with {"result": …} or {"error": "…"}. It gives the result as
+// JSON text, as Lamplighter's MCP server does, and throws the error, which
+// Magpie returns as the call's error.
+//
+// It reads tokenFile for each attempt: the program writes a new token each
+// time it starts, and a plugin host that Magpie starts for a command line
+// such as plugin update calls the program that another host runs. While
+// the file cannot be read, the listener refuses connections or it refuses
+// the token (403), callTool tries again for startWait.
+export async function callTool({
+  port,
+  name,
+  args,
+  signal,
+  tokenFile = tokenPath(),
+  readToken = readTokenFile,
+  fetch = globalThis.fetch,
+  startWait = START_WAIT_MS,
+  retryEvery = 250,
+  now = Date.now,
+}) {
   const body = JSON.stringify(toolArguments(name, args))
   const url = `http://127.0.0.1:${port}/api/tools/${encodeURIComponent(name)}`
   const deadline = now() + startWait
   let res
   for (;;) {
+    let failure
+    let token = ""
     try {
-      res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body, signal })
-      break
+      if (!tokenFile) throw new Error("no data directory: neither LAMPLIGHTER_DATA_DIR, XDG_STATE_HOME nor a home directory is set")
+      token = readToken(tokenFile)
+      if (!token) throw new Error("the file is empty")
     } catch (e) {
-      if (signal?.aborted) throw new Error(`${name}: Lamplighter did not answer in time`)
-      if (now() >= deadline) throw new Error(`Lamplighter is not running on 127.0.0.1:${port}: ${e?.message ?? e}`)
-      await sleep(retryEvery, signal).catch(() => {})
+      failure = `cannot read Lamplighter's API token${tokenFile ? ` from ${tokenFile}` : ""}: ${e?.message ?? e}`
     }
+    if (token) {
+      try {
+        res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", [TOKEN_HEADER]: token }, body, signal })
+        if (res.status !== 403) break
+        const why = await refusal(res)
+        failure = `Lamplighter on 127.0.0.1:${port} refused the API token from ${tokenFile}${why ? ` (${why})` : ""}; it may use another data directory`
+      } catch (e) {
+        if (signal?.aborted) throw new Error(`${name}: Lamplighter did not answer in time`)
+        failure = `Lamplighter is not running on 127.0.0.1:${port}: ${e?.message ?? e}`
+      }
+    }
+    if (signal?.aborted) throw new Error(`${name}: Lamplighter did not answer in time`)
+    if (now() >= deadline) throw new Error(failure)
+    await sleep(retryEvery, signal).catch(() => {})
   }
   const raw = await res.text()
   let data = null
@@ -225,4 +294,20 @@ export async function callTool({ port, name, args, signal, fetch = globalThis.fe
     throw new Error(`Lamplighter answered HTTP ${res.status}${why ? `: ${why}` : ""}`)
   }
   return JSON.stringify(data.result)
+}
+
+// refusal is the error text of a refused request, "" when it has none.
+async function refusal(res) {
+  try {
+    const raw = await res.text()
+    try {
+      const data = JSON.parse(raw)
+      if (typeof data?.error === "string") return data.error
+    } catch {
+      // not JSON
+    }
+    return raw.trim().slice(0, 300)
+  } catch {
+    return ""
+  }
 }

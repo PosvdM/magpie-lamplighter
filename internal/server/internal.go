@@ -11,37 +11,45 @@ import (
 	"strings"
 )
 
-// pageHeader carries the page token in the page's API requests.
+// pageHeader carries the API token in every /api/ request to the internal
+// listener: those of the page and the tool calls of the plugin host.
 const pageHeader = "X-Lamplighter-Page"
 
-// newPageToken returns a random page token: 32 bytes, base64url without
+// NewToken returns a random API token: 32 bytes, base64url without
 // padding.
-func newPageToken() string {
+func NewToken() string {
 	b := make([]byte, 32)
 	rand.Read(b) // never fails; see crypto/rand.Read
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 // guardInternal wraps h, the routes of the internal listener, with its
-// Host check, its check of browser requests and CORS.
+// Host check, its API token check, its check of browser requests and
+// CORS.
 //
-// The internal listener takes no key. A site that rebinds its own name to
-// 127.0.0.1 would be same-origin with it in the browser, so a Host that is
-// not a loopback address is refused with 403. Magpie's page service sends
-// Host 127.0.0.1:<port> (servePageService in Magpie's
+// A site that rebinds its own name to 127.0.0.1 would be same-origin with
+// the internal listener in the browser, so a Host that is not a loopback
+// address is refused with 403. Magpie's page service sends Host
+// 127.0.0.1:<port> (servePageService in Magpie's
 // internal/gui/pageservice.go), the desktop window opens the page at
 // 127.0.0.1, and the plugin host calls the tools there.
 //
+// Every /api/ request runs its route only with token in pageHeader. The
+// page gets token in its HTML (web.PageWith); the plugin host reads it
+// from the file api-token in the data directory, which main writes before
+// it listens. Other pages in a browser cannot read either. GET / serves
+// the page without a token, so a program on the same machine can still
+// get the token from it.
+//
 // Any page in a browser can send requests here, and a request runs its
 // route whether or not the page can read the response. An /api/ request
-// that carries Origin or Sec-Fetch-Site comes from a browser and runs only
-// when it comes from the plugin page: see pageRequest. Other requests, such
-// as the tool calls of the plugin host, carry neither header and pass.
+// that carries Origin or Sec-Fetch-Site comes from a browser and also has
+// to come from where the plugin page runs: see pageOrigin.
 //
 // The plugin page runs in a sandboxed frame, an opaque origin whose
-// requests carry Origin: null. The CORS preflight carries no page token
-// and is answered for Origin: null without one; it runs no route. The
-// responses to the page's requests carry Access-Control-Allow-Origin: null.
+// requests carry Origin: null. The CORS preflight carries no token and is
+// answered for Origin: null without one; it runs no route. The responses
+// to the page's requests carry Access-Control-Allow-Origin: null.
 func guardInternal(h http.Handler, token string) http.Handler {
 	expected := sha256.Sum256([]byte(token))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,9 +68,10 @@ func guardInternal(h http.Handler, token string) http.Handler {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
+			actual := sha256.Sum256([]byte(r.Header.Get(pageHeader)))
+			valid := token != "" && subtle.ConstantTimeCompare(expected[:], actual[:]) == 1
 			if fromBrowser(r) {
-				actual := sha256.Sum256([]byte(r.Header.Get(pageHeader)))
-				if token == "" || subtle.ConstantTimeCompare(expected[:], actual[:]) != 1 || !pageOrigin(r) {
+				if !valid || !pageOrigin(r) {
 					writeError(w, http.StatusForbidden, errors.New("请求不是来自 Lamplighter 页面"))
 					return
 				}
@@ -70,6 +79,9 @@ func guardInternal(h http.Handler, token string) http.Handler {
 					w.Header().Set("Access-Control-Allow-Origin", "null")
 					w.Header().Add("Vary", "Origin")
 				}
+			} else if !valid {
+				writeError(w, http.StatusForbidden, errors.New("请求缺少正确的 "+pageHeader+" 令牌"))
+				return
 			}
 		}
 		h.ServeHTTP(w, r)

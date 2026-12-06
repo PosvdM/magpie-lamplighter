@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +108,9 @@ func TestRunWaitsForTheInstanceLock(t *testing.T) {
 	if listening(internal) || listening(public) {
 		t.Fatal("listening while another process holds the lock")
 	}
+	if _, err := os.Stat(filepath.Join(dir, tokenFile)); !os.IsNotExist(err) {
+		t.Fatalf("%s written while waiting: %v", tokenFile, err)
+	}
 	// The first process saves on its way out.
 	writeConfig(t, dir, map[string]any{"config_token": "after", "public_listen": public, "web_enabled": true, "admin_key": "k"})
 	held.Release()
@@ -118,7 +122,23 @@ func TestRunWaitsForTheInstanceLock(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// Without the token the API refuses the request; with the one in
+	// tokenFile it answers.
 	resp, err := http.Get("http://" + internal + "/api/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("without the token: %d", resp.StatusCode)
+	}
+	token, err := os.ReadFile(filepath.Join(dir, tokenFile))
+	if err != nil || len(token) == 0 {
+		t.Fatalf("token %q %v", token, err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://"+internal+"/api/config", nil)
+	req.Header.Set("X-Lamplighter-Page", string(token))
+	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +172,32 @@ func TestRunWaitsForTheInstanceLock(t *testing.T) {
 		t.Fatalf("lock not released: %v %v", ok, err)
 	}
 	again.Release()
+}
+
+// writeToken replaces the token file whole, with mode 0600, and leaves no
+// temporary file behind.
+func TestWriteToken(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, tokenFile)
+	for _, token := range []string{"first", "second"} {
+		if err := writeToken(path, token); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != token {
+			t.Fatalf("file %q %v, want %q", raw, err, token)
+		}
+	}
+	// Windows has no Unix mode bits: Stat reports 0666 for any writable
+	// file.
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("mode %v %v", info, err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries %v %v", entries, err)
+	}
 }
 
 // A process that is told to stop while it waits exits without listening.
@@ -238,7 +284,8 @@ func TestShutdownRefusesLatePatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := engine.New(engine.Options{Host: &magpie.Host{}, Version: "test", DataDir: dir})
-	srv := server.New(cfgStore, cfg, nil, e, "test")
+	token := server.NewToken()
+	srv := server.New(cfgStore, cfg, nil, e, "test", token)
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -283,6 +330,7 @@ func TestShutdownRefusesLatePatch(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPatch, "/api/config", strings.NewReader(`{"config_token":"late"}`))
 	req.Host = "127.0.0.1:8317"
+	req.Header.Set("X-Lamplighter-Page", token)
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("late patch: %d %s", rec.Code, rec.Body)

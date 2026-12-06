@@ -6,7 +6,7 @@ Lamplighter 是一个 Go 程序。Magpie 的插件 `magpie-lamplighter`（npm �
 
 | 路径 | 职责 |
 | --- | --- |
-| `main.go` | 程序入口：打开数据目录和配置，启动引擎和内部监听，收到 SIGINT 或 SIGTERM 时退出 |
+| `main.go` | 程序入口：打开数据目录和配置，写入接口令牌，启动引擎和内部监听，收到 SIGINT 或 SIGTERM 时退出 |
 | `internal/server` | HTTP 路由：页面、状态和操作接口、配置读写、插件宿主的 tool 调用；把配置交给引擎和对外监听 |
 | `internal/host` | Lamplighter 与 Magpie 之间的接口 `host.Host` 及其数据类型，见“与 Magpie 的接口” |
 | `internal/magpie` | `host.Host` 的实现：网关请求、Magpie 文件的读取 |
@@ -28,12 +28,12 @@ Lamplighter 是一个 Go 程序。Magpie 的插件 `magpie-lamplighter`（npm �
 
 ## 进程和数据目录
 
-`lamplighter -listen <地址>` 在 `-listen` 上开内部监听（默认 `127.0.0.1:8317`）。内部监听不要求密钥，`-listen` 的主机部分必须是回环地址（`127.0.0.0/8`、`::1` 或 `localhost`），否则程序报错退出（`main.go` 的 `checkListen`）；需要从其他机器访问时使用对外监听。数据目录依次取 `-data-dir`、`LAMPLIGHTER_DATA_DIR`、`$XDG_STATE_HOME/lamplighter`（Magpie 的 Docker 镜像中为 `/config/state/lamplighter`，升级后保留）、Windows 的 `%LOCALAPPDATA%\lamplighter`、`~/.local/state/lamplighter`（`config.DataDir`）。目录中有：
+`lamplighter -listen <地址>` 在 `-listen` 上开内部监听（默认 `127.0.0.1:8317`）。内部监听不要求密钥（接口要求进程的接口令牌，见“HTTP 接口”的“内部监听”），`-listen` 的主机部分必须是回环地址（`127.0.0.0/8`、`::1` 或 `localhost`），否则程序报错退出（`main.go` 的 `checkListen`）；需要从其他机器访问时使用对外监听。数据目录依次取 `-data-dir`、`LAMPLIGHTER_DATA_DIR`、`$XDG_STATE_HOME/lamplighter`（Magpie 的 Docker 镜像中为 `/config/state/lamplighter`，升级后保留）、Windows 的 `%LOCALAPPDATA%\lamplighter`、`~/.local/state/lamplighter`（`config.DataDir`）。目录中有：
 
 - `config.json`：配置，权限 600。文件不存在时使用默认值；存在但无法解析时程序退出并报告文件路径，不覆盖它。手工写入、`PATCH /api/config` 会拒绝的设置在启动时照常加载：`timezone` 无效（包括 `Local`）时记一条警告日志，按 `timezone` 为空处理，即使用 `timezone_offset_hours`，没有时使用进程的时区；`admin_key` 与 `mcp_key` 相同时见“HTTP 接口”的“对外监听”。
-- `state.json`、`history/`、`instance.lock`：见下文“数据”。
+- `state.json`、`history/`、`instance.lock`、`api-token`：见下文“数据”。
 
-启动顺序（`main.go` 的 `run`）：检查 `-listen`，创建数据目录，取得 `instance.lock`，然后读取 `config.json`，开内部监听，按配置开对外监听，最后启动后台循环（它读取 `state.json`）。`instance.lock` 是独占文件锁（Unix 上用 `flock`，Windows 上以不共享的方式打开文件），保证同一时间只有一个进程使用数据目录。Magpie 的 `plugin update` 等命令会另起一个插件宿主，它启动的程序使用另一个端口和同一个数据目录；这个程序拿不到锁时每秒重试一次（`lockRetry`），不读取数据目录中的文件，也不监听任何端口，收到 SIGINT 或 SIGTERM 时直接退出。每次重试前和拿到锁后都检查是否已收到退出信号，已收到时释放锁直接退出，不读配置、不绑定端口。拿到锁时前一个进程已经退出，所以从磁盘读到的是它最后写入的配置和状态。等待期间插件宿主调用 tool 连不上内部监听，约 10 秒后报错。
+启动顺序（`main.go` 的 `run`）：检查 `-listen`，创建数据目录，取得 `instance.lock`，然后读取 `config.json`，生成接口令牌并写入 `api-token`，开内部监听，按配置开对外监听，最后启动后台循环（它读取 `state.json`）。`instance.lock` 是独占文件锁（Unix 上用 `flock`，Windows 上以不共享的方式打开文件），保证同一时间只有一个进程使用数据目录。Magpie 的 `plugin update` 等命令会另起一个插件宿主，它启动的程序使用另一个端口和同一个数据目录；这个程序拿不到锁时每秒重试一次（`lockRetry`），不读取数据目录中的文件，也不监听任何端口，收到 SIGINT 或 SIGTERM 时直接退出。每次重试前和拿到锁后都检查是否已收到退出信号，已收到时释放锁直接退出，不读配置、不写 `api-token`、不绑定端口。拿到锁时前一个进程已经退出，所以从磁盘读到的是它最后写入的配置和状态。等待期间插件宿主调用 tool 连不上内部监听，约 10 秒后报错。
 
 退出顺序（`main.go` 的 `shutdown`）：先调用 `server.Server.Shutdown`（步骤见“HTTP 接口”的“对外监听”中的“关闭”），它返回后不再写 `config.json`；再关闭内部监听，等其中的请求最多 5 秒（`shutdownTimeout`），超时时关闭连接；最后释放锁，`main` 随即返回，进程退出。后台循环 10 秒内没有结束时照样释放锁，它随进程结束；`state.json` 先写临时文件再改名（`store.StateFile.Save`），不会留下写了一半的文件。
 
@@ -51,7 +51,7 @@ npm 包 `magpie-lamplighter` 是 Go 程序在 Magpie 中的外壳，源码在 `n
 
 **生命周期**：`Supervisor` 让程序保持运行。程序自行退出时，先等 1 秒再重新启动；每次快速退出后等待时间加倍，最长 30 秒；程序连续运行 60 秒以上再退出时，等待时间回到 1 秒。快速退出通常是因为端口被占用：Magpie 换下内存占用过高的宿主时，新宿主开始接收调用，旧宿主及其程序要等调用结束才退出。宿主退出时（`process` 的 `exit` 事件），外壳向程序发送 SIGTERM（Windows 上直接结束进程），程序收到后正常关闭。此外，Magpie 停止宿主时会结束整个进程树（Unix 上是宿主所在的会话，Windows 上是作业对象），程序不会残留。程序的标准输入为空，标准输出和标准错误输出交给宿主，Magpie 把宿主的标准错误输出写入日志。
 
-**tools**：`npm/tools.js` 定义的工具与 `internal/mcp` 的 `toolDefinitions` 一一对应，名称、参数和说明相同（`npm/test/tools.test.mjs` 对照 `internal/mcp/server.go` 检查名称和参数）。参数以 JSON Schema 声明，Magpie 照原样列出、不做校验，所以 `toolArguments` 按 MCP 服务的规则检查：拒绝工具不接受的参数（`Unknown argument: …`），`limit` 必须是整数，其余参数必须是字符串。`execute` 把参数转成字符串对象（`limit` 写成十进制数字），发到内部监听的 `POST /api/tools/{name}`。返回 `{"result": …}` 时把结果写成 JSON 文本作为工具的回答，返回 `{"error": "…"}` 时抛出该错误，Magpie 将其作为调用失败返回。内部监听拒绝连接时（程序正在启动或重新启动），每 250 毫秒重试一次，最多等 10 秒。Magpie 的 tool 超时为 55 秒，外壳在 54 秒时放弃请求，内部监听给工具 50 秒。Magpie 以插件的短名称加工具名命名这些工具（如 `magpie-lamplighter_list_quotas`），单独提供这些工具的 MCP 地址是 `/mcp/magpie/tools/magpie-lamplighter`。
+**tools**：`npm/tools.js` 定义的工具与 `internal/mcp` 的 `toolDefinitions` 一一对应，名称、参数和说明相同（`npm/test/tools.test.mjs` 对照 `internal/mcp/server.go` 检查名称和参数）。参数以 JSON Schema 声明，Magpie 照原样列出、不做校验，所以 `toolArguments` 按 MCP 服务的规则检查：拒绝工具不接受的参数（`Unknown argument: …`），`limit` 必须是整数，其余参数必须是字符串。`execute` 把参数转成字符串对象（`limit` 写成十进制数字），发到内部监听的 `POST /api/tools/{name}`，在 `X-Lamplighter-Page` 请求头中带上接口令牌。令牌每次调用都从数据目录的 `api-token` 读取（`callTool`）：程序每次启动都生成新令牌，`magpie plugin update` 等命令另起的宿主也要调用正在运行的程序。外壳不传 `-data-dir`，数据目录按 `config.DataDir` 的规则从交给程序的环境（`childEnv` 的结果）求出（`dataDir`、`tokenPath`）。返回 `{"result": …}` 时把结果写成 JSON 文本作为工具的回答，返回 `{"error": "…"}` 时抛出该错误，Magpie 将其作为调用失败返回。读不到 `api-token`、内部监听拒绝连接（程序正在启动或重新启动），或内部监听以 403 拒绝令牌（程序重新启动后令牌已更换）时，每 250 毫秒重新读取令牌并重试，最多等 10 秒，仍失败时报告最后一次的原因：令牌文件的路径和读取错误，或内部监听拒绝了哪个文件中的令牌。Magpie 的 tool 超时为 55 秒，外壳在 54 秒时放弃请求，内部监听给工具 50 秒。Magpie 以插件的短名称加工具名命名这些工具（如 `magpie-lamplighter_list_quotas`），单独提供这些工具的 MCP 地址是 `/mcp/magpie/tools/magpie-lamplighter`。
 
 **页面**：`magpie.page.file` 指向 `npm/page/index.html`，它先加载 Magpie 的 `_magpie/bridge.js`，再由 `open.js` 跳转到 Lamplighter 自己的页面：经 `magpie web` 打开时，桥接脚本提供经 Magpie 反向代理的内部监听地址 `magpie.service`（来自 `magpie.page.service` 的 `{port: 8317, option: "port"}`），页面跳转到这个地址；在 Magpie 桌面窗口中没有这个地址，页面读取插件的 `port` 选项，跳转到 `http://127.0.0.1:<端口>/`。桥接脚本 3 秒内没有响应时使用默认端口。页面的沙箱策略不允许内联脚本，所以脚本放在单独的文件中。`magpie.options` 中的 `{"port": 8317}` 是 Magpie 插件页面“Options”编辑框中显示的示例。
 
@@ -125,7 +125,7 @@ Magpie 从 v0.1.5042 起不读取 Antigravity 的额度（Magpie `internal/provi
 
 Lamplighter 有两个监听，使用同一套路由（`server.Server.routes`）：
 
-- 内部监听：`-listen` 的地址，只能是回环地址，不要求密钥。Magpie 的页面服务（`magpie.page.service`）和插件宿主的 tool 经它访问。路由外面另有 Host 检查、浏览器请求检查和 CORS，见下文“内部监听”。
+- 内部监听：`-listen` 的地址，只能是回环地址，不要求密钥，`/api/*` 要求接口令牌。Magpie 的页面服务（`magpie.page.service`）和插件宿主的 tool 经它访问。路由外面另有 Host 检查、令牌检查、浏览器请求检查和 CORS，见下文“内部监听”。
 - 对外监听：配置中的 `public_listen`（默认 `127.0.0.1:8318`），供服务器前面的域名或反向代理使用。`GET /` 和 `HEAD /` 不要求密钥，`/api/*` 要求 `admin_key`，`/mcp` 要求 `mcp_key`，见下文“对外监听”。
 
 路由：
@@ -150,15 +150,17 @@ Lamplighter 有两个监听，使用同一套路由（`server.Server.routes`）�
 
 内部监听的处理器是 `server.guardInternal` 包着的路由，代码在 `internal/server/internal.go`。HTTP 服务（`main.go` 的 `newInternalServer`）读请求头限时 10 秒、读整个请求 30 秒、空闲连接 2 分钟，请求头最多 64 KiB，从读完请求头到写完响应最多 200 秒（`internalWriteTimeout`）：tool 调用最长 50 秒，页面的操作最多等后台循环 3 分钟。
 
-**Host 检查**：请求的 Host 不是 `localhost` 或回环 IP（`127.0.0.0/8`、`::1`，端口不限）时返回 403，包括 `GET /`、`/api/*` 和预检请求。内部监听不要求密钥，恶意域名把自己的名字重新解析到 `127.0.0.1` 后，在浏览器中与内部监听同源，能读到页面和 `GET /api/config` 中的密钥；这类请求的 Host 是那个域名。合法的访问都用回环地址：Magpie 的页面服务代理把 Host 设为 `127.0.0.1:<端口>`（Magpie 源码 `internal/gui/pageservice.go` 的 `servePageService`），桌面窗口中的页面直接打开 `http://127.0.0.1:<端口>/`，插件宿主经 `127.0.0.1` 调用 tool。`-listen` 只能绑定回环地址（见“进程和数据目录”），Host 检查防的是浏览器中的 DNS 重绑定。
+**Host 检查**：请求的 Host 不是 `localhost` 或回环 IP（`127.0.0.0/8`、`::1`，端口不限）时返回 403，包括 `GET /`、`/api/*` 和预检请求。内部监听不要求密钥，页面中带有接口令牌，恶意域名把自己的名字重新解析到 `127.0.0.1` 后，在浏览器中与内部监听同源，能读到页面中的令牌，再用它读取 `GET /api/config` 中的密钥；这类请求的 Host 是那个域名。合法的访问都用回环地址：Magpie 的页面服务代理把 Host 设为 `127.0.0.1:<端口>`（Magpie 源码 `internal/gui/pageservice.go` 的 `servePageService`），桌面窗口中的页面直接打开 `http://127.0.0.1:<端口>/`，插件宿主经 `127.0.0.1` 调用 tool。`-listen` 只能绑定回环地址（见“进程和数据目录”），Host 检查防的是浏览器中的 DNS 重绑定。
 
-**页面令牌**：`server.New` 用 `crypto/rand` 生成 32 字节随机数，以 base64url（无填充）编码作为页面令牌，进程运行期间不变。内部监听的 `GET /` 返回 `web.PageWith(令牌)`：它把页面中的 `<meta name="lamplighter-page" content="">` 填上令牌，页面没有这个标签时原样返回。页面请求接口时在 `X-Lamplighter-Page` 请求头中带上令牌。对外监听返回不带令牌的 `web.Page()`。
+**接口令牌**：`main.go` 的 `run` 取得实例锁、读取配置之后，用 `server.NewToken` 生成令牌（`crypto/rand` 的 32 字节随机数，以 base64url 无填充编码），交给 `server.New`，进程运行期间不变。令牌在开内部监听之前写入数据目录的 `api-token`（`writeToken`：先写同目录下的临时文件，改权限为 600，再改名覆盖，读者只会读到完整的旧令牌或新令牌；Windows 上没有 Unix 权限位，文件的访问权限取决于数据目录，默认的 `%LOCALAPPDATA%\lamplighter` 只有当前用户能访问），写入失败时程序报错退出。插件宿主的 tool 调用从这个文件读取令牌，见“插件外壳”。内部监听的 `GET /` 返回 `web.PageWith(令牌)`：它把页面中的 `<meta name="lamplighter-page" content="">` 填上令牌，页面没有这个标签时原样返回。页面请求接口时在 `X-Lamplighter-Page` 请求头中带上令牌。对外监听返回不带令牌的 `web.Page()`。
 
-**浏览器请求和 CORS**：Magpie 的插件页面在 `sandbox="allow-scripts"` 的 iframe 中运行，页面服务代理还加上 CSP `sandbox`，页面是不透明源，请求自己的 `api/…` 时带 `Origin: null`，没有 CORS 头就读不到响应。任何网页都能向内部监听发请求（包括在 sandbox iframe 中带 `Origin: null`），读不到响应时路由也已经执行，刷新、点火、测试推送和修改配置都会生效。所以浏览器发出的 `/api/*` 请求在执行路由之前检查：
+**令牌检查**：除下面的 `Origin: null` 预检外，所有 `/api/*` 请求都要在 `X-Lamplighter-Page` 中带上令牌（两边先求 SHA-256 再常数时间比较），否则返回 403，不执行路由；令牌为空时拒绝所有 `/api/*` 请求。`GET /` 不检查令牌。令牌只在内部监听返回的页面和数据目录的 `api-token` 中，浏览器中的其他网页拿不到。同一台机器上的程序可以打开内部监听的页面取得令牌，令牌不能把它们隔开。
+
+**浏览器请求和 CORS**：Magpie 的插件页面在 `sandbox="allow-scripts"` 的 iframe 中运行，页面服务代理还加上 CSP `sandbox`，页面是不透明源，请求自己的 `api/…` 时带 `Origin: null`，没有 CORS 头就读不到响应。任何网页都能向内部监听发请求（包括在 sandbox iframe 中带 `Origin: null`），读不到响应时路由也已经执行，刷新、点火、测试推送和修改配置都会生效。所以浏览器发出的 `/api/*` 请求在执行路由之前还要检查来源：
 
 - `/api/*` 的 `OPTIONS` 预检且 `Origin` 为 `null`：返回 204，带 `Access-Control-Allow-Origin: null`、`Access-Control-Allow-Methods: GET, POST, PATCH`、`Access-Control-Allow-Headers: Content-Type, Authorization, X-Lamplighter-Page`、`Access-Control-Max-Age: 600`、`Vary: Origin`。预检本身不带自定义请求头，所以不检查令牌；预检不执行路由。
-- 带 `Origin` 或 `Sec-Fetch-Site` 请求头的 `/api/*` 请求（包括其他预检）是浏览器发出的，网页无法去掉这两个头。只有同时满足以下两条才执行路由，否则返回 403：`X-Lamplighter-Page` 等于令牌（两边先求 SHA-256 再常数时间比较）；来源是插件页面，即 `Origin` 为 `null`、`Origin` 与内部监听同源（`http://` 加请求的 Host），或没有 `Origin` 而 `Sec-Fetch-Site` 为 `same-origin`。`Origin` 为 `null` 时响应带 `Access-Control-Allow-Origin: null` 和 `Vary: Origin`。令牌只在内部监听返回的页面里，其他网页拿不到。
-- 不带这两个头的请求照常处理，不加 CORS 头：插件宿主（Bun）调用 `POST /api/tools/{name}` 时不带它们。
+- 带 `Origin` 或 `Sec-Fetch-Site` 请求头的 `/api/*` 请求（包括其他预检）是浏览器发出的，网页无法去掉这两个头。只有同时满足以下两条才执行路由，否则返回 403（`请求不是来自 Lamplighter 页面`）：`X-Lamplighter-Page` 等于令牌；来源是插件页面，即 `Origin` 为 `null`、`Origin` 与内部监听同源（`http://` 加请求的 Host），或没有 `Origin` 而 `Sec-Fetch-Site` 为 `same-origin`。`Origin` 为 `null` 时响应带 `Access-Control-Allow-Origin: null` 和 `Vary: Origin`。
+- 不带这两个头的请求只检查令牌，不对或缺少时返回 403（`请求缺少正确的 X-Lamplighter-Page 令牌`），通过时照常处理，不加 CORS 头：插件宿主（Bun）调用 `POST /api/tools/{name}` 时不带它们。
 - 不返回 `Access-Control-Allow-Credentials`。`GET /` 不是 `/api/*`，不做这项检查，也不加 CORS 头，浏览器可以直接打开。
 
 对外监听不加 CORS：独立访问时页面与接口同源，鉴权靠 `admin_key`。
@@ -202,7 +204,7 @@ iframe 设置了 `sandbox allow-scripts`，页面服务的响应也带同样的 
 - 管理密钥输入框的按钮为 `type="button"`，点击按钮和在输入框中按回车都提交密钥，不依赖表单的提交事件。
 - 指向其他网站的链接（事件的“申诉”、版本号旁的更新图标）由 `outsideLink` 生成：沙箱外在新标签页打开；沙箱中点击时 `showAddress` 在提示框里显示一行说明和只读输入框中已选中的网址，供手动复制，输入框有焦点时提示框不消失。标题和 logo 在沙箱外由 `setupHome` 设为指向 GitHub 仓库的链接，沙箱中是普通文字。
 
-页面在沙箱中请求自己的 `api/…` 也是跨源请求（`Origin: null`）。内部监听把进程启动时生成的令牌写入页面的 `<meta name="lamplighter-page" content="">`，页面读取它（`pageToken`），非空时在每个请求中以 `X-Lamplighter-Page` 发送；内部监听拒绝不带正确令牌的浏览器请求，只对带正确令牌的 `Origin: null` 请求返回 CORS 头，见“HTTP 接口”的“内部监听”。其他网站读不到页面，也就拿不到令牌。页面的请求只由自己的代码发出（`api`），不按父窗口的消息发请求或返回数据，嵌入页面的网站无法借用令牌。
+页面在沙箱中请求自己的 `api/…` 也是跨源请求（`Origin: null`）。内部监听把进程启动时生成的令牌写入页面的 `<meta name="lamplighter-page" content="">`，页面读取它（`pageToken`），非空时在每个请求中以 `X-Lamplighter-Page` 发送；内部监听拒绝不带正确令牌的接口请求，只对带正确令牌的 `Origin: null` 请求返回 CORS 头，见“HTTP 接口”的“内部监听”。其他网站读不到页面，也就拿不到令牌。页面的请求只由自己的代码发出（`api`），不按父窗口的消息发请求或返回数据，嵌入页面的网站无法借用令牌。
 
 ### 与 Magpie 窗口的通信
 
@@ -696,6 +698,7 @@ Did Codex Reset 每 `poll_seconds` 秒（最少 300 秒，对齐时间边界）�
 | `state.json` | `groups`：每个窗口的通知基线和最近一次成功主动查询确认的窗口集合；`scheduler`：每个额度组的点火状态；`codex_reset_updates`：已见记录和已推送的排期；`language`：通知语言；`plans`：各账号的原始套餐值、上次单独读取套餐的时间、上次主动查询的窗口、重读截止时间和待发送的套餐变化通知；`credentials`：各账号的凭证问题、指纹和通知状态（见“凭证问题”）。写入临时文件后替换 |
 | `history/YYYY-MM-DD.jsonl` | 按 UTC 日期分文件的额度样本和事件 |
 | `instance.lock` | 实例锁 |
+| `api-token` | 持有实例锁的进程的接口令牌，每次启动时替换，见“HTTP 接口”的“内部监听” |
 
 历史记录每行一个 JSON：样本为 `{"k":"s","t":秒,"g":额度组,"w":窗口,"r":剩余,"x":重置,"s":"active|passive"}`，事件为 `{"k":"e","t":秒,"g":额度组,"e":类型,"v":级别,"m":文本,"l":标签,"d":详情,"p":参数,"a":账号}`，`a` 是账号的 auth index，只有凭证事件有。`m` 和 `d` 是写给日志的中文；`p` 是页面拼出事件文字所需的值：`ignite` 和 `ignite_manual` 为 `model` 和可选的 `reset`（窗口的重置时间；Magpie 不读取额度的账号没有读数，不带 `reset`），自动点火的 `ignite_failed` 为 `retry_seconds`、`error`、`summary` 和可选的 `cooldown`，手动点火的 `ignite_failed` 为 `manual`（`1`）、`error`、`summary`，`ignite_paused` 为 `until`、`error`、`summary` 和可选的 `reason`（`reason` 为 `auth` 或 `suspended` 时没有 `until`），`credential_invalid` 为 `reason`、`status`、`code`、`summary`、`appeal_url`、`source`（`ignite` 或 `query`），限流时还有 `until`，`credential_restored` 为 `source`，`model_refused` 为 `model`、`fallback`、`hours`，`notify` 为 `title`、`notify_kind`，`notify_failed` 为 `title`、`error`、`notify_kind`（`quota`、`recovery`、`reminder`、`cooldown`、`plan`、`circuit`、`credential`、`suspended`、`rate_limited`、`credential_ok`、`codex_reset`），恢复通知还有 `windows`（以逗号连接的窗口 ID），`plan_change` 为 `from`、`to`（套餐名），`codex_reset` 为 `count`；`reset` 和 `exhausted` 为 `window`、`remaining`、`kind`（`5h`、`7d` 或空）、`label`（窗口短名）及可选的 `reset`；时间为 RFC 3339 UTC。主动样本每次都写；被动样本只在数值或重置时间变化时写，同一窗口每分钟最多一次，期间的新值暂存在 `pendingSamp`，满一分钟后写入。历史接口对超过 2 天的范围分段，每段取最后一个样本：超过 2 天按 10 分钟，超过 4 天按 15 分钟，超过 8 天按 30 分钟，超过 15 天按 1 小时，使这些范围的每个系列不超过约 800 个点（图表约 1000 像素宽）。2 天及以内不分段。分段长度在响应的 `bucket_seconds` 中。每个系列还带有 `resets: [[t, x], ...]`，两个值均为 Unix 秒，表示从样本时间 `t` 起预定重置时间为 `x`。此数组在点降采样之前按原始样本生成，按 `t` 升序；相邻原始样本的非零 `x` 相差超过 60 秒才记为变化，已知与未知之间的切换始终记录，未知使用 `x=0`。范围前生效项使用范围开始前时间最大的样本的 `[t, x]`，其 `t` 可以早于样本的一天前导范围，不要求是该 `x` 首次出现的时间；整个系列从未有重置时间时返回空数组。`points` 仍为 `[t, remaining, passive]`，分段规则独立于重置事件。每个系列带有 `label`（含账号后缀，例如 `ChatGPT#rk`）和 `source_label`（不含后缀），页面按服务和 `source_label` 合并同一额度的多个账号。
 

@@ -109,7 +109,7 @@ The plugin checks for a new version every 6 hours and whenever the management pa
 
 ### Data directory
 
-The plugin's configuration (`config.json`), state and quota history are kept in:
+The plugin's configuration (`config.json`), state, quota history and the internal listener's API token (`api-token`) are kept in:
 
 | Environment | Directory |
 | --- | --- |
@@ -490,7 +490,7 @@ Under **Notification channels** in the Settings view, enter the `url` above in *
 
 These are the default ports of CPA and of the CPA edition of Lamplighter. When those run on the same machine as Magpie, change `port` or `public_listen`. When Magpie runs in Docker, in a network namespace of its own, they do not conflict.
 
-The internal listener serves Magpie only, needs no key and accepts only requests whose Host is a loopback address; API requests from a browser must come from Lamplighter's own page. The plugin starts the program with `-listen 127.0.0.1:<port>`. When the program is run directly, `-listen` must be a loopback address; with any other address the program exits with an error. Use [Public access](#public-access) from other machines.
+The internal listener serves Magpie only, needs no configured key and accepts only requests whose Host is a loopback address. Every API request to it carries a token that the program generates each time it starts: the page in Magpie gets it from the internal listener, and the plugin's tools read it from the file `api-token` in the [data directory](#data-directory); API requests from a browser must also come from Lamplighter's own page. The plugin starts the program with `-listen 127.0.0.1:<port>`. When the program is run directly, `-listen` must be a loopback address; with any other address the program exits with an error. Use [Public access](#public-access) from other machines.
 
 ## Known limitations
 
@@ -505,8 +505,8 @@ The internal listener serves Magpie only, needs no key and accepts only requests
 
 - The plugin reads the Codex and Claude tokens Magpie keeps only in memory, to query quotas, and never writes them to logs or disk. agy's sign-in files of an Antigravity account serve only to confirm the account and compute a fingerprint; their tokens serve no request and are never written to logs or disk. The plugin sends nothing to Google directly.
 - Before an error text is written to the log, the state, the events and the history, or shown on the page, in the API, over MCP and in notifications, emails keep only the last two characters of the user name (such as `***rk`), URLs lose their query and user info, and token-like strings become an ellipsis. The rules are in [错误文本的脱敏](./docs/architecture.md#错误文本的脱敏) (Chinese).
-- `bark_url`, `webhook`, `admin_key` and `mcp_key` are stored in plain text in `config.json` (mode 600), readable by anyone who can reach the internal listener or holds the admin key.
-- The internal listener needs no key, so any program on the same machine (in the same container for Docker) can reach it; other web pages in a browser cannot call its API.
+- `bark_url`, `webhook`, `admin_key` and `mcp_key` are stored in plain text in `config.json` (mode 600), readable by anyone who can read the data directory, reach the internal listener or holds the admin key.
+- The internal listener's API takes a token, generated anew each time the program starts and kept in `api-token` in the data directory (mode 600). Other web pages in a browser cannot get the token and cannot call the API. The internal listener's page needs no token and carries it, so programs on the same machine (in the same container for Docker) can still get the token from the page or from `api-token` and reach the API.
 - Each service has its own restrictions on third-party tools using subscription accounts. Using accounts through Magpie, sending scheduled ignition requests and querying quota may all put an account at risk; judge for yourself.
 
 ## Development

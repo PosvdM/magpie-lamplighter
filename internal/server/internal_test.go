@@ -30,16 +30,18 @@ func internalRequest(h http.Handler, method, path, host string, headers map[stri
 }
 
 func TestPageToken(t *testing.T) {
-	s, _ := newServer(t)
-	raw, err := base64.RawURLEncoding.DecodeString(s.pageToken)
+	token := NewToken()
+	raw, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil || len(raw) != 32 {
-		t.Fatalf("token %q: %v", s.pageToken, err)
+		t.Fatalf("token %q: %v", token, err)
 	}
-	if other := newPageToken(); other == s.pageToken {
+	if other := NewToken(); other == token {
 		t.Fatal("tokens repeat")
 	}
+	s, _ := newServer(t)
+	// The page comes without a token.
 	rec := internalRequest(s.Handler(), http.MethodGet, "/", "127.0.0.1:8317", map[string]string{"Origin": "null"})
-	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), web.PageWith(s.pageToken)) {
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), web.PageWith(s.token)) {
 		t.Fatalf("page %d", rec.Code)
 	}
 	if rec.Header().Get("Access-Control-Allow-Origin") != "" {
@@ -79,12 +81,14 @@ func TestInternalCORS(t *testing.T) {
 		code    int
 		cors    bool
 	}{
-		{"null origin with the token", map[string]string{"Origin": "null", pageHeader: s.pageToken}, http.StatusOK, true},
-		{"null origin with a wrong token", map[string]string{"Origin": "null", pageHeader: s.pageToken + "x"}, http.StatusForbidden, false},
+		{"null origin with the token", map[string]string{"Origin": "null", pageHeader: s.token}, http.StatusOK, true},
+		{"null origin with a wrong token", map[string]string{"Origin": "null", pageHeader: s.token + "x"}, http.StatusForbidden, false},
 		{"null origin without the token", map[string]string{"Origin": "null"}, http.StatusForbidden, false},
-		{"another origin with the token", map[string]string{"Origin": "https://evil.example", pageHeader: s.pageToken}, http.StatusForbidden, false},
-		{"same origin with the token", map[string]string{"Origin": "http://" + host, pageHeader: s.pageToken}, http.StatusOK, false},
-		{"no origin", nil, http.StatusOK, false},
+		{"another origin with the token", map[string]string{"Origin": "https://evil.example", pageHeader: s.token}, http.StatusForbidden, false},
+		{"same origin with the token", map[string]string{"Origin": "http://" + host, pageHeader: s.token}, http.StatusOK, false},
+		{"no origin with the token", map[string]string{pageHeader: s.token}, http.StatusOK, false},
+		{"no origin with a wrong token", map[string]string{pageHeader: s.token + "x"}, http.StatusForbidden, false},
+		{"no origin without the token", nil, http.StatusForbidden, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,8 +107,8 @@ func TestInternalCORS(t *testing.T) {
 			}
 		})
 	}
-	// The plugin host calls the tools without an Origin.
-	rec = internalRequest(h, http.MethodPost, "/api/tools/list_quotas", host, nil)
+	// The plugin host calls the tools with the token and without an Origin.
+	rec = internalRequest(h, http.MethodPost, "/api/tools/list_quotas", host, map[string]string{pageHeader: s.token})
 	if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("tool call %d %v", rec.Code, rec.Header())
 	}
@@ -115,14 +119,14 @@ func TestInternalHostCheck(t *testing.T) {
 	h := s.Handler()
 	for _, host := range []string{"127.0.0.1:8317", "127.0.0.1", "localhost:8317", "LOCALHOST", "[::1]:8317", "[::1]", "127.0.0.2:1"} {
 		for _, path := range []string{"/", "/api/status"} {
-			if rec := internalRequest(h, http.MethodGet, path, host, nil); rec.Code != http.StatusOK {
+			if rec := internalRequest(h, http.MethodGet, path, host, map[string]string{pageHeader: s.token}); rec.Code != http.StatusOK {
 				t.Fatalf("%s %s: %d", host, path, rec.Code)
 			}
 		}
 	}
 	for _, host := range []string{"", "evil.example", "evil.example:8317", "localhost.evil.example:8317", "127.0.0.1.evil.example", "192.168.1.2:8317", "0.0.0.0:8317", "[::]:8317"} {
 		for _, path := range []string{"/", "/api/status", "/api/config", "/api/missing"} {
-			if rec := internalRequest(h, http.MethodGet, path, host, nil); rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "<html") {
+			if rec := internalRequest(h, http.MethodGet, path, host, map[string]string{pageHeader: s.token}); rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "<html") {
 				t.Fatalf("%q %s: %d", host, path, rec.Code)
 			}
 		}
@@ -130,7 +134,7 @@ func TestInternalHostCheck(t *testing.T) {
 		if rec.Code != http.StatusForbidden || rec.Header().Get("Access-Control-Allow-Origin") != "" {
 			t.Fatalf("%q preflight: %d", host, rec.Code)
 		}
-		rec = internalRequest(h, http.MethodPost, "/api/tools/list_quotas", host, nil)
+		rec = internalRequest(h, http.MethodPost, "/api/tools/list_quotas", host, map[string]string{pageHeader: s.token})
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("%q tool call: %d", host, rec.Code)
 		}
@@ -165,10 +169,10 @@ func TestPublicListenerHasNoCORS(t *testing.T) {
 		return resp, body
 	}
 	resp, body := send(http.MethodGet, "/", nil)
-	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, web.Page()) || strings.Contains(string(body), s.pageToken) {
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, web.Page()) || strings.Contains(string(body), s.token) {
 		t.Fatalf("public page %d", resp.StatusCode)
 	}
-	resp, _ = send(http.MethodGet, "/api/status", map[string]string{"Authorization": "Bearer k", "Origin": "null", pageHeader: s.pageToken})
+	resp, _ = send(http.MethodGet, "/api/status", map[string]string{"Authorization": "Bearer k", "Origin": "null", pageHeader: s.token})
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("public API %d %v", resp.StatusCode, resp.Header)
 	}
@@ -186,11 +190,11 @@ func (r *recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// A browser request to /api/ runs its route only with the page token and
-// from the plugin page's origin. The response of a refused request does
-// not matter: a cross-site page could not read it anyway, and the route,
-// with its side effects, must not run.
-func TestBrowserRequestsNeedThePage(t *testing.T) {
+// A request to /api/ runs its route only with the API token, and one from
+// a browser only from the plugin page's origin as well. The response of a
+// refused request does not matter: a cross-site page could not read it
+// anyway, and the route, with its side effects, must not run.
+func TestAPIRequestsNeedTheToken(t *testing.T) {
 	const token = "page-token"
 	host := "127.0.0.1:8317"
 	routes := []struct{ method, path string }{
@@ -202,6 +206,10 @@ func TestBrowserRequestsNeedThePage(t *testing.T) {
 		{http.MethodPost, "/api/tools/refresh_quotas"},
 	}
 	refused := []map[string]string{
+		nil, // another program on the machine
+		{pageHeader: "wrong"},
+		{pageHeader: ""},
+		{"Authorization": "Bearer " + token},
 		{"Origin": "https://evil.example"},
 		{"Origin": "https://evil.example", pageHeader: token},
 		{"Origin": "null"},
@@ -216,7 +224,7 @@ func TestBrowserRequestsNeedThePage(t *testing.T) {
 		{"Sec-Fetch-Site": "same-origin", "Origin": "https://evil.example", pageHeader: token},
 	}
 	allowed := []map[string]string{
-		nil, // the plugin host
+		{pageHeader: token}, // the plugin host
 		{"Origin": "null", pageHeader: token},
 		{"Origin": "null", "Sec-Fetch-Site": "cross-site", pageHeader: token},
 		{"Origin": "http://" + host, pageHeader: token},
@@ -262,10 +270,48 @@ func TestBrowserRequestsNeedThePage(t *testing.T) {
 	if rec := send(guardInternal(next, token), http.MethodOptions, "/api/config", map[string]string{"Origin": "null"}); rec.Code != http.StatusNoContent || len(next.calls) != 0 {
 		t.Fatalf("preflight %d %v", rec.Code, next.calls)
 	}
-	// Without a token no browser request runs.
-	next = &recorder{}
-	if rec := send(guardInternal(next, ""), http.MethodPost, "/api/refresh", map[string]string{"Origin": "null", pageHeader: ""}); rec.Code != http.StatusForbidden || len(next.calls) != 0 {
-		t.Fatalf("empty token %d", rec.Code)
+	// Without a token no request runs.
+	for _, headers := range []map[string]string{{"Origin": "null", pageHeader: ""}, {pageHeader: ""}, nil} {
+		next = &recorder{}
+		if rec := send(guardInternal(next, ""), http.MethodPost, "/api/refresh", headers); rec.Code != http.StatusForbidden || len(next.calls) != 0 {
+			t.Fatalf("empty token %v: %d", headers, rec.Code)
+		}
+	}
+}
+
+// Requests without the token, as another program on the machine would
+// send them, neither read nor change anything on the real server.
+func TestRequestsWithoutTheTokenAreRefused(t *testing.T) {
+	s, store := newServer(t)
+	h := s.Handler()
+	for _, headers := range []map[string]string{nil, {pageHeader: "wrong"}} {
+		for _, route := range []struct{ method, path, body string }{
+			{http.MethodGet, "/api/config", ""},
+			{http.MethodGet, "/api/status", ""},
+			{http.MethodGet, "/api/history", ""},
+			{http.MethodPatch, "/api/config", `{"mcp_enabled":true,"mcp_key":"stolen"}`},
+			{http.MethodPost, "/api/tools/list_quotas", `{}`},
+			{http.MethodPost, "/api/refresh", `{}`},
+		} {
+			req := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
+			req.Host = "127.0.0.1:8317"
+			req.Header.Set("Content-Type", "application/json")
+			for name, value := range headers {
+				req.Header.Set(name, value)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), pageHeader) || strings.Contains(rec.Body.String(), "config_token") {
+				t.Fatalf("%s %s %v: %d %s", route.method, route.path, headers, rec.Code, rec.Body)
+			}
+		}
+	}
+	if len(store.Raw()) != 0 {
+		t.Fatalf("config changed: %v", store.Raw())
+	}
+	_, status := do(t, h, http.MethodGet, "/api/status", "")
+	if cfg := status["config"].(map[string]any); cfg["mcp_enabled"] != false {
+		t.Fatalf("applied: %v", cfg)
 	}
 }
 

@@ -6,7 +6,10 @@
 //	lamplighter -listen 127.0.0.1:8317
 //
 // It serves the page, the API and the plugin host's tool calls on -listen,
-// which takes no key and must be a loopback address; the optional public
+// which must be a loopback address. Every API request there carries the
+// API token, which changes with each process: the page gets it in its
+// HTML, the plugin host from the file api-token in the data directory.
+// The optional public
 // listener at public_listen in the configuration serves them behind
 // admin_key and /mcp behind mcp_key. It keeps its configuration, state and
 // history in the data directory, and reaches Magpie at MAGPIE_ADDR.
@@ -45,6 +48,11 @@ var version = "dev"
 
 // lockFile is the instance lock in the data directory.
 const lockFile = "instance.lock"
+
+// tokenFile in the data directory holds the API token of the process that
+// holds the instance lock; the plugin host reads it for its tool calls
+// (tokenPath in npm/lamplighter.js).
+const tokenFile = "api-token"
 
 // lockRetry is how often a process that waits for the instance lock tries
 // again. Tests shorten it.
@@ -109,6 +117,13 @@ func run(ctx context.Context, listen, dataDir string, h host.Host) error {
 		// and run on the defaults without saving over it.
 		return fmt.Errorf("%w; fix or remove the file", parseErr)
 	}
+	// The token is in the file before the listener accepts a connection:
+	// a tool call that reads the file once the port answers gets this
+	// process's token.
+	token := server.NewToken()
+	if err := writeToken(filepath.Join(dataDir, tokenFile), token); err != nil {
+		return fmt.Errorf("write the API token: %w", err)
+	}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return err
@@ -118,7 +133,7 @@ func run(ctx context.Context, listen, dataDir string, h host.Host) error {
 		return fmt.Errorf("-listen %s is bound to %s, not a loopback address", listen, ln.Addr())
 	}
 	e := engine.New(engine.Options{Host: h, Version: version, DataDir: dataDir})
-	srv := server.New(cfgStore, cfg, nil, e, version)
+	srv := server.New(cfgStore, cfg, nil, e, version, token)
 	httpServer := newInternalServer(srv.Handler())
 	srv.Start()
 	log.Printf("%s listening on %s, data in %s", version, ln.Addr(), dataDir)
@@ -175,6 +190,30 @@ func newInternalServer(h http.Handler) *http.Server {
 	}
 }
 
+// writeToken replaces the file at path with token, readable only by the
+// user (mode 0600; Windows has no such bits, and the default data
+// directory under LOCALAPPDATA is the user's own). It writes a temporary file in the same directory and
+// renames it over path, so that a reader sees the old token or the new
+// one, never a part of it.
+func writeToken(path, token string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(token); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 // lockDataDir takes the instance lock of dir, trying again every lockRetry
 // while another process holds it. It returns a nil lock and no error when
 // ctx has ended, also when the lock was just taken: the caller then reads
@@ -215,8 +254,10 @@ func lockDataDir(ctx context.Context, dir string) (*store.Lock, error) {
 }
 
 // checkListen refuses an internal listener address whose host is not
-// localhost or a loopback IP address. The internal listener takes no key;
-// access from elsewhere goes through public_listen and admin_key.
+// localhost or a loopback IP address. The internal listener takes no key:
+// it serves the page, and with it the API token, to any request with a
+// loopback Host. Access from elsewhere goes through public_listen and
+// admin_key.
 func checkListen(addr string) error {
 	hostPart, _, err := net.SplitHostPort(addr)
 	if err != nil {

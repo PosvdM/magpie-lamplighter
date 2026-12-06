@@ -21,6 +21,9 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/magpie"
 )
 
+// testToken is the API token of the servers of the tests; do sends it.
+var testToken = NewToken()
+
 func newServer(t *testing.T) (*Server, *config.Store) {
 	t.Helper()
 	return newServerWith(t, "")
@@ -41,7 +44,7 @@ func newServerWith(t *testing.T, file string) (*Server, *config.Store) {
 		t.Fatal(err)
 	}
 	e := engine.New(engine.Options{Host: &magpie.Host{}, Version: "test", DataDir: dir})
-	s := New(store, cfg, nil, e, "test")
+	s := New(store, cfg, nil, e, "test", testToken)
 	t.Cleanup(s.Shutdown)
 	return s, store
 }
@@ -51,6 +54,7 @@ func do(t *testing.T, h http.Handler, method, path, body string) (int, map[strin
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Host = "127.0.0.1:8317"
+	req.Header.Set(pageHeader, testToken)
 	h.ServeHTTP(rec, req)
 	var out map[string]any
 	if strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
