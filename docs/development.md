@@ -60,11 +60,11 @@ npm 上的 Trusted Publisher 设置要写仓库 `PosvdM/magpie-lamplighter` 和�
 - 增加、删除 MCP 工具或修改工具参数时，同步修改 `npm/tools.js`；修改 `main.go` 中 `-listen` 的默认端口时，同步修改 `npm/lamplighter.js`、`npm/page/open.js` 和 `package.json` 的 `magpie` 字段。`npm/test/` 中的测试会检查这两处是否一致。
 - 修改数据目录的取值规则（`internal/config/store.go` 的 `DataDir`）或令牌文件名（`main.go` 的 `tokenFile`）时，同步修改 `npm/lamplighter.js` 的 `dataDir` 和 `TOKEN_FILE`：外壳按同样的规则找到 `api-token`，见[插件外壳](./architecture.md#插件外壳)。
 - Bun 入口传给程序的环境变量（`MAGPIE_CONFIG_DIR`，以及从 `MAGPIE_*_PROXY` 映射回来的代理）及其原因见[插件外壳](./architecture.md#插件外壳)；修改前对照 Magpie 源码 `internal/plugin/host.go` 的 `hostEnv` 和 `host.js` 的 `proxied`。
-- 修改额度请求的地址或请求头时，更新[架构文档](./architecture.md)中的表格。
-- 修改轮询、跳过规则、点火时间或失败保护时，同步更新测试、README 和架构文档。
+- 修改额度请求的地址或请求头时，更新[架构文档](./architecture.md)中的表格。修改额度请求或其他外连的地址时，同步更新 README（中英文）“安全与风险”中的外部地址。
+- 修改轮询、跳过规则、点火时间或失败保护时，同步更新测试和架构文档；配置项或默认值变化时同步更新 `docs/configuration.md`；README 中写到的点火时段、失败后的暂停等行为变化时同步更新 README。
 - 后台循环中的 goroutine 必须有 `recover`，取消监视器必须在调用结束前退出。HTTP 请求设置超时。
 - 修改页面时保持 HTML、CSS、JS 分文件；文字插入 DOM 时使用 `textContent`。新增或修改页面文字时，同时修改 `page.js` 中 `I18N` 的中文和英文词条；新增或修改推送文字时，同时修改 `internal/notify/text.go` 的两列。增加一种语言时，两处各加一份。图表颜色只表示剩余额度的高低，使用与额度条相同的五档变量（`--quota-*-color`）。额度五档和服务徽章以外的颜色由 `page.css` 顶部取自 Magpie 主题的基础变量派生，不写死颜色值；用 `color-mix()` 派生的变量同时在 `@supports` 之外写出静态颜色，小字用 `--success-text` 等文字色，见[管理页面](./architecture.md#页面功能)。
-- 用户可见的行为、配置和限制写进 README（中英文同步），实现细节写进 `docs/`。
+- README（中英文同步）只写使用者需要知道、在页面上又看不出来的内容：功能、安装方法、要在页面外配置的内容（反向代理、MCP 客户端、webhook 写法）、影响使用的行为和限制、风险。工作原理和打开页面就能看到的内容不写进 README。配置项写进 `docs/configuration.md`，实现细节写进 `docs/architecture.md`；这两份技术文档只写中文。
 
 ## 真实环境验证
 
