@@ -204,10 +204,10 @@ var (
 // file in the same directory and renames it over path, so that a reader
 // sees the old token or the new one, never a part of it.
 //
-// On Windows the rename fails while another process has path open without
-// sharing it for deletion, as Go's os.Open and Node's fs do: the plugin
-// host reading the token, or another program such as an antivirus
-// scanner. A reader holds the file only briefly, so writeToken tries again
+// On Windows renaming over a file that another process has open can fail
+// with an access error, even when that process shares the file for
+// deletion as Node.js does: the plugin host reading the token, or another
+// program such as an antivirus scanner. A reader holds the file only briefly, so writeToken tries again
 // every tokenRenameRetry for up to tokenRenameWait and then gives the
 // error, with which run ends before it listens.
 func writeToken(path, token string) error {
