@@ -343,3 +343,31 @@ func TestRefreshKeptGapCountsFromTheSend(t *testing.T) {
 		t.Fatalf("err = %v within the gap of the send", err)
 	}
 }
+
+// A refresh without a host.WithBeforeSend function, such as of a Codex
+// account, is recorded as sent when its gap is checked the second time,
+// right before it is sent, as before the function was added.
+func TestRefreshWithoutBeforeSendCountsFromTheCheck(t *testing.T) {
+	clock := time.Date(2026, 11, 21, 8, 0, 30, 0, time.UTC)
+	var times []time.Time
+	// Each reading of the clock is a minute later.
+	now = func() time.Time {
+		clock = clock.Add(time.Minute)
+		times = append(times, clock)
+		return clock
+	}
+	t.Cleanup(func() { now = time.Now })
+	_, h := newGateway(t, map[string]string{
+		"GET /v1/magpie/accounts":        claudeOn,
+		"GET /v1/magpie/quotas":          cardsBefore,
+		"POST /v1/magpie/quotas/refresh": cardsAfter,
+	})
+	if _, _, err := h.RefreshKept(context.Background(), "claude/0f0e0d0c0b0a0908"); err != nil {
+		t.Fatal(err)
+	}
+	// The first reading is the first check, the second the check that
+	// records the refresh.
+	if len(times) < 2 || !h.refreshed["claude/0f0e0d0c0b0a0908"].Equal(times[1]) {
+		t.Fatalf("recorded %v, clock read at %v", h.refreshed, times)
+	}
+}

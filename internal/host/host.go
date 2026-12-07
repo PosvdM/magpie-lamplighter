@@ -259,6 +259,12 @@ func WithBeforeSend(ctx context.Context, f func() error) context.Context {
 	return context.WithValue(ctx, beforeSendKey{}, f)
 }
 
+// HasBeforeSend reports whether ctx has a function of WithBeforeSend.
+func HasBeforeSend(ctx context.Context) bool {
+	f, ok := ctx.Value(beforeSendKey{}).(func() error)
+	return ok && f != nil
+}
+
 // BeforeSend runs the function WithBeforeSend put in ctx, if any, and
 // returns its error. A host calls it right before it sends a refresh, and
 // sends none when it returns an error.

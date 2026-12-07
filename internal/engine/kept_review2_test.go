@@ -351,7 +351,7 @@ func TestClaudeRefreshesTakeTurns(t *testing.T) {
 	cfg := e.config()
 	for range 4 {
 		e.poll(ctx, cfg, c.t, "", false)
-		e.runKeptRefresh(ctx, cfg)
+		e.runKeptRefresh(ctx, cfg, time.Time{})
 		c.add(7 * time.Hour)
 	}
 	if got := strings.Join(renew.refreshed, ","); got != "3,6,3,6" {

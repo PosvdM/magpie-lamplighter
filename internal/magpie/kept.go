@@ -595,9 +595,10 @@ func (h *Host) RefreshQuota(caller context.Context, pin string) error {
 // It refuses within claudeRefreshGap (Claude) or refreshGap (others) of
 // the last refresh sent for the same account, whatever its result,
 // counted from right before the refresh is sent, after the caller's
-// host.BeforeSend. A call that fails before the refresh is sent does not
-// count, and its error wraps host.ErrRefreshUnsent: also when
-// host.BeforeSend returns an error, or the caller has ended by then.
+// host.BeforeSend if it has one. A call that fails before the refresh is
+// sent does not count, and its error wraps host.ErrRefreshUnsent: also
+// when host.BeforeSend returns an error, or the caller with it has ended
+// by then.
 func (h *Host) RefreshKept(caller context.Context, pin string) (_ host.KeptQuota, _ bool, err error) {
 	sent := false
 	defer func() {
@@ -663,17 +664,21 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (_ host.KeptQuota
 	if err != nil {
 		return host.KeptQuota{}, false, err
 	}
-	// The caller records the refresh as sent now, before the answer,
-	// which can take as long as Claude Code's /usage.
-	if err := host.BeforeSend(caller); err != nil {
-		h.unsend(a.Pin, last)
-		return host.KeptQuota{}, false, err
+	// A caller with host.BeforeSend records the refresh as sent now,
+	// before the answer, which can take as long as Claude Code's /usage.
+	// A caller without it, such as for a Codex account, sends the refresh
+	// at once, as refreshAllowed recorded it.
+	if host.HasBeforeSend(caller) {
+		if err := host.BeforeSend(caller); err != nil {
+			h.unsend(a.Pin, last)
+			return host.KeptQuota{}, false, err
+		}
+		if caller.Err() != nil {
+			h.unsend(a.Pin, last)
+			return host.KeptQuota{}, false, fmt.Errorf("%s: %w", route, ended(caller))
+		}
+		h.markSent(a.Pin)
 	}
-	if caller.Err() != nil {
-		h.unsend(a.Pin, last)
-		return host.KeptQuota{}, false, fmt.Errorf("%s: %w", route, ended(caller))
-	}
-	h.markSent(a.Pin)
 	sent = true
 	ctx, cancel := context.WithTimeout(caller, refreshTimeout)
 	defer cancel()

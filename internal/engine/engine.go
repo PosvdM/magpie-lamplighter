@@ -169,9 +169,10 @@ type Engine struct {
 	// whose token had expired (renewDue); keptRoundRefreshed once a
 	// scheduled round, with the probes after it, has had Magpie refresh one
 	// account whose quota comes only from Magpie (runKeptRefresh).
-	// keptRefreshWanted is set when a scheduled round or a probe of this
-	// pass of the loop read Magpie's kept quota of such an account, which
-	// lets runKeptRefresh refresh one at the end of the pass.
+	// keptRefreshWanted is set when a scheduled round or a probe read
+	// Magpie's kept quota of such an account, which lets runKeptRefresh
+	// refresh one at the end of the pass; it stays set while other work
+	// coming due holds the refresh back.
 	roundRenewed       bool
 	keptRoundRefreshed bool
 	keptRefreshWanted  bool
@@ -506,6 +507,7 @@ func (e *Engine) openStores(cfg config.Config) error {
 		e.logf("warn", "%v", err)
 	}
 	e.state = state
+	e.clampKeptSent()
 	e.history = &store.History{Dir: filepath.Join(dir, "history")}
 	e.mu.Lock()
 	e.dataDir = dir
@@ -528,6 +530,24 @@ func (e *Engine) openStores(cfg config.Config) error {
 	}
 	e.loadRecentEvents()
 	return nil
+}
+
+// clampKeptSent sets each refresh that state.json records as sent later
+// than now (store.KeptRefreshState Sent) to now, rounded up: markKeptSent
+// writes a time up to keptSaveLimit ahead before the refresh is sent, and
+// a clock set back since makes it later still. So counted, keptSendGap
+// holds from now, and is never longer: a refresh that turned out not to
+// be sent, whose record could not be taken back on disk, keeps the
+// account from being refreshed for no more than keptSendGap after the
+// restart, as Lamplighter cannot tell it from one that was sent.
+func (e *Engine) clampKeptSent() {
+	now := ceilUnix(e.now())
+	for _, r := range e.state.KeptRefresh {
+		if r != nil && r.Sent > now {
+			r.Sent = now
+			e.dirty = true
+		}
+	}
 }
 
 func (e *Engine) saveState() {
@@ -679,8 +699,9 @@ func (e *Engine) run() {
 		e.refreshTargets(cfg)
 		e.saveState()
 		// After everything else of the pass: a refresh of Magpie can wait
-		// for Claude Code's /usage.
-		if e.runKeptRefresh(ctx, cfg) {
+		// for Claude Code's /usage, and is not run when other work comes
+		// due meanwhile.
+		if e.runKeptRefresh(ctx, cfg, e.nextTimedWork(cfg, nextPoll, nextFeed, nextRelease)) {
 			e.flushSamples(e.now(), false)
 			e.refreshTargets(cfg)
 			e.saveState()
@@ -690,27 +711,10 @@ func (e *Engine) run() {
 		e.mu.Unlock()
 
 		wakeAt := now.Add(maxSleep)
-		for _, candidate := range []time.Time{nextPoll, nextKept, nextPrune} {
+		for _, candidate := range []time.Time{e.nextTimedWork(cfg, nextPoll, nextFeed, nextRelease), nextKept, nextPrune} {
 			if !candidate.IsZero() && candidate.Before(wakeAt) {
 				wakeAt = candidate
 			}
-		}
-		if cfg.CodexResetUpdates.Enabled && nextFeed.Before(wakeAt) {
-			wakeAt = nextFeed
-		}
-		if release.Comparable(e.version) && nextRelease.Before(wakeAt) {
-			wakeAt = nextRelease
-		}
-		if cfg.Ignition.Enabled {
-			if due := e.nextDue(cfg); !due.IsZero() && due.Before(wakeAt) {
-				wakeAt = due
-			}
-		}
-		// A query that came due while this round ran is run right away.
-		if due, probe := e.probes(e.now()); len(due) > 0 {
-			wakeAt = e.now()
-		} else if !probe.IsZero() && probe.Before(wakeAt) {
-			wakeAt = probe
 		}
 		if len(e.pendingSamp) > 0 {
 			if flush := e.now().Add(time.Minute); flush.Before(wakeAt) {
@@ -738,6 +742,37 @@ func (e *Engine) run() {
 	}
 	e.flushSamples(e.now(), true)
 	e.saveState()
+}
+
+// nextTimedWork is when the loop next has a scheduled round (nextPoll), a
+// reading of Did Codex Reset (nextFeed), a release check (nextRelease), an
+// ignition or a query around a reset (probes) due, as far as each is on;
+// now when a query around a reset is due already, as one that came due
+// while the pass ran. The readings of Magpie's kept quotas and the
+// pruning of the history are left out: they can wait.
+func (e *Engine) nextTimedWork(cfg config.Config, nextPoll, nextFeed, nextRelease time.Time) time.Time {
+	next := nextPoll
+	earlier := func(t time.Time) {
+		if !t.IsZero() && (next.IsZero() || t.Before(next)) {
+			next = t
+		}
+	}
+	if cfg.CodexResetUpdates.Enabled {
+		earlier(nextFeed)
+	}
+	if release.Comparable(e.version) {
+		earlier(nextRelease)
+	}
+	if cfg.Ignition.Enabled {
+		earlier(e.nextDue(cfg))
+	}
+	now := e.now()
+	due, probe := e.probes(now)
+	if len(due) > 0 {
+		earlier(now)
+	}
+	earlier(probe)
+	return next
 }
 
 // checkRelease reads the latest release and returns when to read it again.

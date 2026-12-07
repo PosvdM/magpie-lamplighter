@@ -160,11 +160,11 @@ func TestScheduledRoundLeavesTheClaudeRefreshToTheEndOfThePass(t *testing.T) {
 	if len(renew.refreshed) != 0 {
 		t.Fatalf("the round refreshed %v", renew.refreshed)
 	}
-	if !e.runKeptRefresh(ctx, cfg) || strings.Join(renew.refreshed, ",") != "3" {
+	if !e.runKeptRefresh(ctx, cfg, time.Time{}) || strings.Join(renew.refreshed, ",") != "3" {
 		t.Fatalf("refreshed %v", renew.refreshed)
 	}
 	// Once per round, and not without a round or a probe.
-	if e.runKeptRefresh(ctx, cfg) || len(renew.refreshed) != 1 {
+	if e.runKeptRefresh(ctx, cfg, time.Time{}) || len(renew.refreshed) != 1 {
 		t.Fatalf("refreshed %v", renew.refreshed)
 	}
 }
@@ -186,7 +186,7 @@ func TestClaudeTurnIsNotLostToALaterAccount(t *testing.T) {
 	ctx := context.Background()
 	cfg := e.config()
 	e.poll(ctx, cfg, c.t, "", false)
-	e.runKeptRefresh(ctx, cfg)
+	e.runKeptRefresh(ctx, cfg, time.Time{})
 	if strings.Join(renew.refreshed, ",") != "6" {
 		t.Fatalf("refreshed %v", renew.refreshed)
 	}
@@ -210,9 +210,9 @@ func TestClaudeProbeTakesTheTurnInOrder(t *testing.T) {
 	e.state.KeptRefreshFor("3").Tried = c.t.Add(-10 * time.Hour).Unix()
 	e.state.KeptRefreshFor("6").Tried = c.t.Add(-20 * time.Hour).Unix()
 	e.poll(ctx, cfg, c.t, "3", true)
-	e.runKeptRefresh(ctx, cfg)
+	e.runKeptRefresh(ctx, cfg, time.Time{})
 	e.poll(ctx, cfg, c.t, "3", true)
-	e.runKeptRefresh(ctx, cfg)
+	e.runKeptRefresh(ctx, cfg, time.Time{})
 	if strings.Join(renew.refreshed, ",") != "6" {
 		t.Fatalf("refreshed %v", renew.refreshed)
 	}
@@ -291,7 +291,7 @@ func TestManualRefreshSendsNoticesBeforeTheClaudeRefresh(t *testing.T) {
 // window shown is still to come, is no reading of the window: the window
 // shown stays, with no history, reset or recovery notification, and is not
 // ignited. Its reset renews it. Without a window shown, as after a card
-// with only an error, the full window is applied, and ignition waits.
+// with only an error, see TestFullClaudeWindowOfAnUnknownResetAfterAnErrorCard.
 func TestFullClaudeWindowOfAnUnknownResetIsNoReset(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
 	e, h, sender := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(3*time.Hour), 50))
@@ -329,18 +329,5 @@ func TestFullClaudeWindowOfAnUnknownResetIsNoReset(t *testing.T) {
 	e.pollKept(ctx)
 	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining != 100 {
 		t.Fatalf("not renewed: %+v", w)
-	}
-
-	// After a card with only an error the account shows no window.
-	fresh, fh, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(3*time.Hour), 50))
-	fresh.poll(ctx, fresh.config(), c.t, "", false)
-	fh.kept = []host.KeptQuota{{Pin: "3", Unreadable: true, Reason: "signed out"}}
-	c.add(time.Minute)
-	fresh.pollKept(ctx)
-	fh.kept = []host.KeptQuota{claudeCard("3", c.t, time.Time{}, 100)}
-	c.add(time.Minute)
-	fresh.pollKept(ctx)
-	if w := statusWindow(fresh, "3", quota.WindowFiveHour); w.Remaining != 100 || claudeHeld(t, fresh) != heldResetUnknown {
-		t.Fatalf("window %+v, held %q", w, claudeHeld(t, fresh))
 	}
 }
