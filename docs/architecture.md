@@ -106,7 +106,7 @@ Lamplighter 不向 Google 发任何请求：Antigravity 的额度不读取，套
 
 ### 额度记录
 
-`KeptQuotas` 把 `kept=1` 返回的每张 `kind` 为 `subscription` 的额度卡，按服务和账号名（`user`，不区分大小写）对应到 `Accounts` 中启用的账号的 pin，转成 Lamplighter 的额度组和窗口 ID（Codex 与它的 `Fetch` 相同），并带上卡的套餐（`plan`，存进 `KeptQuota.Plan`）；卡上有 `readDeferred`、`readError` 或 `error` 时，`KeptQuota.Unreadable` 为真，表示 Magpie 最近一次读取失败或被推迟，读数是更早的。来自远程 Magpie 的卡（`from` 不为空）、对应不上的卡和关闭的账号的卡不转换。读取时间取 `readAt`，没有时取 `asOf`，都没有时不输出。`data` 先读成 `[]json.RawMessage`，再逐张解码（`decodeCards`），所以一张卡字段类型不对（例如 `readAt` 不是时间、`used` 是文字）或无法转换时，只有这张卡不输出，其他卡照常返回（Claude 账号的额度和 Codex 的过期凭证都靠它们），停用账号的坏卡也不影响别的卡。错误写一条 warn 日志，按卡所属账号的 pin 记，认不出账号时按服务和打码的账号名，再认不出时按卡在列表中的序号记；同一账号的同一个错误只写一次（`noteCardError`、`noteBadCards`）。
+`KeptQuotas` 把 `kept=1` 返回的每张 `kind` 为 `subscription` 的额度卡，按服务和账号名（`user`，不区分大小写）对应到 `Accounts` 中启用的账号的 pin，转成 Lamplighter 的额度组和窗口 ID（Codex 与它的 `Fetch` 相同），并带上卡的套餐（`plan`，存进 `KeptQuota.Plan`）。卡上有 `readError` 或 `error` 时，`KeptQuota.Unreadable` 为真，原因存进 `KeptQuota.Reason`（`cardReason`，写法同 `shortReason`），表示 Magpie 最近一次读取失败，卡上的窗口是更早的读数；同时带 `readDeferred` 的 `readError`（读取被推迟）和以 `not read yet` 开头的错误（Magpie 还没有读过）不算读取失败。来自远程 Magpie 的卡（`from` 不为空）、对应不上的卡和关闭的账号的卡不转换。读取时间取 `readAt`，没有时取 `asOf`。没有读取时间或没有 Lamplighter 认得的窗口的卡不输出，标明读取失败的除外：这样的卡输出为没有额度组、没有读取时间的 `KeptQuota`（`keptOf`），表示 Magpie 没有可用的读数，例如从没读过的账号，或 Claude 拒绝了登录、Magpie 不再显示旧读数的账号。`data` 先读成 `[]json.RawMessage`，再逐张解码（`decodeCards`），所以一张卡字段类型不对（例如 `readAt` 不是时间、`used` 是文字）或无法转换时，只有这张卡不输出，其他卡照常返回（Claude 账号的额度和 Codex 的过期凭证都靠它们），停用账号的坏卡也不影响别的卡。错误写一条 warn 日志，按卡所属账号的 pin 记，认不出账号时按服务和打码的账号名，再认不出时按卡在列表中的序号记；同一账号的同一个错误只写一次（`noteCardError`、`noteBadCards`）。
 
 | Magpie 的窗口名 | 额度组 key | 窗口 ID |
 | --- | --- | --- |
@@ -129,10 +129,10 @@ Magpie 从 v0.1.5042 起不读取 Antigravity 的额度（Magpie `internal/provi
 **Claude 的读取**：Claude 账号（服务定义的 `Kept` 为真，`Cred.keptOnly`）的额度只来自 Magpie，Lamplighter 不读它的凭证，也不向厂商发请求（`queryKept`）：
 
 - 定时查询、重置前后的查询和点火确认都只读 `KeptQuotas`，应用这个账号比已应用的新的读数（`applyKeptCard`、`takeKept`）。读到额度记录就算查询成功（`noteCredentialOK`）；额度记录中没有这个账号时，错误为“Magpie 没有这个账号的额度记录”。
-- **读取问题**：卡上标明 Magpie 上次读取失败（`readError` 或 `error`，`KeptQuota.Unreadable`，原因在 `KeptQuota.Reason`）时，查询的错误为“Magpie 上次读取这个账号的额度失败：原因”，卡上的窗口照样显示。被推迟的读取（`readDeferred`）和 Magpie 还没有读过（`not read yet`）不算失败。只有错误、没有读取时间或窗口的卡也是这个账号的卡（`keptOf`），账号的窗口全部移除。账号有读取问题（`keptTrouble`：卡标明读取失败，或额度记录中没有这个账号的卡）时，窗口不按回满处理，不处理提醒，也不自动点火（见“点火”的“时间”），直到 Magpie 给出可用的读数。
+- **读取问题**：卡上标明 Magpie 上次读取失败（`KeptQuota.Unreadable`，见上文）时，查询的错误为“Magpie 上次读取这个账号的额度失败：原因”，卡上的窗口照样显示。Magpie 只给出错误、没有窗口的卡时，账号的窗口全部移除（`pruneKeptWindows`），页面上这个账号只显示这条错误；没有 5 小时窗口就没有点火目标，所以不自动点火，也不能手动点火。账号有读取问题（`keptTrouble`：卡标明读取失败，或额度记录中没有这个账号的卡）时，窗口不按回满处理，不处理提醒，也不自动点火（见“点火”的“时间”），直到 Magpie 给出可用的读数。
 - 定时查询和重置前后的查询在这个账号的读数已有 6 小时（`keptRefreshAge`）没有更新，或 Magpie 没有它的读数时，请 Magpie 刷新（`keptRefreshDue`），读取额度记录失败时不刷新。从一次定时查询到下一次定时查询，包括其间的重置前后查询，最多刷新一个 Claude 账号（`keptRoundRefreshed`），与 Codex 过期凭证每轮一次的续期（`roundRenewed`）分开计算；一次最多 45 秒（`scheduledRenewTimeout`）。没有带来新读数的刷新算失败：下一次至少隔 30 分钟（`scheduledRenewGap`），连续失败时间隔逐次加倍，最长 6 小时（`keptRefreshGap`）；卡上标明 Magpie 读取失败时，再刷新多半同样失败，间隔为 6 小时。Magpie 刷新 Claude 账号时可能运行 Claude Code 的 `/usage`，也可能推迟读取或读取失败（如用 setup-token 添加的账号无法用 `/usage` 读取），所以空闲的 Claude 账号最多大约每 6 小时运行一次 Claude Code。
 - 手动刷新按上文“刷新”请 Magpie 刷新，同一个 Claude 账号 10 分钟内只发一次（`keptSendGap`）：引擎在发送前检查，过早时不发请求，原因为“这个账号刚刷新过，请稍后再试”（`errRefreshLimitedReason`），照样应用已有的读数；`RefreshQuota` 自己也有同样的限制。只有发出的刷新开始计时，宿主在发送前就失败时，错误包装 `host.ErrRefreshUnsent`。
-- **记录**：上次发出刷新的时间、上次后台尝试的时间、连续失败次数和上一张卡是否读取失败存在 `state.json` 的 `kept_refresh` 中（按账号 pin，`store.KeptRefreshState` 的 `sent`、`tried`、`failures`、`unreadable`），重启插件后 10 分钟间隔和退避照样有效。没有这个字段的旧 `state.json` 照常读取，视为没有记录。
+- **记录**：上次发出刷新的时间、上次后台尝试的时间、连续失败次数和上一张卡是否读取失败存在 `state.json` 的 `kept_refresh` 中（按账号 pin，`store.KeptRefreshState` 的 `sent`、`tried`、`failures`、`unreadable`，时间为 Unix 秒），重启插件后 10 分钟间隔和退避照样有效。没有这个字段的旧 `state.json` 照常读取，视为没有记录。
 - 点火确认反复读额度记录，不请 Magpie 刷新，见“点火”的“确认”。
 - **过了重置的窗口**：Magpie 不重新读取空闲的账号，读数停在重置之前；Magpie 自己显示这样的窗口已回满，但不更新读取时间。每次 `pollKept` 和 `queryKept` 都由 `renewElapsed` 把重置时间已过的窗口换成剩余 100、没有重置时间的窗口（新周期尚未开始），读取时间取重置时间，读数晚于重置时取读数的时间。只有重置时间已知、账号没有读取问题时才这样换：没有重置时间的窗口不换，Magpie 读取失败时也不换。换上的窗口与 Magpie 的读数一样写历史，参与提醒、合计和点火。
 - **消失的窗口**：新读数中没有的窗口和额度组（如 Max 20x 账号不再给出的 5 小时窗口，或不再给出的单独周额度）被移除（`pruneKeptWindows`），状态中的窗口基线标记 `Rebase`；5 小时窗口消失时清掉点火的窗口观测。
@@ -362,13 +362,13 @@ Magpie 在转发请求时按自己的规则选择账号。Lamplighter 读不到�
 | `Monitor`、`Ignite` | 默认是否监控、点火 |
 | `Fetch` | 主动查询，返回额度组；为空表示不主动查询（目前是 Claude 和 Antigravity，`providers.Fetch` 不发请求，直接返回错误） |
 | `Kept` | 额度只来自 Magpie：额度记录（`GET /v1/magpie/quotas?kept=1`）和 Magpie 的刷新（`POST /v1/magpie/quotas/refresh`），不读账号的凭证，不向厂商发请求。目前是 Claude：Magpie 只通过 Claude Code 读取 Claude 的额度。见“与 Magpie 的接口”的“额度记录” |
-| `Headers` | 解析模型请求的响应头；为空表示响应头里没有额度，被动跳过对该服务不生效 |
+| `Headers` | 解析模型请求的响应头；为空表示不读响应头里的额度，被动跳过对该服务不生效。只有 Codex 有；Claude 的额度只来自 Magpie，响应头不读，见“被动数据” |
 | `Ignition` | 点火协议、请求体、候选模型、模型提示、可勾选的额度组；为空表示不点火，设置页显示“不支持点火” |
 | `Groups` | Magpie 不读取额度的服务（`providers.UsageWithheld`）的额度组，只有 key 和来源标签，没有窗口：没有读数给出账号的额度组，点火要用它们作为目标。Antigravity 为 `antigravity:gemini-models`（Gemini）和 `antigravity:claude-and-gpt-models`（Claude / GPT），历史记录、`hidden_groups` 和点火的额度组设置都用这些 key |
 
 `providers.Lookup` 按服务名或别名查找（忽略大小写，`_` 视同 `-`）。凭证列表中的服务名换成 `ID` 存进 `Cred.Provider`，原始写法存进 `Cred.HostProvider`。`loadCreds` 只接收 Magpie 服务 ID 为 `codex`、`claude`、`agy-cli` 的账号（`hostProviders`），其他账号只记 debug 日志：Magpie 自带的 `antigravity` 账号虽然也对应 Antigravity，但已由 agy-cli 插件取代，不监控。配置中用别名写的服务键在解析时换成 `ID`。
 
-**窗口种类**：`quota.Window.Period` 是窗口长度，由各服务从数据中填入：Codex 的 `limit_window_seconds` 和 `Window-Minutes`，Claude 的额度记录窗口名和响应头名称。`quota.Kind` 先看周期（与 5 小时或 7 天相差 5% 以内），没有周期时按 ID 和标签判断。5 小时和 7 天窗口使用固定的 ID 和标签（`five-hour`、`seven-day`），其他长度的窗口带自己的 ID，标签为 `quota.PeriodLabel` 给出的长度，例如 `30d`。点火、图表和通知都按种类处理，所以没有当前 5 小时窗口的账号（例如 ChatGPT Pro）不点火；图表仍可显示所选范围内保留的 5 小时历史窗口。
+**窗口种类**：`quota.Window.Period` 是窗口长度，由各服务从数据中填入：Codex 的 `limit_window_seconds` 和 `Window-Minutes`，Claude 的额度记录窗口名。`quota.Kind` 先看周期（与 5 小时或 7 天相差 5% 以内），没有周期时按 ID 和标签判断。5 小时和 7 天窗口使用固定的 ID 和标签（`five-hour`、`seven-day`），其他长度的窗口带自己的 ID，标签为 `quota.PeriodLabel` 给出的长度，例如 `30d`。点火、图表和通知都按种类处理，所以没有当前 5 小时窗口的账号（例如 ChatGPT Pro）不点火；图表仍可显示所选范围内保留的 5 小时历史窗口。
 
 **新增服务**：在 `internal/providers` 中新建一个文件，实现 `Fetch`（额度只来自 Magpie 时设 `Kept`，并在 `internal/magpie` 的额度记录转换中加上它的窗口），有额度响应头时实现 `Headers`，窗口填上 `Period`；能点火时填写 `Ignition`；把服务加入 `registry`，需要固定位置时把主额度组的名称加入 `groupOrder`；在 `internal/web/page.css` 中加上该服务的标签颜色（`--type-<id>-bg` 等）。同步更新 README 的服务表和本文档的主动查询、被动数据、点火请求和模型选择各节。
 
@@ -432,7 +432,7 @@ token 来自 `host.Credential`。Codex 的 token 由 Magpie 或 Codex CLI 刷新
 状态接口的账号带 `plan`（套餐名，未识别时为空）和 `default_weight`（多账号合计中的默认权重），由 `providers.PlanOf` 按保存的原始套餐值得出。原始值按 `auth_index` 存在 `state.json` 的 `plans` 中，插件重启后不必等到下一次查询。默认权重是账号额度相对于该服务最便宜付费套餐的倍数。
 
 - Codex：取 `wham/usage` 返回的 `plan_type`，每次主动查询都更新，不另发请求。套餐名与 Codex CLI 的状态页一致（`codex-rs/tui/src/subscription.rs`），默认权重为价格除以 Plus 的 20 美元：`prolite`（Pro $100）和 `self_serve_business_prolite`（Business Premium）为 5，`pro`（Pro $200）为 10，`promax`（Pro $500）为 25，`free` 和 `go` 为 0.1，其余为 1；Business（`team`）、Enterprise 和 Edu 席位的额度与 Plus 相同。未知的 `plan_type` 以原值作为套餐名，权重为 1。
-- Claude：取 Magpie 额度卡的 `plan`（Magpie `internal/provider/account.go` 的 `claudePlanShown`），每次读到这个账号的卡都记录，读取时间没有变化的卡也记录（`takeKept`），不另发请求：`pro` 为 Pro（1），`max` 为 Max 5x（5），`ultra` 为 Max 20x（20），`team`、`enterprise` 为 Team、Enterprise（1），其他值以原值作为套餐名，权重为 1。0.1.12 及更早的版本在 `plans` 中保存的是 Claude 账号资料中的组织类型和额度档位，以空格连接（如 `claude_max default_claude_max_20x`），`claudePlan` 仍按原规则命名：`claude_pro` 为 Pro，`claude_max` 的档位含 `20x`、`5x` 时为 Max 20x、Max 5x，都不含时为 Max（5），`claude_team`、`claude_enterprise` 为 Team、Enterprise。与卡的套餐名相同时，升级后第一次读到卡不算套餐变化。没有档位的 Max 分不出 5x 和 20x，与卡的 Max 5x、Max 20x 视为同一套餐（`providers.SamePlan`），不记套餐变化，也不重建提醒基线。
+- Claude：取 Magpie 额度卡的 `plan`（Magpie `internal/provider/account.go` 的 `claudePlanShown`），每次读到这个账号的卡都记录，读取时间没有变化的卡也记录（`takeKept`），不另发请求：`pro` 为 Pro（1），`max` 为 Max 5x（5），`ultra` 为 Max 20x（20），`team`、`enterprise` 为 Team、Enterprise（1），其他值以原值作为套餐名，权重为 1。0.1.12 及更早的版本在 `plans` 中保存的是 Claude 账号资料中的组织类型和额度档位，以空格连接（如 `claude_max default_claude_max_20x`），`claudePlan` 仍按原规则命名：`claude_pro` 为 Pro，`claude_max` 的档位含 `20x`、`5x` 时为 Max 20x、Max 5x，都不含时为 Max（5），`claude_team`、`claude_enterprise` 为 Team、Enterprise。与卡的套餐名相同时，升级后第一次读到卡不算套餐变化。没有档位的 Max 分不出 5x 和 20x，从它变成卡的 Max 5x 或 Max 20x 时视为同一套餐（`providers.SamePlan`），不记套餐变化，也不重建提醒基线；保存的原始值照样换成卡的值，默认权重按新套餐计算，例如 Max 变成 Max 20x 时从 5 变成 20。
 - Antigravity：取 Magpie 账号列表（`GET /v1/magpie/accounts`）中这个账号的 `plan`，由 agy-cli 插件给出，加载账号时存进 `Cred.MagpiePlan`，每次读取账号列表后记录（`noteMagpiePlans`），不另发请求。`Google AI <名称>` 取后面的名称，例如 `Google AI Pro` 为 Pro；`Antigravity Starter Quota`（没有付费套餐）和 `free-tier` 为 Free；`g1-<名称>-tier` 取中间的名称并大写首字母；其余以原值作为套餐名。Google 没有公布各套餐额度的倍数，权重都是 1。2026-11-26 在 Google AI Pro 账号上实测为 `Google AI Pro`。
 - 其他服务没有套餐，默认权重为 1。
 
@@ -440,17 +440,15 @@ token 来自 `host.Credential`。Codex 的 token 由 Magpie 或 Codex CLI 刷新
 
 ### 被动数据
 
-被动数据有两个来源：Magpie 的额度记录（`KeptQuotas`，见“与 Magpie 的接口”），以及点火响应的响应头。响应头按下表解析：
+被动数据有两个来源：Magpie 的额度记录（`KeptQuotas`，见“与 Magpie 的接口”），以及 Codex 点火响应的响应头。Claude 账号只有额度记录：Claude 的服务定义没有 `Headers`，网关写在 Claude 点火响应上的额度响应头不读（原因见“点火”的“请求”），Fable 等窗口只来自 Magpie 卡片上有的窗口。响应头按下表解析：
 
 | 服务 | 响应头 | 窗口 |
 | --- | --- | --- |
-| Claude | `Anthropic-Ratelimit-Unified-5h-Utilization` / `-5h-Reset`，`-7d-` 同理 | 5 小时、7 天；值是已用比例，如 `0.2` |
-| Claude | `Anthropic-Ratelimit-Unified-7d_oi-Utilization` / `-7d_oi-Reset` | Fable 的 7 天窗口，写入与额度记录相同的 Fable 额度组（`providers.FableGroupKey`）。普通（非 Fable）请求的响应头里没有这组；Fable 请求时是否返回，还没有在能用 Fable 的账号上验证过。插件每次启动后第一次读到时记一条日志 |
 | Codex | `X-Codex-Primary-Used-Percent`、`-Reset-At`、`-Reset-After-Seconds`、`-Window-Minutes`，`Secondary` 同理 | 按窗口长度区分，300 分钟为 5 小时，10080 分钟为 7 天，其他长度各自成为一个窗口；没有长度时 Primary 为 5 小时、Secondary 为 7 天 |
 
 Antigravity 的响应头里没有额度，Magpie 也不读取它的额度，所以没有被动数据。
 
-被动数据只更新响应头里有的窗口，主动查询结果替换整个凭证的额度组及窗口；未返回的额度组保留空组，避免被动响应头重新补回。主动结果缺席的持久化窗口基线标记 `Rebase`，跨重启保留；窗口重新出现后的第一次读数只作为新起点，不触发恢复或重置前提醒。窗口消失本身不发送通知；没有 5 小时窗口时 `collectTargets` 跳过点火，恢复后自动继续。管理历史仍包含过去出现的所有窗口，由页面决定显示哪些窗口。额度组有过主动查询结果后，被动数据只更新那次结果中出现过的窗口，不新增窗口：ChatGPT Pro 账号的额度接口只返回 7 天窗口，页面上却出现过一个没有重置时间、一直是 100% 的 5 小时窗口，它只能来自响应头。最近一次成功主动查询的窗口集合保存在 `state.json` 的 `groups.active_windows` 中：`null` 或字段缺失表示尚未确认，空数组表示已确认整组缺席。被动数据只接受保存集合中的窗口，启动后首次主动查询失败也沿用该集合；只有新的成功主动查询能恢复缺席窗口。旧状态缺少 `active_windows` 时，优先从非空且格式有效的 `plans.windows` 恢复集合；这个签名只在成功主动查询后写入，组未出现在签名中表示该组缺席。空签名无法区分尚未查询和主动返回空集合，不作为迁移依据。无法可靠迁移的已有组在首次主动查询成功前，禁止被动数据新增窗口；当前内存视图中已有的窗口仍可更新，首次成功主动结果只建立新的通知基线。迁移能确认缺席的旧窗口同样标记为首次返回时重建基线，即使旧文件尚未设置 `Rebase`。此限制在加载时标记，不通过通知基线、`Rebase` 或点火观测推断窗口存在与否。状态文件中没有的真正新组允许被动数据先建立窗口。服务新开的窗口要到下一次主动查询才出现。Claude 账号没有主动查询，以上限制不适用：额度记录和响应头都可以新增窗口（`applyGroupsFrom` 的 `limited`）。点火响应的 `-Reset-After-Seconds` 从收到响应的时刻起算。
+被动数据只更新响应头里有的窗口，主动查询结果替换整个凭证的额度组及窗口；未返回的额度组保留空组，避免被动响应头重新补回。主动结果缺席的持久化窗口基线标记 `Rebase`，跨重启保留；窗口重新出现后的第一次读数只作为新起点，不触发恢复或重置前提醒。窗口消失本身不发送通知；没有 5 小时窗口时 `collectTargets` 跳过点火，恢复后自动继续。管理历史仍包含过去出现的所有窗口，由页面决定显示哪些窗口。额度组有过主动查询结果后，被动数据只更新那次结果中出现过的窗口，不新增窗口：ChatGPT Pro 账号的额度接口只返回 7 天窗口，页面上却出现过一个没有重置时间、一直是 100% 的 5 小时窗口，它只能来自响应头。最近一次成功主动查询的窗口集合保存在 `state.json` 的 `groups.active_windows` 中：`null` 或字段缺失表示尚未确认，空数组表示已确认整组缺席。被动数据只接受保存集合中的窗口，启动后首次主动查询失败也沿用该集合；只有新的成功主动查询能恢复缺席窗口。旧状态缺少 `active_windows` 时，优先从非空且格式有效的 `plans.windows` 恢复集合；这个签名只在成功主动查询后写入，组未出现在签名中表示该组缺席。空签名无法区分尚未查询和主动返回空集合，不作为迁移依据。无法可靠迁移的已有组在首次主动查询成功前，禁止被动数据新增窗口；当前内存视图中已有的窗口仍可更新，首次成功主动结果只建立新的通知基线。迁移能确认缺席的旧窗口同样标记为首次返回时重建基线，即使旧文件尚未设置 `Rebase`。此限制在加载时标记，不通过通知基线、`Rebase` 或点火观测推断窗口存在与否。状态文件中没有的真正新组允许被动数据先建立窗口。服务新开的窗口要到下一次主动查询才出现。Claude 账号没有主动查询，以上限制不适用：额度记录可以新增窗口（`applyGroupsFrom` 的 `limited`），新读数中没有的窗口被移除，见“额度记录”的“Claude 的读取”。点火响应的 `-Reset-After-Seconds` 从收到响应的时刻起算。
 
 每个窗口记下当前读数的读取时间（`WindowView.ReadAt`）：主动查询为查询开始的时刻，Magpie 的额度记录为它的读取时间（`KeptQuota.ReadAt`），点火确认读到的响应头为成功的那次点火请求发出的时刻。被动数据的读取时间早于窗口当前读数时，`applyGroups` 丢弃这个窗口的读数；一组窗口全部被丢弃时，不写历史样本，也不处理通知。多个请求并发时，先开始、后结束的长请求会在较新的读数之后带回较高的额度；额度下降较快时，两者相差可能达到 `RecoveryJump`，会被当成恢复，同一档提醒会再推送一次。主动查询结果不受这条规则限制。
 
@@ -471,6 +469,8 @@ Antigravity 的响应头里没有额度，Magpie 也不读取它的额度，所�
 5. 重置时间已过或未知：立即（受冷却和重试时间限制）。
 
 Magpie 不读取额度的账号（Antigravity）的额度组没有读数，`collectTargets` 用 `withheldReset` 作为重置时间：上次点火成功（`last_success_epoch`）加 5 小时，从没成功过时为空。这些额度组的下一次点火时间由 `ignite.Schedule.DueAfter` 给出（`target.dueAt`，自动点火、唤醒时间和状态接口的 `next_due` 都用它）：重置时间为空时与 `DueAt` 相同，按规则 5 立即点火；否则总是 `reset + grace_seconds`，引擎在重置之后才检查时也等到这个时刻，冷却或重试时间更晚时取更晚的，落在当天时段之外时等到下一个 `start_hour`。`DueAt` 只在重置时间还在未来时才加 `grace_seconds`、检查时段，重置时间已过时按规则 5 立即点火，对这些额度组会跳过宽限，或在时段末尾发出本应推迟到第二天的请求。Codex 和 Claude 仍用 `DueAt`。所以这些额度组没有成功记录时在时段内立即点火，之后每次在上次成功 5 小时再加 `grace_seconds` 后再点。每天第一次点火不一定在 `start_hour`：例如 05:00 手动点火成功后，按默认时段，下一次自动点火最早在 10:00 加 `grace_seconds`。用户自己的请求提前开始的窗口看不到，照样按这个时间点火；额度是否用完也不知道，用完时点火请求按“失败分类和保护”处理。`loadCreds` 清掉这些额度组在 `state.json` 中旧读数留下的滑动占位标记和观测（`rolling_reset`、`reset_observation`），它们已没有对应的读数。状态接口的目标带 `usage_withheld: true`，`reset` 为空，`rolling` 为假。
+
+额度只来自 Magpie 的账号（Claude）在两种情况下等待 Magpie 的读数（`keptHeldLocked`）：账号有读取问题（`unread`，见“额度记录”的“Claude 的读取”），或 5 小时窗口已用过（剩余低于 100）却没有重置时间（`reset_unknown`，如 Magpie 没有读出重置时间）。前一种情况下窗口是更早的读数，已过的重置不按回满处理；后一种窗口已经开始，只是不知道何时结束。按规则 5 都会立即点火，所以这时不自动点火：`nextDue` 跳过这个目标，准入（`mayIgniteLocked`）不放行，状态接口的 `next_due` 为空，目标带 `held`（`unread` 或 `reset_unknown`），页面在点火状态中显示“等待 Magpie 读到额度”或“重置时间未知”。Magpie 给出可用的读数后恢复。手动点火不受影响。剩余 100、没有重置时间的 5 小时窗口表示还没有开始，照常按规则 5 点火。
 
 额度组是否为点火目标由 `ignitionTarget` 判断：有 5 小时窗口（Magpie 不读取额度的账号的额度组没有窗口，同样算），服务开启监控（`monitor`）和点火（`ignite`），额度组被选中（`groupIgnitable`）。有额度组勾选项的服务（`providers.Ignition.Groups`，目前只有 Antigravity）按配置中的 `groups` 选择：空数组表示一个都不选，字段省略或为 `null` 时使用 `DefaultGroups`；页面保存时总是写出勾选结果的数组，取消最后一个勾选即保存 `[]`。其他服务的 `groups` 为空时选择全部额度组。自动点火、手动点火、每个自动点火请求的准入和 `magpie_warmup` 共用这条规则。
 
@@ -502,7 +502,7 @@ Reply with only OK. Do not think, do not use tools, do not do anything else.
 - **错误状态码**：网关返回非 2xx 时，`OpenModelStream` 返回该状态码和响应头，以及 `gatewayError` 给出的 `host.Error`。错误正文在收到响应头后用独立的 10 秒期限读取（`errorBodyWait`），读到一半被截断时状态码照样返回。
 - **模型列表**：`Models` 读 `GET /v1/models` 的 `data[].id`，最多读 16 MiB，整次调用 20 秒超时。没有服务前缀的 ID（用户在 Magpie 中开启了只列出模型名）按 `owned_by` 补上前缀；`data` 缺失或某项没有 `id` 时返回包装 `host.ErrFormat` 的错误。
 
-Claude 账号的请求在 Magpie 中由本机的 Claude Code 转发（Magpie 文档 `docs/subsystems/claude-subscription-bridge.md`，源码 `serveClaudeSubscription`）。`X-Magpie-Account` 在选择候选账号时生效（`pinTo` 在转发之前执行），Claude Code 随后在该账号保存的配置目录中运行，所以锁定对这条路径同样有效。Claude Code 向 Anthropic 发送真实的模型请求，按 Anthropic 的规则这会开始 5 小时窗口；请求带有 Claude Code 自己的系统提示词，输入 token 比直接请求多。网关把 Claude Code 报告的额度写回响应头 `anthropic-ratelimit-unified-{5h,7d,7d_oi}-{utilization,reset}`（`limitHeaders`），在请求到达时和回复开始时各写一次；网关在等待 Claude Code 启动期间可能提前发出响应头，这时响应头里还是请求之前的读数，由“确认”中反复读取的额度记录确认。以上来自 Magpie 源码和文档，尚未用真实账号验证。
+Claude 账号的请求在 Magpie 中由本机的 Claude Code 转发（Magpie 文档 `docs/subsystems/claude-subscription-bridge.md`，源码 `serveClaudeSubscription`）。`X-Magpie-Account` 在选择候选账号时生效（`pinTo` 在转发之前执行），Claude Code 随后在该账号保存的配置目录中运行，所以锁定对这条路径同样有效。Claude Code 向 Anthropic 发送真实的模型请求，按 Anthropic 的规则这会开始 5 小时窗口；请求带有 Claude Code 自己的系统提示词，输入 token 比直接请求多。网关把 Claude Code 报告的额度写回响应头 `anthropic-ratelimit-unified-{5h,7d,7d_oi}-{utilization,reset}`（`limitHeaders`），在请求到达时和回复开始时各写一次。这些值是 Magpie 为这个账号记下的额度，可能是别的请求开始的窗口，网关在等待 Claude Code 启动期间提前发出响应头时还是请求之前的读数，所以 Lamplighter 不读这些响应头，Claude 的点火只由“确认”中读取的额度记录确认。以上来自 Magpie 源码和文档，尚未用真实账号验证。
 
 ### 流式执行与取消
 
@@ -570,8 +570,8 @@ Magpie 不读取额度的账号（Antigravity）没有读数可以确认，`igni
 
 确认的途径：
 
-1. 响应头里带额度时立即确认：Claude 的 `anthropic-ratelimit-unified-5h-*` 由网关写回（见“请求”）。
-2. 否则（Antigravity 除外）按 5、10、15、30、15 秒的间隔检查，每次检查前查询该账号一次：Codex 主动查询，Claude 读额度记录（`queryKept`），不请 Magpie 刷新，Magpie 在 Claude Code 回答时记下新的重置时间；等待期间继续处理排队的被动数据。网关不把 Codex 的 `x-codex-*` 响应头转发给客户端（Magpie v0.1.4634 实测，响应头只有 `x-magpie-model`、`x-magpie-provider` 等），Antigravity 的响应头里没有额度，Codex 只靠主动查询确认。
+1. 服务有 `Headers`（Codex）且响应头里带额度时，先应用响应头再判断。Claude 没有 `Headers`，不用响应头确认，原因见“请求”。
+2. 没有确认时（Antigravity 除外）按 5、10、15、30、15 秒的间隔检查，每次检查前查询该账号一次：Codex 主动查询，Claude 读额度记录（`queryKept`），不请 Magpie 刷新。Magpie 在 Claude Code 回答时记下新的重置时间，这时回答已经结束，所以 Claude 账号在这些间隔之前先立即读一次额度记录。等待期间继续处理排队的被动数据。网关不把 Codex 的 `x-codex-*` 响应头转发给客户端（Magpie v0.1.4634 实测，响应头只有 `x-magpie-model`、`x-magpie-provider` 等），Antigravity 的响应头里没有额度，Codex 只靠主动查询确认。
 
 全部检查都没有确认时，返回 `ErrNotConfirmed`。确认前插件停止或调用 context 结束时（包括确认查询被打断），返回 `context.Canceled`，不计失败，见“流式执行与取消”。
 
@@ -654,7 +654,7 @@ Magpie 对带 `X-Magpie-Account` 的请求，在账号不能接受时自己回�
 - 窗口基线的 `lowest` 记录本周期的最低剩余，每次读数都更新，周期切换时清空，切换时的读数算作新周期的第一个读数。回跳和过期的读数不更新（见上两条）；与上一周期最后的读数一样，读数报告的重置时间已过时也不更新（`lowerTo`），否则重置后仍带旧重置时间的新周期读数会算进上一周期。还没有可计入的读数时 `lowest` 写为 `null`。检测到切换时记下待发送的恢复（`pending_recovery`），连同上一周期最后的读数（`previous`）和最低剩余（`lowest`）。上一周期的读数取重置时间之前的最后一次读数（`cycle_reset`、`cycle_remaining`、`cycle_seen`），因为有的服务在重置后一段时间内仍返回旧的重置时间和新周期的数值。这个读数距离重置超过 15 分钟时不报告，用完的窗口到重置前都是 0，读数不会过期。上一周期重置前仍是 100% 时不推送：插件停止超过一个窗口后，Codex 未使用窗口顺延的重置时间看起来也已过期。`after_critical` 模式只发送最低剩余不高于 `max(critical_threshold, 0.01)` 的周期，与重置前提醒的 `has_remaining` 用同一个界限，`critical_threshold` 为 0 时只发送用完的周期。这个判断在每次发送时用当时的配置进行：周期中途修改阈值时，整个周期按新阈值判断；推送失败后修改阈值，下一次检查按新阈值决定是否发送。配置中的 `after_exhausted` 按 `after_critical` 读取（`config.recoveryMode`）。0.1.10 及更早的版本写入的窗口基线和待发送的恢复没有 `lowest` 键，只记录了周期是否用完（`exhausted`）：读取时，`exhausted` 为真的记为最低剩余 0%。其他窗口基线以本周期重置之前的最后一次读数作为最低剩余，同一周期内额度很少回升（`WindowState.legacyLowest`）：`last_seen` 早于 `reset` 时用 `remaining`；否则最后一次读数可能是重置后带旧重置时间的新周期读数，改用 `cycle_remaining`，前提是 `cycle_reset` 与 `reset` 属于同一周期（相差不超过 10 秒，与 `notify.SameResetCycle` 相同），不是时为 `null`。其他待发送的恢复以上一周期最后的读数（`previous`）作为最低剩余，没有时为 `null`，在 `after_critical` 模式下不发送。待发送的恢复的 `lowest` 同样在未知时写为 `null`，读取时只有缺少这个键才按旧版本处理。推送失败时下一次检查重试，1 小时后放弃。恢复与额度下降分别推送。
 - `engine.probes` 为每个带重置时间的窗口（不论通知设置）在重置前和重置后 30 秒（`probeOffset`）各查询一次对应账号（Claude 账号读额度记录，见“额度记录”的“Claude 的读取”），每个账号每个时间点只查一次，相差不超过 10 秒的时间点视为同一个；这个时间点之后已有读数时跳过。重置后的查询只在重置后 10 分钟内（`probeLate`）进行，插件刚启动时页面上残留的旧重置时间等下一轮查询。`probes` 只计算，不做标记，主循环用它计算唤醒时间；只有 `runProbes` 在查询时记录。
 - 重置前提醒：提前时间按窗口类别取 `reset_reminder_hours`（默认 5 小时类 `[1]`、7 天类 `[24]`）。解析配置时把每个值收进范围（5 小时类 0.5～4.5，7 天类 1～167），去重后从大到小排序，最多保留最大的 3 个；空数组使用默认值。窗口状态的 `reset_notices` 记录已发的提醒，键是提前小时数的文本（如 `"24"`、`"10"`、`"0.5"`），值是提醒时那个周期的重置时间；每个提前时间只有一条，到点提醒时覆盖这个键的值，其他键不动，也不清理。每次处理窗口时，找出已经越过（距重置不超过提前时间）、并且本周期还没有提醒过的提前时间；有这样的提前时间时只推送一条提醒，并把它们全部记为本周期已提醒。插件停止了一段时间，或者新加的提前时间已经过去时，一次会越过多个提前时间，逐个推送会连发几条内容相同的提醒。删掉提前时间不会引起重发。`has_remaining` 模式在每次提醒时判断剩余是否高于 `critical_threshold`。提醒在越过提前时间之后的第一次检查时发出，通常最多晚一个查询间隔；第一次看到窗口的那次检查不发提醒，所以这时会更晚。第一次看到的窗口按下面“第一次看到某个窗口”一条只记录基线，不发重置前提醒；下一次读数已在重置之后时，这个周期不提醒。
-- 判断某个提前时间本周期是否已提醒过时，`reset_notices` 中的重置时间与当前重置时间相差不超过 2 分钟即视为同一周期。Claude 的额度记录来自 Magpie 运行的 Claude Code `/usage`，显示的重置时间可能舍掉秒（如 19:59:00），与其他来源给出的 19:59:59 相差将近 1 分钟；按 10 秒的容差比较会把同一周期当成新周期，再提醒一次。窗口不会在 2 分钟内重置两次，这个容差不会合并真正的两个周期。
+- 判断某个提前时间本周期是否已提醒过时，`reset_notices` 中的重置时间与当前重置时间相差不超过 2 分钟即视为同一周期。Claude 的额度记录来自 Claude Code 的回复和 Magpie 运行的 `/usage`，`/usage` 显示的重置时间可能舍掉秒（如 19:59:00），与其他来源给出的 19:59:59 相差将近 1 分钟；按 10 秒的容差比较会把同一周期当成新周期，再提醒一次。窗口不会在 2 分钟内重置两次，这个容差不会合并真正的两个周期。
 - `state.json` 中旧的 `reset_notice_1h_for`、`reset_notice_1d_for` 在读取时分别迁移为 `reset_notices` 的键 `"1"` 和 `"24"`，与旧版固定的提前时间对应，升级后已发的提醒不会重发。
 - 除重置前提醒是否已发的判断外，两个重置时间相差不超过 10 秒视为同一周期。
 - 第一次看到某个窗口只记录基线，不推送。
@@ -715,7 +715,7 @@ Did Codex Reset 每 `poll_seconds` 秒（最少 300 秒，对齐时间边界）�
 
 | 文件 | 内容 |
 | --- | --- |
-| `state.json` | `groups`：每个窗口的通知基线和最近一次成功主动查询确认的窗口集合；`scheduler`：每个额度组的点火状态；`codex_reset_updates`：已见记录和已推送的排期；`language`：通知语言；`plans`：各账号的原始套餐值、上次主动查询的窗口和待发送的套餐变化通知，0.1.12 及更早版本写入的 `checked`、`recheck_until` 读取时忽略；`credentials`：各账号的凭证问题、指纹和通知状态（见“凭证问题”）。写入临时文件后替换 |
+| `state.json` | `groups`：每个窗口的通知基线和最近一次成功主动查询确认的窗口集合；`scheduler`：每个额度组的点火状态；`codex_reset_updates`：已见记录和已推送的排期；`language`：通知语言；`plans`：各账号的原始套餐值、上次主动查询的窗口和待发送的套餐变化通知，0.1.12 及更早版本写入的 `checked`、`recheck_until` 读取时忽略；`credentials`：各账号的凭证问题、指纹和通知状态（见“凭证问题”）；`kept_refresh`：各 Claude 账号请 Magpie 刷新的记录，用于刷新间隔和退避（见“额度记录”的“Claude 的读取”）。写入临时文件后替换 |
 | `history/YYYY-MM-DD.jsonl` | 按 UTC 日期分文件的额度样本和事件 |
 | `instance.lock` | 实例锁 |
 | `api-token` | 持有实例锁的进程的接口令牌，每次启动时替换，见“HTTP 接口”的“内部监听” |
