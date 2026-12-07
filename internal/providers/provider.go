@@ -2,11 +2,12 @@
 // service, in its own file, says how to read its quota, which response
 // headers carry quota, and how to ignite its 5-hour window.
 //
-// Active reads of Codex and Claude call the vendor usage endpoints with the
-// account's own token. Antigravity has no Fetch: Magpie does not read its
-// usage (UsageWithheld), and Lamplighter sends Google no request, so it is
-// only ignited. Headers parses the rate-limit headers of an ignition
-// response.
+// Active reads of Codex call the vendor usage endpoint with the account's
+// own token. Claude has no Fetch: its quota comes only from Magpie (Kept),
+// and Lamplighter reads no Claude credential. Antigravity has no Fetch
+// either: Magpie does not read its usage (UsageWithheld), and Lamplighter
+// sends Google no request, so it is only ignited. Headers parses the
+// rate-limit headers of an ignition response.
 package providers
 
 import (
@@ -35,20 +36,22 @@ type Provider struct {
 	Monitor bool
 	Ignite  bool
 	// Fetch reads the quota windows of one credential. It is nil for a
-	// provider whose quota Lamplighter does not read (Antigravity).
+	// provider whose vendor Lamplighter does not ask (Claude, Antigravity).
 	Fetch func(ctx context.Context, doer quota.Doer, cred Credential, now time.Time) ([]quota.RawGroup, error)
+	// Kept marks a provider whose quota comes only from Magpie: its kept
+	// quota (GET /v1/magpie/quotas?kept=1) and the refreshes Magpie runs
+	// (POST /v1/magpie/quotas/refresh). Lamplighter reads no credential of
+	// its accounts and sends its vendor no request. Claude is one: Magpie
+	// reads Claude only through Claude Code.
+	Kept bool
 	// Headers reads quota windows from the response headers of a model
 	// request. It is nil when the provider sends no quota in its headers.
 	Headers func(header http.Header, now time.Time) []quota.RawGroup
-	// Plan names the raw plan value of an account, from RawGroup.Plan,
-	// Profile, or for an account whose usage Magpie withholds the plan of
-	// Magpie's account list. It is nil when the provider reports no plan.
+	// Plan names the raw plan value of an account: RawGroup.Plan of an
+	// active query, the plan of Magpie's kept quota card (Kept), or for an
+	// account whose usage Magpie withholds the plan of Magpie's account
+	// list. It is nil when the provider reports no plan.
 	Plan func(raw string) Plan
-	// Profile reads the raw plan value with a request of its own, for a
-	// provider whose usage response does not state the plan. The engine
-	// calls it once a day per account, and again when the windows of the
-	// account change.
-	Profile func(ctx context.Context, doer quota.Doer, cred Credential, now time.Time) (string, error)
 	// Ignition is nil when the provider cannot be ignited.
 	Ignition *Ignition
 	// Groups are the quota groups of an account whose usage Magpie
@@ -177,7 +180,7 @@ func UsageWithheld(hostProvider string) bool {
 // Fetch reads the quota windows of one credential.
 func Fetch(ctx context.Context, p *Provider, doer quota.Doer, cred Credential, now time.Time) ([]quota.RawGroup, error) {
 	if p.Fetch == nil {
-		return nil, fmt.Errorf("Lamplighter 不读取 %s 的额度", p.Title)
+		return nil, fmt.Errorf("Lamplighter 不向 %s 查询额度", p.Title)
 	}
 	if cred.AccessToken == "" {
 		return nil, errors.New("凭证文件中没有 access_token")

@@ -11,7 +11,6 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/config"
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/ignite"
-	"github.com/PosvdM/magpie-lamplighter/internal/providers"
 )
 
 // parseConfig parses raw as the configuration file.
@@ -344,7 +343,7 @@ func TestConfirmationStartsAtTheSentRequest(t *testing.T) {
 	if !errors.Is(err, ignite.ErrNotConfirmed) || len(sent) != 2 {
 		t.Fatalf("err = %v, sent %v", err, sent)
 	}
-	if n := h.requestsTo(providers.ClaudeUsageURL); n < 2 {
+	if n := h.requestsTo(claudeKeptURL); n < 2 {
 		t.Fatalf("confirmation did not query the account: %d", n)
 	}
 }

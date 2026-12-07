@@ -898,12 +898,16 @@ func (e *Engine) confirmed(key string, base ignitionBase, now time.Time) bool {
 }
 
 // confirm checks that the ignition started a window. Claude responses carry
-// the new reset in their headers, which Magpie's gateway writes back. The
-// gateway does not pass on Codex's x-codex-* headers: for Codex, and when
-// the headers carry no new window, the credential is queried actively.
-// An account whose usage Magpie withholds is not confirmed (igniteTarget).
-// The queries of a manual ignition
-// leave the credential state alone, like its failure. A stop or an ended
+// rate-limit headers, which Magpie's gateway writes from the limits it
+// keeps for the account, possibly those from before the request. The
+// gateway does not pass on Codex's x-codex-* headers. When the headers
+// carry no new window, the account is queried again with each delay
+// (queryCred): a Codex credential asks the vendor, and a Claude account
+// reads Magpie's kept quota (queryKept), which Magpie updates with the new
+// reset Claude Code reports as it answers; Magpie is never asked to
+// refresh for it. An account whose usage Magpie withholds is not confirmed
+// (igniteTarget). The queries of a manual ignition leave the credential
+// state alone, like its failure. A stop or an ended
 // ctx before the window is confirmed returns context.Canceled, also when
 // it cuts a query short.
 func (e *Engine) confirm(ctx context.Context, cfg config.Config, t target, base ignitionBase, resp host.ModelResponse, manual bool) error {
@@ -938,7 +942,7 @@ func (e *Engine) confirm(ctx context.Context, cfg config.Config, t target, base 
 			return context.Canceled
 		}
 		if err != nil {
-			e.logf("warn", "点火确认时刷新额度失败：%s：%v", t.group.Label, err)
+			e.logf("warn", "点火确认时读取额度失败：%s：%v", t.group.Label, err)
 		}
 	}
 	return ignite.ErrNotConfirmed

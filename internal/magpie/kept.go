@@ -30,12 +30,15 @@ const (
 
 // keptQuota is one card of GET /v1/magpie/quotas (provider.Quota).
 type keptQuota struct {
-	Provider string       `json:"provider"`
-	Kind     string       `json:"kind"`
-	User     string       `json:"user"`
-	From     string       `json:"from"`
-	Windows  []keptWindow `json:"windows"`
-	ReadAt   *time.Time   `json:"readAt"`
+	Provider string `json:"provider"`
+	Kind     string `json:"kind"`
+	User     string `json:"user"`
+	From     string `json:"from"`
+	// Plan is the account's plan as Magpie names it, such as "max" for
+	// a Claude account (claudePlanShown).
+	Plan    string       `json:"plan"`
+	Windows []keptWindow `json:"windows"`
+	ReadAt  *time.Time   `json:"readAt"`
 	// AsOf is set on an earlier reading kept in place of one that failed,
 	// with ReadError or ReadDeferred; Error is why the reading failed
 	// when none is kept.
@@ -62,7 +65,7 @@ type keptWindow struct {
 }
 
 // KeptQuotas returns Magpie's last readings of the Codex and Claude
-// accounts that are switched on. A card that does not decode or convert is
+// accounts that are switched on, with the plan each card names. A card that does not decode or convert is
 // logged and left out; the other cards are returned. The call, with the
 // account list it reads, ends within keptTimeout.
 func (h *Host) KeptQuotas(ctx context.Context) ([]host.KeptQuota, error) {
@@ -234,7 +237,9 @@ func (h *Host) noteCardError(pin string, err error) {
 // no usage of the Antigravity providers (providers.UsageWithheld), and a
 // card an older Magpie still gives is not read either. A window that
 // tells its reset only in seconds (ResetSecs) is placed from at, the time
-// of the answer.
+// of the answer. The KeptQuota carries the card's plan, and is Unreadable
+// when the card says that Magpie's last attempt to read the account
+// failed or was put off.
 func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, err error) {
 	readAt := q.ReadAt
 	if readAt == nil {
@@ -263,21 +268,25 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 	if err != nil || len(groups) == 0 {
 		return host.KeptQuota{}, false, err
 	}
-	return host.KeptQuota{Pin: pin, Groups: groups, ReadAt: readAt.UTC()}, true, nil
+	return host.KeptQuota{Pin: pin, Groups: groups, ReadAt: readAt.UTC(), Plan: strings.TrimSpace(q.Plan),
+		Unreadable: q.ReadDeferred || q.ReadError != "" || q.Error != ""}, true, nil
 }
 
 // counted is whether w is a reading of a share used: not a text row, an
-// unlimited allowance, another lane or a wallet, and not the 5-hour
-// window Magpie shows for a Claude account that has not started one (no
-// reset, nothing used), which the usage API leaves out.
-func counted(w keptWindow) (bool, error) {
+// unlimited allowance, another lane or a wallet. A window with no reset
+// and nothing used counts only with idle: for Claude it is a window that
+// has not started, or whose cycle Magpie found renewed since its reading
+// (elapsed in Magpie's internal/provider/subscription_usage.go), and
+// tells that the whole quota is there; for Codex, whose usage API always
+// gives a reset, it is left out.
+func counted(w keptWindow, idle bool) (bool, error) {
 	if w.Text || w.Unlimited || w.Lane != "" || w.Balance != nil {
 		return false, nil
 	}
 	if w.Used == nil {
 		return false, fmt.Errorf("%w: %s has no used", host.ErrFormat, windowName(w.Name))
 	}
-	return w.ResetsAt != nil || *w.Used != 0, nil
+	return idle || w.ResetsAt != nil || *w.Used != 0, nil
 }
 
 // windowName names the window called name in an error: by its name when
@@ -316,7 +325,7 @@ var codexSpan = regexp.MustCompile(`^(\d+) (hours|days)$`)
 func keptCodex(ws []keptWindow) ([]quota.RawGroup, error) {
 	group := quota.RawGroup{Key: "codex:main", SourceLabel: providers.Title("codex")}
 	for _, w := range ws {
-		ok, err := counted(w)
+		ok, err := counted(w, false)
 		if err != nil {
 			return nil, err
 		}
@@ -343,8 +352,8 @@ func keptCodex(ws []keptWindow) ([]quota.RawGroup, error) {
 }
 
 // claudeKept maps the window names Magpie gives a Claude account
-// (claudeKinds in internal/provider/claude_limits.go) to the groups and
-// windows of the Claude Fetch.
+// (claudeKinds in internal/provider/claude_limits.go) to Lamplighter's
+// groups and windows.
 var claudeKept = map[string]struct {
 	group, source, id, label string
 	period                   time.Duration
@@ -356,13 +365,15 @@ var claudeKept = map[string]struct {
 	"7 days · fable":  {providers.FableGroupKey, "Fable", quota.WindowFable, quota.LabelFable, quota.SevenDays},
 }
 
-// keptClaude converts a Claude card into the groups of the Claude Fetch.
-// Windows of other names, such as "Extra usage", are left out.
+// keptClaude converts a Claude card into its groups. Windows of other
+// names, such as "Extra usage", are left out. A window with no reset and
+// nothing used, such as the 5-hour window Magpie shows for an account that
+// has not started one, is full: its remaining is 100 with no reset.
 func keptClaude(ws []keptWindow) ([]quota.RawGroup, error) {
 	var groups []quota.RawGroup
 	index := map[string]int{}
 	for _, w := range ws {
-		ok, err := counted(w)
+		ok, err := counted(w, true)
 		if err != nil {
 			return nil, err
 		}
@@ -417,6 +428,7 @@ type cardState struct {
 	Kind     string     `json:"kind"`
 	User     string     `json:"user"`
 	From     string     `json:"from"`
+	Plan     string     `json:"plan"`
 	ReadAt   *time.Time `json:"readAt"`
 	// AsOf is when a reading kept in place of one that failed was read.
 	AsOf *time.Time `json:"asOf"`
@@ -650,9 +662,9 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (host.KeptQuota, 
 		return k, usable, &host.Error{Method: route, Code: codeRefreshStale, Message: stale}
 	case !usable:
 		// Magpie read the account again, but its card has no window
-		// Lamplighter reads, such as a Claude account none of whose
-		// windows has started. Its kept quota has
-		// no newer reading either, so the refresh brought none to apply.
+		// Lamplighter reads, such as a card whose windows are all text
+		// rows or another lane. Its kept quota has no newer reading
+		// either, so the refresh brought none to apply.
 		return host.KeptQuota{}, false, fmt.Errorf("%s: %s: %w: %s", route, a.Pin, host.ErrFormat, errNoWindows)
 	}
 	return k, true, nil
@@ -723,7 +735,7 @@ type refreshedCard struct {
 // kept converts c, the card of the account pin, as keptOf does with at
 // the time of the answer.
 func (c refreshedCard) kept(pin string, at time.Time) (host.KeptQuota, bool, error) {
-	return keptOf(keptQuota{Provider: c.Provider, Kind: "subscription", User: c.User, Windows: c.Windows, ReadAt: c.ReadAt,
+	return keptOf(keptQuota{Provider: c.Provider, Kind: "subscription", User: c.User, Plan: c.Plan, Windows: c.Windows, ReadAt: c.ReadAt,
 		AsOf: c.AsOf, ReadDeferred: c.ReadDeferred, ReadError: c.ReadError, Error: c.Error}, pin, at)
 }
 

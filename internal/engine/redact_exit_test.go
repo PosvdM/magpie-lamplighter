@@ -60,24 +60,24 @@ func TestCredentialErrorIsRedactedAtTheExits(t *testing.T) {
 	e, _ := newTestEngine(t, h, c)
 	logs := &logHost{fakeHost: h}
 	e.host = logs
-	h.credErrs = map[string]error{"3": fmt.Errorf("%w: %s", host.ErrFormat, leaky)}
+	h.credErrs = map[string]error{"1": fmt.Errorf("%w: %s", host.ErrFormat, leaky)}
 	e.poll(context.Background(), e.config(), c.t, "", false)
 	found := false
 	for _, a := range e.Status().Accounts {
-		if a.AuthIndex == "3" {
+		if a.AuthIndex == "1" {
 			found = a.Error != ""
 			showsNoSecret(t, "account error", a.Error)
 		}
 	}
 	if !found {
-		t.Fatal("account 4 has no error")
+		t.Fatal("account 1 has no error")
 	}
 	showsNoSecret(t, "log", logs.text())
-	err := manualRefresh(e, "3")
+	err := manualRefresh(e, "1")
 	if !errors.Is(err, host.ErrFormat) {
 		t.Fatalf("the error itself stays whole: %v", err)
 	}
-	result := mcpRefresh(t, e, "3")
+	result := mcpRefresh(t, e, "1")
 	showsNoSecret(t, "refresh_quotas", fmt.Sprint(result))
 }
 

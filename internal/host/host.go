@@ -2,10 +2,11 @@
 //
 // The engine sees Magpie only through Host. Package magpie implements it
 // against a running Magpie: the account list and quotas from the gateway at
-// MAGPIE_ADDR, the Codex and Claude credentials from Magpie's configuration
+// MAGPIE_ADDR, the Codex credentials from Magpie's configuration
 // directory, the agy-cli sign-ins that ignition confirms from local files,
-// and ignition requests through the gateway with X-Magpie-Account. Tests
-// use a fake Host.
+// and ignition requests through the gateway with X-Magpie-Account. Claude
+// accounts have no credential: their quota comes from the gateway alone.
+// Tests use a fake Host.
 package host
 
 import (
@@ -86,11 +87,11 @@ type Account struct {
 	On bool `json:"on"`
 }
 
-// Credential is what a provider needs to read the quota of a Codex or
-// Claude account. Implementations read it from Magpie's files and never
-// refresh a token; see docs/architecture.md. Antigravity has none: its
-// quota is read only from Magpie's quota cards, and its sign-in is only
-// confirmed (IdentityChecker).
+// Credential is what a provider needs to read the quota of a Codex
+// account. Implementations read it from Magpie's files and never refresh a
+// token; see docs/architecture.md. Claude has none: its quota is read only
+// from Magpie (KeptQuotas, RefreshQuota). Antigravity has none either: its
+// quota is not read, and its sign-in is only confirmed (IdentityChecker).
 type Credential struct {
 	// Provider is Magpie's provider id; ID and Name are the account pin.
 	Provider    string
@@ -111,22 +112,28 @@ type Credential struct {
 	// kept quota for the account instead of asking the vendor.
 	Expired bool
 	// RenewedByRefresh is set with Expired when Magpie renews the token
-	// as it refreshes the account's quota (RefreshQuota): a Claude
-	// sign-in, whose refresh runs Claude Code, and a Codex sign-in. A
-	// Claude setup-token is not.
+	// as it refreshes the account's quota (RefreshQuota), as it does for
+	// a Codex sign-in.
 	RenewedByRefresh bool
 }
 
 // KeptQuota is Magpie's last reading of one account's quota, converted to
 // Lamplighter groups. Magpie sends no request to read it. The groups and
-// windows use the keys and IDs of the provider's own Fetch, such as
+// windows use the keys and IDs of the provider's own readings, such as
 // "claude:main" and quota.WindowFiveHour, so that they update the same
-// windows; a window the active query has not reported is ignored.
+// windows.
 type KeptQuota struct {
 	Pin    string
 	Groups []quota.RawGroup
 	// ReadAt is when Magpie took the reading.
 	ReadAt time.Time
+	// Plan is the plan Magpie's card names, such as "max" for a Claude
+	// account; "" when it names none.
+	Plan string
+	// Unreadable is set when the card says that Magpie's last attempt to
+	// read the account failed or was put off (readError, error,
+	// readDeferred): the reading is an earlier one.
+	Unreadable bool
 }
 
 // ModelRequest is one ignition request through the Magpie gateway.
@@ -169,8 +176,9 @@ type Host interface {
 	Accounts(ctx context.Context) ([]Account, error)
 	// Credential reads the credential of one account.
 	Credential(ctx context.Context, account Account) (Credential, error)
-	// KeptQuotas returns Magpie's last quota readings: the passive data,
-	// and the fallback for an account whose token has expired.
+	// KeptQuotas returns Magpie's last quota readings: the only quota of
+	// a Claude account, the passive data of a Codex account, and its
+	// fallback when its token has expired.
 	KeptQuotas(ctx context.Context) ([]KeptQuota, error)
 	// RefreshQuota asks Magpie to read one account's quota again. For
 	// Claude this runs Claude Code's /usage, so callers limit it.

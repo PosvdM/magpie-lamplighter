@@ -150,8 +150,15 @@ type Engine struct {
 	// keptAt is the time of the last kept quota applied per account.
 	keptAt map[string]time.Time
 	// renewedAt is when a scheduled round last had Magpie refresh the
-	// quota of an account whose token had expired (renewDue).
+	// quota of an account whose token had expired (renewDue), or whose
+	// quota comes only from Magpie (keptRefreshDue).
 	renewedAt map[string]time.Time
+	// keptFailures counts the scheduled refreshes in a row that brought
+	// no new reading of an account whose quota comes only from Magpie, and
+	// keptUnreadable marks the accounts whose kept card says that Magpie
+	// could not read them (keptRefreshGap).
+	keptFailures   map[string]int
+	keptUnreadable map[string]bool
 	// roundRenewed is set once a scheduled round has had Magpie refresh
 	// one account (renewDue).
 	roundRenewed bool
@@ -183,6 +190,8 @@ func New(opts Options) *Engine {
 		cfg:            cfg,
 		keptAt:         map[string]time.Time{},
 		renewedAt:      map[string]time.Time{},
+		keptFailures:   map[string]int{},
+		keptUnreadable: map[string]bool{},
 		creds:          map[string]*Cred{},
 		groups:         map[string]*GroupView{},
 		plans:          map[string]string{},

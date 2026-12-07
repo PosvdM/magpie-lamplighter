@@ -49,7 +49,8 @@ func mustJSON(v any) string {
 // loginsFile is a logins.json in the shape of savedLogin in Magpie's
 // internal/provider/logins.go: a Codex and a Claude account with ids of
 // their own, a Claude account added with a setup-token whose id is made of
-// its name, and two agy-cli accounts.
+// its name, and two agy-cli accounts. Only the Codex and agy-cli entries
+// are read.
 func loginsFile(codexAccess, claudeAuth string) string {
 	return mustJSON([]map[string]any{
 		{"id": "1a2b3c4d5e6f7a8b", "agent": "codex", "user": "a@example.com · Team", "plan": "team", "seen": "2026-11-21T07:00:00Z",
@@ -91,33 +92,34 @@ func TestCodexCredential(t *testing.T) {
 	}
 }
 
-func TestClaudeCredential(t *testing.T) {
+// Lamplighter reads no Claude credential: Credential refuses a Claude
+// account without reading any file, the logins.json that holds its tokens
+// included, and ConfirmIdentity returns nothing for it without a read.
+func TestClaudeCredentialIsNotRead(t *testing.T) {
 	useClock(t)
 	h := &Host{ConfigDir: t.TempDir()}
-	writeFiles(t, h.ConfigDir, map[string]string{"logins.json": loginsFile("", claudeAuth("old-access", "rt-1", testNow.Add(-time.Minute)))})
+	writeFiles(t, h.ConfigDir, map[string]string{"logins.json": loginsFile("", claudeAuth("access", "rt-1", testNow.Add(time.Hour)))})
+	for _, account := range []host.Account{
+		{Pin: "claude/0f0e0d0c0b0a0908", Provider: "claude"},
+		{Pin: "claude/0f0e0d0c0b0a0908"},
+		{Pin: "claude/" + nameID("claude", "Setup token …x1y2"), Provider: "claude"},
+	} {
+		got, err := h.Credential(context.Background(), account)
+		if err == nil || errors.Is(err, host.ErrFormat) || got != (host.Credential{}) {
+			t.Fatalf("%+v: %+v, %v", account, got, err)
+		}
+	}
+	// A logins.json that cannot be read changes nothing: it is not read.
+	writeFiles(t, h.ConfigDir, map[string]string{"logins.json": `{"not":"a list"}`})
 	account := host.Account{Pin: "claude/0f0e0d0c0b0a0908", Provider: "claude"}
-	got, err := h.Credential(context.Background(), account)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := h.Credential(context.Background(), account); err == nil || errors.Is(err, host.ErrFormat) {
+		t.Fatalf("Credential read logins.json: %v", err)
 	}
-	if got.AccessToken != "old-access" || !got.Expired || !got.RenewedByRefresh || got.Fingerprint != fingerprint("rt-1") {
-		t.Fatalf("credential = %+v", got)
+	if fp, err := h.ConfirmIdentity(context.Background(), account); fp != "" || err != nil {
+		t.Fatalf("ConfirmIdentity = %q, %v", fp, err)
 	}
-	// Claude Code keeps a saved account's sign-in in claude-accounts/<hash>,
-	// where it refreshes it; a later one there is used.
-	dir := "claude-accounts/" + "e8f39b3e1382367d" // sha256("b@example.com")[:16], as claudeAccountDir names it
-	writeFiles(t, h.ConfigDir, map[string]string{dir + "/.credentials.json": claudeAuth("new-access", "rt-2", testNow.Add(time.Hour))})
-	got, err = h.Credential(context.Background(), account)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.AccessToken != "new-access" || got.Expired || got.RenewedByRefresh || got.Fingerprint != fingerprint("rt-2") {
-		t.Fatalf("credential with Claude Code's own copy = %+v (is %s the account's folder?)", got, dir)
-	}
-	// An account added with a setup-token reads Magpie's kept quota.
-	got, err = h.Credential(context.Background(), host.Account{Pin: "claude/" + nameID("claude", "Setup token …x1y2"), Provider: "claude"})
-	if err != nil || !got.Expired || got.RenewedByRefresh || got.AccessToken != "" || got.Fingerprint != fingerprint("sk-ant-oat01-setup") {
-		t.Fatalf("setup-token account: %+v, %v", got, err)
+	if _, err := h.Credential(context.Background(), host.Account{Pin: "codex/1a2b3c4d5e6f7a8b", Provider: "codex"}); !errors.Is(err, host.ErrFormat) {
+		t.Fatalf("a Codex account still reads logins.json: %v", err)
 	}
 }
 
@@ -130,18 +132,8 @@ func TestCredentialFormat(t *testing.T) {
 	}{
 		{"logins.json not a list", map[string]string{"logins.json": `{"accounts":[]}`}, host.Account{Pin: "codex/1a2b3c4d5e6f7a8b", Provider: "codex"}},
 		{"Codex auth without tokens", map[string]string{"logins.json": `[{"id":"x1","agent":"codex","user":"a","auth":{"auth_mode":"chatgpt"}}]`}, host.Account{Pin: "codex/x1", Provider: "codex"}},
-		{"Claude auth of another shape", map[string]string{"logins.json": `[{"id":"x1","agent":"claude","user":"a","auth":{"oauth":{}}}]`}, host.Account{Pin: "claude/x1", Provider: "claude"}},
 		{"logins.json entry null", map[string]string{"logins.json": `[null]`}, host.Account{Pin: "codex/x1", Provider: "codex"}},
 		{"Codex tokens empty", map[string]string{"logins.json": `[{"id":"x1","agent":"codex","user":"a","auth":{"auth_mode":"chatgpt","tokens":{}}}]`}, host.Account{Pin: "codex/x1", Provider: "codex"}},
-		{"Claude claudeAiOauth empty", map[string]string{"logins.json": `[{"id":"x1","agent":"claude","user":"a","auth":{"claudeAiOauth":{}}}]`}, host.Account{Pin: "claude/x1", Provider: "claude"}},
-		{"Claude Code's file not JSON", map[string]string{
-			"logins.json": loginsFile("", claudeAuth("old-access", "rt-1", testNow.Add(time.Hour))),
-			"claude-accounts/e8f39b3e1382367d/.credentials.json": `{"claudeAiOauth":`,
-		}, host.Account{Pin: "claude/0f0e0d0c0b0a0908", Provider: "claude"}},
-		{"Claude Code's file not an object", map[string]string{
-			"logins.json": loginsFile("", claudeAuth("old-access", "rt-1", testNow.Add(time.Hour))),
-			"claude-accounts/e8f39b3e1382367d/.credentials.json": `[]`,
-		}, host.Account{Pin: "claude/0f0e0d0c0b0a0908", Provider: "claude"}},
 		{"providers.json broken", map[string]string{
 			"logins.json":    loginsFile(jwt(map[string]any{}), "{}"),
 			"providers.json": `{"providers":{}}`,
@@ -178,27 +170,6 @@ func TestCredentialKnownStates(t *testing.T) {
 	writeFiles(t, h.ConfigDir, map[string]string{"logins.json": `[{"id":"x1","agent":"codex","user":"a","auth":{"auth_mode":"chatgpt","tokens":{"refresh_token":"rt"}}}]`})
 	if got, err := h.Credential(ctx, host.Account{Pin: "codex/x1", Provider: "codex"}); err != nil || !got.Expired || got.Fingerprint != fingerprint("rt") {
 		t.Errorf("Codex refresh token only: %+v, %v", got, err)
-	}
-	// Claude Code's own file without claudeAiOauth is a signed-out one:
-	// the copy in logins.json is used.
-	account := host.Account{Pin: "claude/0f0e0d0c0b0a0908", Provider: "claude"}
-	writeFiles(t, h.ConfigDir, map[string]string{
-		"logins.json": loginsFile("", claudeAuth("old-access", "rt-1", testNow.Add(time.Hour))),
-		"claude-accounts/e8f39b3e1382367d/.credentials.json": `{"mcpOAuth":{}}`,
-	})
-	if got, err := h.Credential(ctx, account); err != nil || got.AccessToken != "old-access" {
-		t.Errorf("signed-out Claude Code file: %+v, %v", got, err)
-	}
-	// A file there that cannot be read is an error of its own.
-	dir := filepath.Join(h.ConfigDir, "claude-accounts/e8f39b3e1382367d/.credentials.json")
-	if err := os.Remove(dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.Credential(ctx, account); err == nil || errors.Is(err, host.ErrFormat) {
-		t.Errorf("unreadable Claude Code file: err = %v", err)
 	}
 }
 

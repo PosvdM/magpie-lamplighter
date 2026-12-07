@@ -52,13 +52,30 @@ func codexPlan(raw string) Plan {
 	return Plan{Name: raw, Weight: 1}
 }
 
-// claudePlan names the raw plan of a Claude account, the organization type
-// and the rate limit tier of the OAuth profile joined by a space, such as
-// "claude_max default_claude_max_20x". Max is weighted by its official
-// multiple of Pro; a Max tier that states no multiple counts as 5x, the
-// smaller one. Team and Enterprise seats count as Pro.
+// claudePlans maps the plan of Magpie's kept quota card of a Claude
+// account (claudePlanShown in Magpie's internal/provider/account.go) to
+// its name and its weight, the official multiple of Pro: Magpie calls Max
+// 5x "max" and Max 20x "ultra". Team and Enterprise seats count as Pro.
+var claudePlans = map[string]Plan{
+	"pro":        {"Pro", 1},
+	"max":        {"Max 5x", 5},
+	"ultra":      {"Max 20x", 20},
+	"team":       {"Team", 1},
+	"enterprise": {"Enterprise", 1},
+}
+
+// claudePlan names the raw plan of a Claude account: the plan of Magpie's
+// kept quota card (claudePlans), whose unknown values keep their own name.
+// state.json of versions up to 0.1.12 holds the organization type and rate
+// limit tier of the OAuth profile joined by a space, such as "claude_max
+// default_claude_max_20x"; they are named the same, so that the first card
+// after an upgrade is no plan change. A Max tier that states no multiple
+// counts as 5x, the smaller one.
 func claudePlan(raw string) Plan {
-	kind, tier, _ := strings.Cut(strings.ToLower(raw), " ")
+	if plan, ok := claudePlans[strings.ToLower(strings.TrimSpace(raw))]; ok {
+		return plan
+	}
+	kind, tier, _ := strings.Cut(strings.ToLower(strings.TrimSpace(raw)), " ")
 	switch kind {
 	case "claude_pro":
 		return Plan{Name: "Pro", Weight: 1}
@@ -75,7 +92,10 @@ func claudePlan(raw string) Plan {
 	case "claude_enterprise":
 		return Plan{Name: "Enterprise", Weight: 1}
 	}
-	return Plan{Name: kind, Weight: 1}
+	if strings.HasPrefix(kind, "claude_") {
+		return Plan{Name: kind, Weight: 1}
+	}
+	return Plan{Name: strings.TrimSpace(raw), Weight: 1}
 }
 
 // antigravityPlan names the plan of an Antigravity account as Magpie's

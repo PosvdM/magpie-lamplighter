@@ -302,16 +302,8 @@ func (s *State) Credential(authIndex string) *CredentialState {
 // PlanState is the raw plan value of one account, see providers.PlanOf.
 type PlanState struct {
 	Plan string `json:"plan,omitempty"`
-	// Checked is when the plan was last requested on its own, in Unix
-	// seconds, for providers whose usage response does not state it. A
-	// failed recheck is kept earlier than it was sent, so that the next
-	// request follows sooner than a day later.
-	Checked int64 `json:"checked,omitempty"`
 	// Windows lists the quota windows of the last active query.
 	Windows string `json:"windows,omitempty"`
-	// RecheckUntil is when the plan stops being requested with every active
-	// query after the windows changed, in Unix seconds.
-	RecheckUntil int64 `json:"recheck_until,omitempty"`
 	// Notice is a plan change notification not delivered yet.
 	Notice *PlanNotice `json:"notice,omitempty"`
 }

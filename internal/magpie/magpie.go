@@ -4,13 +4,14 @@
 //
 //   - Accounts: GET /v1/magpie/accounts on the gateway (MAGPIE_ADDR).
 //   - Credential: Magpie's configuration directory (logins.json), and the
-//     proxies in providers.json and settings.json, for Codex and Claude
-//     accounts. Tokens are only read, never refreshed.
+//     proxies in providers.json and settings.json, for Codex accounts.
+//     Tokens are only read, never refreshed. No Claude credential is read.
 //   - ConfirmIdentity: the agy-cli plugin's sign-ins and agy's own sign-in
 //     files (agy.go), read only to confirm whose sign-in ignition will use.
 //   - KeptQuotas: GET /v1/magpie/quotas?kept=1, which sends no request to a
-//     vendor. It is the only source of Antigravity quota.
-//   - RefreshQuota: POST /v1/magpie/quotas/refresh.
+//     vendor. With RefreshQuota it is the only source of Claude quota.
+//   - RefreshQuota: POST /v1/magpie/quotas/refresh; for a Claude account
+//     Magpie runs Claude Code's /usage.
 //   - Models: GET /v1/models on the gateway.
 //   - OpenModelStream and the rest: POST to the gateway with
 //     X-Magpie-Account set to the account pin.

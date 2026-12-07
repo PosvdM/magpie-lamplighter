@@ -69,15 +69,14 @@ func TestRefreshKeptAnswersTheCard(t *testing.T) {
 
 }
 
-// A new card with no window Lamplighter reads, such as that of a Claude
-// account none of whose windows has started, is no refresh to apply: a
-// format error, neither success nor refresh_stale.
-// The engine would otherwise take a kept reading from before the refresh
-// for the refresh's.
+// A new card with no window Lamplighter reads, such as one with only a
+// text row, is no refresh to apply: a format error, neither success nor
+// refresh_stale. The engine would otherwise take a kept reading from
+// before the refresh for the refresh's.
 func TestRefreshKeptNewCardWithoutWindows(t *testing.T) {
 	for _, c := range []struct{ name, accounts, pin, after string }{
-		{"Claude, nothing started", claudeOn, "claude/0f0e0d0c0b0a0908",
-			`{"object":"list","data":[{"provider":"claude","user":"b@example.com","readAt":"2026-11-21T08:00:00Z","windows":[{"name":"5 hours","used":0}]}]}`},
+		{"Claude, a text row only", claudeOn, "claude/0f0e0d0c0b0a0908",
+			`{"object":"list","data":[{"provider":"claude","user":"b@example.com","readAt":"2026-11-21T08:00:00Z","windows":[{"name":"Extra usage","used":100,"text":true}]}]}`},
 	} {
 		_, h := newGateway(t, map[string]string{
 			"GET /v1/magpie/accounts":        c.accounts,
@@ -89,6 +88,24 @@ func TestRefreshKeptNewCardWithoutWindows(t *testing.T) {
 		if found || !errors.Is(err, host.ErrFormat) || errors.As(err, &hostErr) {
 			t.Errorf("%s: %+v found=%v err=%v", c.name, k, found, err)
 		}
+	}
+}
+
+// The new card of a Claude account none of whose windows has started is
+// a refresh: its 5-hour window is full, with no reset. It carries the plan
+// Magpie names.
+func TestRefreshKeptClaudeNothingStarted(t *testing.T) {
+	_, h := newGateway(t, map[string]string{
+		"GET /v1/magpie/accounts":        claudeOn,
+		"GET /v1/magpie/quotas":          cardsBefore,
+		"POST /v1/magpie/quotas/refresh": `{"object":"list","data":[{"provider":"claude","user":"b@example.com","plan":"ultra","readAt":"2026-11-21T08:00:00Z","windows":[{"name":"5 hours","used":0}]}]}`,
+	})
+	k, found, err := h.RefreshKept(context.Background(), "claude/0f0e0d0c0b0a0908")
+	if err != nil || !found || k.Plan != "ultra" || len(k.Groups) != 1 || len(k.Groups[0].Windows) != 1 {
+		t.Fatalf("%+v found=%v err=%v", k, found, err)
+	}
+	if w := k.Groups[0].Windows[0]; w.ID != quota.WindowFiveHour || w.Remaining != 100 || !w.Reset.IsZero() {
+		t.Fatalf("window %+v", w)
 	}
 }
 

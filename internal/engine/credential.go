@@ -133,6 +133,27 @@ func (e *Engine) noteFingerprint(cred *Cred, fingerprint string) {
 	e.logf("info", "%s 的凭证已更新，恢复自动点火", accountLabel(cred))
 }
 
+// noteKeptReading marks the credential problem of cred, an account whose
+// quota comes only from Magpie (Cred.keptOnly), as changed when Magpie has
+// a reading of the account taken after an invalid credential was found:
+// Lamplighter reads no credential of such an account to compare, and a
+// new reading shows that Claude Code works with its sign-in again. Ignition
+// then tries again; if it fails the same way, the problem stays without a
+// new notification. A suspended account waits for a manual ignition that
+// works, as a vendor can still report the usage of a suspended account.
+func (e *Engine) noteKeptReading(cred *Cred, readAt time.Time) {
+	if e.state == nil {
+		return
+	}
+	st := e.state.Credentials[cred.AuthIndex]
+	if st == nil || st.Reason != failure.ReasonAuth || st.Changed || !readAt.After(time.Unix(st.Since, 0)) {
+		return
+	}
+	st.Changed = true
+	e.dirty = true
+	e.logf("info", "%s 在凭证失效后有了新的额度读数，恢复自动点火", accountLabel(cred))
+}
+
 // agyCLI is Magpie's provider id of the agy-cli plugin.
 const agyCLI = "agy-cli"
 
@@ -247,10 +268,14 @@ func (e *Engine) confirmIdentity(ctx context.Context, cred *Cred, candidate int)
 // ignitionCredential reads the fingerprint of cred's credential before an
 // ignition, "" when it cannot be read. An agy-cli account
 // (identityChecked) must be confirmed (confirmIdentity), and any error
-// refuses the ignition.
+// refuses the ignition. An account whose quota comes only from Magpie has
+// no credential to read (see noteKeptReading).
 func (e *Engine) ignitionCredential(ctx context.Context, cred *Cred) (string, error) {
 	if identityChecked(cred) {
 		return e.confirmIdentity(ctx, cred, 0)
+	}
+	if cred.keptOnly() {
+		return "", nil
 	}
 	credential, err := e.host.Credential(ctx, hostAccount(cred))
 	if err != nil {

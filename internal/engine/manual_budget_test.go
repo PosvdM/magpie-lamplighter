@@ -99,6 +99,7 @@ func TestManualRefreshKeepsTimeForTheKeptReading(t *testing.T) {
 	e, h, renew, c := newRenewEngine(t)
 	cards := &cardHost{renewHost: renew, listDelay: 150 * time.Millisecond}
 	e.host = cards
+	c.add(time.Minute)
 	h.kept = []host.KeptQuota{keptClaude("3", c.t, 50)}
 	var refreshEnd, keptEnd time.Time
 	renew.refresh = func(ctx context.Context, _ string) error {
