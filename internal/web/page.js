@@ -2652,7 +2652,8 @@
   // - With resets in between, however short the time, the line holds the
   //   value up to the first reset, is 100% from there to the last one, and
   //   runs straight from 100% to the next sample, or stays at 100% after
-  //   the last sample.
+  //   the last sample. A next sample read at a reset starts the cycle
+  //   itself, so the line holds the value up to it.
   //
   // The estimated points lie at the resets, and where the time is longer
   // than limit at the multiples of step from the later of the sample and
@@ -2688,7 +2689,7 @@
       } else if (!inside.length) return;
       if (!next) times.push(end);
       var first = inside[0], lastReset = inside[inside.length - 1];
-      var target = next && next[1] - p[1] < RESET_JUMP ? Math.min(p[1], next[1]) : p[1];
+      var target = next && known.indexOf(next[0]) < 0 && next[1] - p[1] < RESET_JUMP ? Math.min(p[1], next[1]) : p[1];
       times.sort(function (a, b) { return a - b; });
       times.forEach(function (t, k) {
         if (k && t === times[k - 1]) return;
@@ -2736,11 +2737,14 @@
   // as a reset or a reading a point above, it holds the value up to that
   // point's time.
   // Null before the first point, and after a last sample older than limit.
-  function lineAt(points, t, limit) {
+  // With before, the value just before t: the line can step at a point,
+  // such as up to a reset or a reading a point above, and before reads it
+  // from the points before t alone.
+  function lineAt(points, t, limit, before) {
     var lo = 0, hi = points.length;
     while (lo < hi) {
       var mid = (lo + hi) >> 1;
-      if (points[mid][0] <= t) lo = mid + 1;
+      if (before ? points[mid][0] < t : points[mid][0] <= t) lo = mid + 1;
       else hi = mid;
     }
     var a = points[lo - 1], b = points[lo];
@@ -2761,20 +2765,19 @@
   // pair whose other account is full. Only accounts with no sample yet are
   // left out. key is "points" or "floor".
   //
-  // The total has points at the samples of its accounts, at their resets,
-  // and where every account is estimated, at their estimated points too.
-  // Between two of its points each account is thus held or straight, and
-  // where every account is estimated so is the total. A point carries the
-  // lowest and highest account for the range band, at index 5 0, 1 when
-  // some account is estimated and 2 when every one is (pooledAt), and at
-  // index 6 its time where an account starts a cycle (isReset), so the
-  // total's line breaks there as the account's does.
+  // The total has a point at every point of its accounts' lines, their
+  // samples, estimated points and resets. Between two of its points each
+  // account is thus held or straight, and so is the total; it can only
+  // step at a point (lineParts). A point carries the lowest and highest
+  // account for the range band, at index 5 0, 1 when some account is
+  // estimated and 2 when every one is (pooledAt), and at index 6 its time
+  // where an account starts a cycle (isReset), so the total's line breaks
+  // there as the account's does.
   function pooled(rows, limit, key) {
-    var times = [], reading = {}, reset = {};
+    var times = [], reset = {};
     rows.forEach(function (r) {
       r[key].forEach(function (p) {
         times.push(p[0]);
-        if (p[5] !== 2) reading[p[0]] = true;
         if (isReset(p)) reset[p[0]] = true;
       });
     });
@@ -2783,7 +2786,7 @@
     times.forEach(function (t, i) {
       if (i && t === times[i - 1]) return;
       var p = pooledAt(rows, t, limit, key);
-      if (!p || !(reading[t] || reset[t] || p[5] === 2)) return;
+      if (!p) return;
       if (reset[t]) p.push(t);
       out.push(p);
     });
@@ -2792,11 +2795,12 @@
 
   // The point of a pooled total at time t, as pooled() describes it; null
   // before every account's first sample. Index 5 is 0 when every account
-  // is measured at t, 1 when only some are, and 2 when none is.
-  function pooledAt(rows, t, limit, key) {
+  // is measured at t, 1 when only some are, and 2 when none is. With
+  // before, the value just before t (lineAt).
+  function pooledAt(rows, t, limit, key, before) {
     var sum = 0, total = 0, lo = 101, hi = -1, estimated = 0, measured = 0;
     rows.forEach(function (r) {
-      var p = lineAt(r[key], t, limit);
+      var p = lineAt(r[key], t, limit, before);
       if (!p) return;
       if (p[5] === 2) estimated++;
       else measured++;
@@ -2826,14 +2830,17 @@
     return out;
   }
 
-  // The value of row at time t for a tooltip, as a point whose time is where
-  // the hover dot goes: an account's lineAt, a total's pooledAt. The values
-  // of the accounts at t are thus what the total is made of. Null where the
-  // row has no data at t.
-  function hoverValue(row, t, limit) {
-    if (row.children) return pooledAt(row.children, t, limit, "points");
+  // The value of row at time t, as a point whose time is where the hover
+  // dot goes: an account's lineAt, a total's pooledAt. Tooltips, the
+  // detail line, the band and the pointer all read a row through it, and
+  // the values of the accounts at t are what the total is made of. key is
+  // "points" (the default) or "floor"; with before, the value just before
+  // t. Null where the row has no data at t.
+  function rowAt(row, t, limit, key, before) {
+    key = key || "points";
+    if (row.children) return pooledAt(row.children, t, limit, key, before);
     if (row.inactive && t > row.lastAt) return null;
-    return lineAt(row.points, t, limit);
+    return lineAt(row[key], t, limit, before);
   }
 
   // The points of row with a reading at their time, where the pointer and
@@ -3099,20 +3106,23 @@
 
   // A band of solid color per quota level. Samples merge while the level
   // stays the same, and edges snap to whole pixels so neighbours leave no seam.
-  // From an estimated point without a reading (index 5 is 2, see
-  // estimateLine and pooled) to the next point the band is paler, and an
+  // The band shows row's floor. Where the row has no reading (index 5 of
+  // rowAt is 2, see estimateLine and pooled) the band is paler, and an
   // empty level has no stripes there; a total with only some accounts
-  // estimated is solid. The band of an inactive window ends at its last
+  // estimated is solid. Between two points the row is measured or
+  // estimated throughout, so the value halfway tells which, also from a
+  // reading to the first estimated point of a gap. The band of an inactive window ends at its last
   // sample, and the rest is hatched as missing data.
-  function drawBand(root, g, points, y0, limit, inactive) {
-    var cursor = g.from;
+  function drawBand(root, g, row, y0, limit) {
+    var cursor = g.from, points = row.floor, inactive = row.inactive;
     runs(points, limit, inactive ? points[points.length - 1][0] : g.now).forEach(function (run) {
       if (run.start > cursor + limit) hatchRect(root, g, cursor, run.start, y0, LANE);
       cursor = run.end;
       var segments = [];
       run.pts.forEach(function (p, i) {
         var end = i + 1 < run.pts.length ? run.pts[i + 1][0] : run.end;
-        var level = quotaLevel(p[1]), estimated = p[5] === 2, last = segments[segments.length - 1];
+        var mid = end > p[0] ? rowAt(row, (p[0] + end) / 2, limit, "floor") : p;
+        var level = quotaLevel(p[1]), estimated = !!mid && mid[5] === 2, last = segments[segments.length - 1];
         if (last && last.level === level && last.estimated === estimated) last.end = end;
         else segments.push({ start: Math.max(g.from, p[0]), end: end, level: level, estimated: estimated });
       });
@@ -3195,7 +3205,7 @@
         fill: cssVar(f.depth ? "--text-secondary" : "--text-primary"), "class": "row-name" }, name), f.depth || r.orphan || hasSecret(f.depth ? r.sub : r.name)));
       if (count) root.appendChild(svgText({ x: nameX + measure(name) + 6, y: y0 + 15, "font-size": 11, fill: cssVar("--text-tertiary") }, count));
       root.appendChild(svg("rect", { x: g.labelW, y: y0, width: g.plotW, height: LANE, rx: 4, fill: cssVar("--chart-lane") }));
-      drawBand(root, g, r.floor, y0, limit, r.inactive);
+      drawBand(root, g, r, y0, limit);
       var rx = g.width - g.rightW + 14;
       if (r.inactive) {
         root.appendChild(svgText({ x: rx, y: y0 + 15, "font-size": 12, fill: cssVar("--text-tertiary"), "class": "row-name" }, translate("inactive")));
@@ -3271,13 +3281,13 @@
       tip.appendChild(el("div", { class: "time", text: fmtDateTime(unixDate(t)) }));
       // An estimated value (see estimateLine and pooled) is marked as such.
       function account(row, strong) {
-        var p = hoverValue(row, t, limit);
+        var p = rowAt(row, t, limit);
         tipRow(tip, "　" + row.sub + (p && p[5] ? translate("estimated_suffix") : ""), p ? p[1] : null, strong);
       }
       flat.forEach(function (f) {
         var r = f.row;
         if (f.depth) { account(r, r.id === rowId); return; }
-        var p = hoverValue(r, t, limit);
+        var p = rowAt(r, t, limit);
         var suffix = (r.children ? translate("total_suffix") : r.inactive ? translate("inactive_suffix") : "") + (p && p[5] ? translate("estimated_suffix") : "");
         tipRow(tip, r.name + suffix, p ? p[1] : null, r.id === rowId);
         if (r.children && !chartExpanded[r.id]) {
@@ -3373,31 +3383,50 @@
     return runs.length ? runs : [{ estimated: !!(pts[0] && pts[0][5]), pts: pts }];
   }
 
-  // Split a line at the points that start a cycle (isReset), those of a
-  // total included where one of its accounts does, and where any of the
-  // keys rises by RESET_JUMP or more, such as a total where an account
-  // starts to report. Resets one sample apart (two accounts, or a reset
-  // seen late) count as one.
-  function splitAtResets(pts, keys) {
+  // The points the detail chart draws a stretch of a row's line through
+  // (runs), in parts. Between two points the line is held or straight, an
+  // account's as a total's (pooled), and it can only step at a point: up
+  // to a reset or a reading a point above, or, in a total, where an
+  // account starts to report or its reading changes. before(t) gives the
+  // value just before t (rowAt with before). Where the line is estimated
+  // next to a point and steps there, a point at the same time with the
+  // value before it comes first, so the line drawn steps where lineAt
+  // does rather than sloping towards the next value. Between readings the
+  // steps are left out, as the smoothed curve leaves them out.
+  //
+  // A part ends at a point that starts a cycle (isReset), and where any of
+  // the keys rises by RESET_JUMP or more, such as a total where an account
+  // starts to report: the part ends there with the value before it, and
+  // the next part starts at the point. Every such time is in resets.
+  function lineParts(pts, before, keys) {
     var parts = [[pts[0]]], resets = [];
     for (var i = 1; i < pts.length; i++) {
-      var up = isReset(pts[i]) || keys.some(function (k) { return pts[i][k] - pts[i - 1][k] >= RESET_JUMP; });
-      if (up && parts.length > 1 && parts[parts.length - 1].length === 1) {
-        parts[parts.length - 1] = [];
-        resets[resets.length - 1] = pts[i][0];
-      } else if (up) {
-        parts.push([]);
-        resets.push(pts[i][0]);
-      }
-      parts[parts.length - 1].push(pts[i]);
-    }
-    // Hold each piece's last value until the reset sample, so the line
-    // reaches the reset instead of stopping a poll interval before it.
-    for (var k = 0; k + 1 < parts.length; k++) {
-      var tail = parts[k][parts[k].length - 1];
-      parts[k].push([parts[k + 1][0][0]].concat(tail.slice(1)));
+      var p = pts[i], prev = pts[i - 1], part = parts[parts.length - 1];
+      var q = p[0] > prev[0] ? before(p[0]) : null;
+      var left = q ? [p[0], q[1], 0, q[3] != null ? q[3] : q[1], q[4] != null ? q[4] : q[1], q[5] || 0] : [p[0]].concat(prev.slice(1, 6));
+      var up = isReset(p) || keys.some(function (k) { return p[k] - left[k] >= RESET_JUMP; });
+      var step = (prev[5] || p[5] || left[5]) && keys.some(function (k) { return Math.abs(p[k] - left[k]) > 1e-9; });
+      if (up || step) part.push(left);
+      if (up) {
+        parts.push([p]);
+        resets.push(p[0]);
+      } else part.push(p);
     }
     return { parts: parts, resets: resets };
+  }
+
+  // A part of a line (lineParts) as drawn, in runs of estimated and
+  // measured stretches (estimatedRuns): an estimated run straight between
+  // its points, as lineAt reads it; a run of readings fitted to a
+  // non-increasing sequence (declining) and smoothed (monotonePath). xy
+  // places a point, key is its value.
+  function drawnRuns(part, key, xy) {
+    return estimatedRuns(part).map(function (run) {
+      var pts = run.estimated ? run.pts : curvePoints(declining(run.pts, key), key);
+      var at = pts.map(function (p) { return xy(p[0], p[key]); });
+      if (at.length === 1) at.push([at[0][0] + 1, at[0][1]]);
+      return { estimated: run.estimated, xy: at, d: run.estimated ? straightPath(at) : monotonePath(at) };
+    });
   }
 
   var WINDOW_SECONDS = { "5h": 5 * 3600, "7d": 7 * 86400 };
@@ -3682,17 +3711,23 @@
     var stretches = runs(row.points, limit, row.inactive ? row.lastAt : g.now);
     var lastRun = stretches[stretches.length - 1];
     var ahead = row.inactive ? null : projection(row, g, lastRun, limit);
-    // Hold the last value to the end of each stretch so the line reaches it;
-    // the last stretch only to the start of the projection. One account
-    // resetting raises a pooled total by its share; the total line breaks
-    // there as the account's does (splitAtResets).
+    // The line and the band of a total, in parts that break at resets
+    // (lineParts). One account resetting raises a total by its share; the
+    // total line breaks there as the account's does. Each stretch holds
+    // its last value to its end so the line reaches it; the last stretch
+    // only to the start of the projection.
+    function before(t) { return rowAt(row, t, limit, "points", true); }
     var pieces = stretches.map(function (run) {
-      var pts = run.pts.slice(), tail = pts[pts.length - 1], end = ahead && run === lastRun ? ahead.t0 : run.end;
-      if (end > tail[0]) pts.push([end].concat(tail.slice(1)));
-      return { pts: pts, split: splitAtResets(pts, [1]) };
+      var end = ahead && run === lastRun ? ahead.t0 : run.end;
+      function held(split) {
+        var part = split.parts[split.parts.length - 1], tail = part[part.length - 1];
+        if (end > tail[0]) part.push([end].concat(tail.slice(1, 6)));
+        return split;
+      }
+      return { line: held(lineParts(run.pts, before, [1])), band: group ? held(lineParts(run.pts, before, [3, 4])) : null };
     });
     var resets = [];
-    pieces.forEach(function (piece) { resets = resets.concat(piece.split.resets); });
+    pieces.forEach(function (piece) { resets = resets.concat(piece.line.resets); });
     var even = row.inactive ? { breaks: [], at: function () { return null; }, extended: function () { return null; } } : rowPace(row, g.now);
 
     head.appendChild(el("span", { class: "detail-name" }, (row.orphan ? [el("span", { class: SENSITIVE, text: row.name })] : maskedNodes(row.name)).concat([" · " + translate(historyWindow === "5h" ? "quota_5h" : "quota_7d")])));
@@ -3807,24 +3842,29 @@
     // heading to one short line.
     $("legend-band").hidden = !group;
     var estimatedShown = false;
+    function place(t, v) { return [g.x(t), y(v)]; }
     pieces.forEach(function (piece) {
-      if (group) splitAtResets(piece.pts, [3, 4]).parts.forEach(function (part) {
+      // The band from the lowest account to the highest: the upper edge
+      // forward, the lower one back, each drawn as the line is.
+      if (group) piece.band.parts.forEach(function (part) {
         if (part.length < 2) return;
-        var upper = curvePoints(declining(part, 4), 4).map(function (p) { return [g.x(p[0]), y(p[4])]; });
-        var lower = curvePoints(declining(part, 3), 3).map(function (p) { return [g.x(p[0]), y(p[3])]; }).reverse();
-        plot.appendChild(svg("path", { d: monotonePath(upper) + monotonePath(lower).replace(/^M/, "L") + "Z", fill: cssVar("--text-secondary"), "fill-opacity": 0.13 }));
+        var upper = drawnRuns(part, 4, place).map(function (run) { return run.d; });
+        var lower = drawnRuns(part, 3, place).reverse().map(function (run) {
+          var back = run.xy.slice().reverse();
+          return run.estimated ? straightPath(back) : monotonePath(back);
+        });
+        var d = upper.concat(lower).map(function (s, k) { return k ? s.replace(/^M/, "L") : s; }).join("");
+        plot.appendChild(svg("path", { d: d + "Z", fill: cssVar("--text-secondary"), "fill-opacity": 0.13 }));
       });
-      // Each piece starts at its reset sample, so the return to full is a
-      // break in the line rather than a slope that never happened.
-      // Estimated stretches (estimateLine, and a total with an account's
-      // share estimated, pooled) are dashed, and straight between their
-      // points, as lineAt and the tooltips read them.
-      piece.split.parts.forEach(function (part) {
-        estimatedRuns(declining(part, 1)).forEach(function (run) {
-          var xy = (run.estimated ? run.pts : curvePoints(run.pts, 1)).map(function (p) { return [g.x(p[0]), y(p[1])]; });
-          if (xy.length === 1) xy.push([xy[0][0] + 1, xy[0][1]]);
-          var d = run.estimated ? straightPath(xy) : monotonePath(xy);
-          if (!group) plot.appendChild(svg("path", { d: d + "L" + xy[xy.length - 1][0] + " " + y(0) + "L" + xy[0][0] + " " + y(0) + "Z", fill: "url(#chart-fade)" }));
+      // Each part starts at its reset, so the return to full is a break in
+      // the line rather than a slope that never happened. Estimated
+      // stretches (estimateLine, and a total with an account's share
+      // estimated, pooled) are dashed, and straight between their points,
+      // as lineAt and the tooltips read them.
+      piece.line.parts.forEach(function (part) {
+        drawnRuns(part, 1, place).forEach(function (run) {
+          var d = run.d, ends = run.xy;
+          if (!group) plot.appendChild(svg("path", { d: d + "L" + ends[ends.length - 1][0] + " " + y(0) + "L" + ends[0][0] + " " + y(0) + "Z", fill: "url(#chart-fade)" }));
           var line = { d: d, fill: "none", stroke: cssVar("--text-primary"), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" };
           if (run.estimated) { line["stroke-dasharray"] = "5 4"; line["stroke-opacity"] = 0.7; }
           plot.appendChild(svg("path", line));
@@ -3946,7 +3986,7 @@
         placeTip(tip, box, g, t, 6);
         return;
       }
-      var p = hoverValue(row, t, limit);
+      var p = rowAt(row, t, limit);
       if (p) { dot.setAttribute("cx", g.x(p[0])); dot.setAttribute("cy", y(p[1])); dot.setAttribute("visibility", "visible"); }
       else dot.setAttribute("visibility", "hidden");
       if (hoverSource !== "detail") { tip.hidden = true; return; }
@@ -3955,7 +3995,7 @@
       if (group) {
         tipRow(tip, translate("total") + (p && p[5] ? translate("estimated_suffix") : ""), p ? p[1] : null, true);
         row.children.slice(0, 6).forEach(function (c) {
-          var q = hoverValue(c, t, limit);
+          var q = rowAt(c, t, limit);
           tipRow(tip, "　" + c.sub + (q && q[5] ? translate("estimated_suffix") : ""), q ? q[1] : null, false);
         });
         if (row.children.length > 6) tip.appendChild(el("div", { class: "row muted", text: translate("more_accounts", row.children.length - 6) }));
@@ -4011,10 +4051,11 @@
 
   // The nearest reading of the detail row (readingsOf), so the crosshair
   // and tooltip show a measured time. Where the row is estimated at the
-  // pointer's time (hoverValue; a total where every account is), only a
-  // reading within half a sample step and SNAP_PX pixels catches the
-  // pointer, so the estimates in between can be pointed at, also over a
-  // short stretch; elsewhere one within the gap limit does. Beyond that,
+  // pointer's time (rowAt; a total where every account is), only a
+  // reading within half a sample step, SNAP_PX pixels and a quarter of
+  // the estimated stretch (estimatedSpan) catches the pointer, so the
+  // estimates in between can be pointed at, the middle half of a short
+  // stretch too; elsewhere one within the gap limit does. Beyond that,
   // and after now, the pointer's own time is kept.
   function snapTime(t) {
     if (t > chartGeom.now) return t;
@@ -4022,9 +4063,36 @@
     snapPoints.forEach(function (p) {
       if (p[0] >= chartGeom.from && p[0] <= chartGeom.to && (best == null || Math.abs(p[0] - t) < Math.abs(best - t))) best = p[0];
     });
-    var here = snapRow ? hoverValue(snapRow, t, limit) : null;
-    var reach = here && here[5] === 2 ? Math.min(sampleStep() / 2, SNAP_PX * (chartGeom.to - chartGeom.from) / chartGeom.plotW) : limit;
+    var here = snapRow ? rowAt(snapRow, t, limit) : null, reach = limit;
+    if (here && here[5] === 2) {
+      reach = Math.min(sampleStep() / 2, SNAP_PX * (chartGeom.to - chartGeom.from) / chartGeom.plotW);
+      reach = Math.min(reach, estimatedSpan(snapRow, t, limit, 4 * reach) / 4);
+    }
     return best != null && Math.abs(best - t) <= reach ? best : t;
+  }
+
+  // The length of the stretch around t where row is estimated (rowAt, a
+  // total where every account is): from point to point of the row, as
+  // long as the row is estimated halfway between two points, which it
+  // then is throughout (drawBand). A stretch longer than enough is not
+  // followed further. After the last point, the stretch ends at t.
+  function estimatedSpan(row, t, limit, enough) {
+    var pts = row.points, lo = 0, hi = pts.length;
+    while (lo < hi) {
+      var mid = (lo + hi) >> 1;
+      if (pts[mid][0] <= t) lo = mid + 1;
+      else hi = mid;
+    }
+    function estimated(i) {
+      var p = pts[i] && pts[i + 1] ? rowAt(row, (pts[i][0] + pts[i + 1][0]) / 2, limit) : null;
+      return !!p && p[5] === 2;
+    }
+    var a = lo - 1, b = lo;
+    if (a < 0) return 0;
+    var start = pts[a][0], end = b < pts.length ? pts[b][0] : t;
+    while (end - start < enough && estimated(a - 1)) start = pts[--a][0];
+    while (end - start < enough && b < pts.length && estimated(b)) end = pts[++b][0];
+    return end - start;
   }
 
   function setHover(t, rowId) {
