@@ -228,7 +228,7 @@
       legend_pace_extended: "匀速参考往回延长到本周期起点（周期中途预定重置变了）",
       legend_pooled: "多账号的服务显示合计额度，点击行查看详情，点击 ▸ 或再点一次展开各账号",
       legend_band: "阴影：账号间的最低到最高",
-      legend_estimated: "合计中有账号缺数据，按它前后的读数估算",
+      legend_estimated: "缺数据的时段按已有的读数和重置时间估算",
       data_table: "数据表",
       col_quota: "额度", col_account: "账号", col_latest: "最新", col_min: "最低", col_max: "最高", col_samples: "样本", col_to_reset: "距重置",
       events: "事件",
@@ -424,7 +424,7 @@
       legend_pace_extended: "Even pace extended back to the cycle start (the reset moved within the cycle)",
       legend_pooled: "Services with several accounts show their total; click a row for details, and click ▸ or the row again to list the accounts",
       legend_band: "Shade: the lowest to the highest account",
-      legend_estimated: "An account of the total is missing data; estimated from its readings before and after",
+      legend_estimated: "Missing stretches are estimated from the readings and reset times",
       data_table: "Data table",
       col_quota: "Quota", col_account: "Account", col_latest: "Latest", col_min: "Lowest", col_max: "Highest", col_samples: "Samples", col_to_reset: "Until reset",
       events: "Events",
@@ -2630,32 +2630,50 @@
   // Pooled remaining of several accounts: the mean percentage weighted by
   // the accounts' weights, which is the share of the total quota left when
   // the weights match the sizes of the plans. Each point also carries the
-  // lowest and highest account for the range band, and 1 when an account's
-  // share is estimated (gapValue). key is "points" or "floor".
+  // lowest and highest account for the range band, and at index 5 whether
+  // it is estimated (gapValue): 0 for no, 1 when some account's share is,
+  // 2 for a point without a reading at its time, as in fillGaps. key is
+  // "points" or "floor", and raw the key of the accounts' samples without
+  // the estimated points of fillGaps ("samples" or "sampleFloor"; key
+  // itself when left out).
   //
   // An account without a recent sample keeps its share as estimated, or the
   // total would jump to the mean of the others, such as to 100% for a pair
   // whose other account is full. Only accounts with no sample yet are left
-  // out. The total has points only at the samples of its accounts, so it
-  // covers only the times some account has data for; a reset within an
-  // account's gap shows at the next sample of another account.
-  function pooled(rows, limit, key) {
-    var times = [];
-    rows.forEach(function (r) { r[key].forEach(function (p) { times.push(p[0]); }); });
+  // out. The estimates come from the samples, so the estimated points of the
+  // accounts change no value. While some account has a recent sample, the
+  // total has points at the samples of its accounts only, as without them.
+  // Where every account is estimated, it takes the times of their estimated
+  // points too (marked 2), and so do the times since the last point of the
+  // total up to there (marked 2 as well), which would otherwise leave a gap
+  // longer than limit.
+  function pooled(rows, limit, key, raw) {
+    var times = [], real = {};
+    rows.forEach(function (r) {
+      r[key].forEach(function (p) {
+        times.push(p[0]);
+        if (p[5] !== 2) real[p[0]] = true;
+      });
+    });
     times.sort(function (a, b) { return a - b; });
-    var out = [];
+    var out = [], bridge = [];
     times.forEach(function (t, i) {
       if (i && t === times[i - 1]) return;
       var sum = 0, total = 0, lo = 101, hi = -1, estimated = 0, fresh = false;
       rows.forEach(function (r) {
-        var v = gapValue(r[key], r.resets, t, limit);
+        var v = gapValue(r[raw] || r[key], r.resets, t, limit);
         if (!v) return;
         if (v.estimated) estimated = 1;
         else fresh = true;
         sum += r.weight * v.value; total += r.weight; lo = Math.min(lo, v.value); hi = Math.max(hi, v.value);
       });
-      // With every account estimated there is no data at all: a gap.
-      if (fresh) out.push([t, sum / total, 0, lo, hi, estimated]);
+      if (!total) return;
+      var p = [t, sum / total, 0, lo, hi, fresh ? estimated : 2];
+      if (fresh && !real[t]) { p[5] = 2; bridge.push(p); return; }
+      var prev = out[out.length - 1];
+      if (prev && t - prev[0] > limit) out.push.apply(out, bridge);
+      bridge = [];
+      out.push(p);
     });
     return out;
   }
@@ -2700,6 +2718,37 @@
     return { value: value, estimated: true };
   }
 
+  // An account's samples with estimated points in their gaps (gapValue), so
+  // its row shows an estimate where it has no data rather than a gap: in
+  // each gap longer than limit at the multiples of step and at the
+  // scheduled reset, and after the last sample up to end, the latest point.
+  // Without end, as for an inactive window, the samples end at the last one.
+  // Nothing goes before the first sample, nor before from, the left end of
+  // the history. An estimated point is [t, value, 0, value, value, 2], index
+  // 5 as in pooled: a point without a reading at its time.
+  function fillGaps(points, resets, limit, step, from, end) {
+    var out = [];
+    points.forEach(function (p, i) {
+      out.push(p);
+      var next = points[i + 1], stop = next ? next[0] : end;
+      if (!(stop - p[0] > limit)) return;
+      var pair = next ? [p, next] : [p], times = [];
+      for (var t = (Math.floor(Math.max(p[0], from) / step) + 1) * step; t < stop; t += step) {
+        if (t - p[0] >= step / 2 && stop - t >= step / 2) times.push(t);
+      }
+      var reset = resetAsOf(resets, p[0]);
+      if (reset > p[0] && reset < stop) times.push(reset);
+      if (!next) times.push(end);
+      times.sort(function (a, b) { return a - b; });
+      times.forEach(function (t, k) {
+        if (k && t === times[k - 1]) return;
+        var v = gapValue(pair, resets, t, limit).value;
+        out.push([t, v, 0, v, v, 2]);
+      });
+    });
+    return out;
+  }
+
 
   // The lowest remaining so far in each cycle. Response headers report a
   // point more than active queries (51 against 50), which near a threshold
@@ -2717,8 +2766,10 @@
   }
 
   // One row per quota group label. A label with several accounts becomes a
-  // pooled row that expands into one row per account. floor holds the
-  // samples as cycleFloor() leaves them, for the band and the rate of use.
+  // pooled row that expands into one row per account. points are the
+  // samples with the estimated points of fillGaps up to now, samples the
+  // samples alone. floor and sampleFloor hold them as cycleFloor() leaves
+  // them, for the band and the rate of use.
   //
   // A window shows while the status still reports it, or while it has a
   // sample in the chosen range. A window that only has samples is inactive,
@@ -2756,8 +2807,8 @@
         });
       });
     });
-    var limit = gapLimit();
-    var from = new Date(history.from).getTime() / 1000;
+    var limit = gapLimit(), step = sampleStep();
+    var from = new Date(history.from).getTime() / 1000, to = new Date(history.to).getTime() / 1000;
     var byLabel = {}, order = [], seen = {};
     // A window the status reports without samples in the history, such as
     // one not queried within the range, still gets its row, with the current
@@ -2787,10 +2838,13 @@
       if (account === undefined) account = accountOf["auth|" + s.auth_index];
       if (!byLabel[id]) { byLabel[id] = []; order.push(id); }
       var title = groupName(shared[s.group], s.label), total = groupName(shared[s.group], s.source_label || s.label);
+      var resets = Array.isArray(s.resets) ? s.resets : [];
+      // An inactive window has no data after its last sample.
+      var points = fillGaps(s.points, resets, limit, step, from - step, meta ? to : null);
       byLabel[id].push({ id: s.group + "|" + s.window, name: title.name + extra, prefix: title.prefix, short: title.short, source: source,
         total: { name: total.name + extra, prefix: total.prefix, short: total.short },
         sub: meta ? meta.email : emailOf[s.auth_index] || s.auth_index || "", group: s.group, inactive: !meta, lastAt: lastPoint ? lastPoint[0] : null,
-        points: s.points, floor: cycleFloor(s.points), resets: Array.isArray(s.resets) ? s.resets : [],
+        points: points, floor: cycleFloor(points), samples: s.points, sampleFloor: cycleFloor(s.points), resets: resets,
         reset: meta ? meta.reset : null, weight: meta ? meta.weight : 1, last: lastPoint ? lastPoint[1] : meta.remaining,
         account: account === undefined ? status.accounts.length + seq : account, seq: seq,
         // No current account: the name, often the internal group key, is
@@ -2836,7 +2890,7 @@
     // The title of the total, as groupName gives it for the label the
     // accounts share; an account that names its service decides.
     var title = (kids.filter(function (k) { return k.total.prefix; })[0] || kids[0]).total;
-    return { id: "group:" + id, name: title.name, prefix: title.prefix, short: title.short, children: kids, points: pooled(kids, limit, "points"), floor: pooled(kids, limit, "floor"),
+    return { id: "group:" + id, name: title.name, prefix: title.prefix, short: title.short, children: kids, points: pooled(kids, limit, "points", "samples"), floor: pooled(kids, limit, "floor", "sampleFloor"),
       last: kids.reduce(function (sum, k) { return sum + k.weight * k.last; }, 0) / weights,
       reset: resets.length ? Math.min.apply(null, resets) : null, groups: kids.map(function (k) { return k.group; }) };
   }
@@ -2948,8 +3002,10 @@
 
   // A band of solid color per quota level. Samples merge while the level
   // stays the same, and edges snap to whole pixels so neighbours leave no seam.
-  // The band of an inactive window ends at its last sample, and the rest is
-  // hatched as missing data.
+  // From an estimated point without a reading (index 5 is 2, see fillGaps
+  // and pooled) to the next point the band is paler; a total with only some
+  // accounts estimated is solid. The band of an inactive window ends at its
+  // last sample, and the rest is hatched as missing data.
   function drawBand(root, g, points, y0, limit, inactive) {
     var cursor = g.from;
     runs(points, limit, inactive ? points[points.length - 1][0] : g.now).forEach(function (run) {
@@ -2958,14 +3014,15 @@
       var segments = [];
       run.pts.forEach(function (p, i) {
         var end = i + 1 < run.pts.length ? run.pts[i + 1][0] : run.end;
-        var level = quotaLevel(p[1]), last = segments[segments.length - 1];
-        if (last && last.level === level) last.end = end;
-        else segments.push({ start: Math.max(g.from, p[0]), end: end, level: level });
+        var level = quotaLevel(p[1]), estimated = p[5] === 2, last = segments[segments.length - 1];
+        if (last && last.level === level && last.estimated === estimated) last.end = end;
+        else segments.push({ start: Math.max(g.from, p[0]), end: end, level: level, estimated: estimated });
       });
       segments.forEach(function (seg) {
         if (seg.end <= g.from) return;
         var x0 = Math.round(g.x(seg.start)), x1 = Math.max(x0 + 1, Math.round(g.x(seg.end)));
-        levelRect(root, { x: x0, y: y0, width: x1 - x0, height: LANE, "fill-opacity": seg.level === "empty" ? 0.95 : 0.8, "shape-rendering": "crispEdges" }, seg.level);
+        var opacity = seg.estimated ? 0.4 : seg.level === "empty" ? 0.95 : 0.8;
+        levelRect(root, { x: x0, y: y0, width: x1 - x0, height: LANE, "fill-opacity": opacity, "shape-rendering": "crispEdges" }, seg.level);
       });
     });
     hatchRect(root, g, inactive ? cursor : dataEnd(g, cursor, limit), g.to, y0, LANE);
@@ -3118,15 +3175,19 @@
         var p = valueAt(row.points, t);
         return p && t - p[0] <= limit && !(row.inactive && t > row.lastAt) ? p : null;
       }
-      function at(row) { var p = sample(row); return p ? p[1] : null; }
+      // An estimated value (see fillGaps and pooled) is marked as such.
+      function account(row, strong) {
+        var p = sample(row);
+        tipRow(tip, "　" + row.sub + (p && p[5] ? translate("estimated_suffix") : ""), p ? p[1] : null, strong);
+      }
       flat.forEach(function (f) {
         var r = f.row;
-        if (f.depth) { tipRow(tip, "　" + r.sub, at(r), r.id === rowId); return; }
+        if (f.depth) { account(r, r.id === rowId); return; }
         var p = sample(r);
-        var suffix = r.children ? translate("total_suffix") + (p && p[5] ? translate("estimated_suffix") : "") : r.inactive ? translate("inactive_suffix") : "";
+        var suffix = (r.children ? translate("total_suffix") : r.inactive ? translate("inactive_suffix") : "") + (p && p[5] ? translate("estimated_suffix") : "");
         tipRow(tip, r.name + suffix, p ? p[1] : null, r.id === rowId);
         if (r.children && !chartExpanded[r.id]) {
-          r.children.slice(0, 5).forEach(function (c) { tipRow(tip, "　" + c.sub, at(c), false); });
+          r.children.slice(0, 5).forEach(function (c) { account(c, false); });
           if (r.children.length > 5) tip.appendChild(el("div", { class: "row muted", text: translate("more_accounts", r.children.length - 5) }));
         }
       });
@@ -3392,8 +3453,8 @@
   function rowPace(row, now) {
     var length = WINDOW_SECONDS[historyWindow];
     var parts = !length ? [] : (row.children || [row]).map(function (r) {
-      var segments = paceSegments(r.resets, length, r.reset, now, r.points);
-      return { weight: row.children ? r.weight : 1, segments: segments, extensions: paceExtensions(segments, r.points, length) };
+      var segments = paceSegments(r.resets, length, r.reset, now, r.samples);
+      return { weight: row.children ? r.weight : 1, segments: segments, extensions: paceExtensions(segments, r.samples, length) };
     });
     var breaks = [];
     parts.forEach(function (part) {
@@ -3443,10 +3504,11 @@
   }
 
   // The current rate of a 5-hour window, in points per second (rate): the
-  // recent slope of this cycle's lowest readings so far (cycleFloor). held
-  // tells whether the latest value counts until now, as a pause.
+  // recent slope of this cycle's lowest readings so far (cycleFloor), without
+  // the estimated points that have no reading (index 5 is 2). held tells
+  // whether the latest value counts until now, as a pause.
   function currentRate(row, now) {
-    var floor = row.floor, start = 0;
+    var floor = row.floor.filter(function (p) { return p[5] !== 2; }), start = 0;
     for (var i = 1; i < floor.length; i++) if (floor[i][1] > floor[i - 1][1]) start = i;
     var pts = floor.slice(start), tail = pts[pts.length - 1];
     var held = now - tail[0] > (tail[2] === 1 ? HOLD_AFTER : Math.max(HOLD_AFTER, sampleStep() * 1.5));
@@ -3460,11 +3522,12 @@
   // the rate follows the daily rhythm of use rather than its latest hours.
   // A pooled row averages the rates of its accounts by their weights, each
   // from its own reset, over the accounts with a cycle under way and a
-  // sample in it. Null when there is none.
+  // sample in it. The estimated points of fillGaps do not count. Null when
+  // there is none.
   function cycleRate(row, now) {
     var length = WINDOW_SECONDS[historyWindow], sum = 0, total = 0;
     (row.children || [row]).forEach(function (r) {
-      var start = r.reset - length, low = r.floor[r.floor.length - 1];
+      var floor = r.sampleFloor || r.floor, start = r.reset - length, low = floor[floor.length - 1];
       if (!low || !r.reset || start >= now || r.reset <= now || low[0] < start) return;
       sum += r.weight * (100 - low[1]) / (now - start);
       total += r.weight;
@@ -3480,8 +3543,8 @@
   // ends, now; for a 5-hour window whose rate does not yet hold the latest
   // value until now, at the latest sample, so the line does not level off
   // before a projection that still falls. Null without a reset ahead on the
-  // axis, without current data, with nothing left, without a rate, or for
-  // a total whose latest value is estimated.
+  // axis, without current data, with nothing left, without a rate, or when
+  // the latest value is estimated (fillGaps, pooled).
   function projection(row, g, lastRun, limit) {
     var last = row.points[row.points.length - 1];
     if (g.to <= g.now || !lastRun || lastRun.end < g.now - limit || !(last[1] > 0)) return null;
@@ -3506,7 +3569,9 @@
   // lowest to its highest account.
   function renderDetail(row, head, box) {
     var g = chartGeom, limit = gapLimit();
-    snapPoints = row.points;
+    // The pointer and the arrow keys stop at readings only, not at the
+    // estimated points without one (index 5 is 2).
+    var marks = snapPoints = row.points.filter(function (p) { return p[5] !== 2; });
     var group = !!row.children;
     // An inactive window ends at its last sample, without projection or
     // even pace.
@@ -3647,7 +3712,8 @@
       });
       // Each piece starts at its reset sample, so the return to full is a
       // break in the line rather than a slope that never happened.
-      // A total with an account's share estimated (pooled) is dashed there.
+      // Estimated stretches (fillGaps, and a total with an account's share
+      // estimated, pooled) are dashed.
       piece.split.parts.forEach(function (part) {
         estimatedRuns(declining(part, 1)).forEach(function (run) {
           var xy = curvePoints(run.pts, 1).map(function (p) { return [g.x(p[0]), y(p[1])]; });
@@ -3693,8 +3759,10 @@
       if (outLabel) root.appendChild(svgText({ x: outLabel.x, y: H - 6, "text-anchor": "middle", "font-size": 11, "font-weight": 650, fill: cssVar("--text-primary") }, outLabel.text));
       else root.appendChild(svgText({ x: rightX, y: py + 4, "font-size": 12, "font-weight": 650, fill: cssVar("--text-secondary") }, pct(ahead.left)));
     }
+    // The dot marks the latest reading; an estimate there ends the line
+    // without one.
     var last = row.points[row.points.length - 1];
-    if (last && !row.inactive && lastRun.end >= g.now - limit) {
+    if (last && last[5] !== 2 && !row.inactive && lastRun.end >= g.now - limit) {
       root.appendChild(svg("circle", { cx: g.x(ahead ? ahead.t0 : lastRun.end), cy: y(last[1]), r: 4, fill: cssVar("--text-primary"), stroke: cssVar("--bg-primary"), "stroke-width": 2 }));
     }
     // An axis that ends now shows the current value and the even pace at the
@@ -3727,20 +3795,20 @@
     var tip = el("div", { class: "tooltip", hidden: true });
     box.appendChild(tip);
 
-    // Keyboard: step through the samples on the axis.
+    // Keyboard: step through the readings on the axis.
     var keyIndex = -1, first = 0;
-    while (first < row.points.length - 1 && row.points[first][0] < g.from) first++;
+    while (first < marks.length - 1 && marks[first][0] < g.from) first++;
     function showSample(i) {
-      if (i < first || i >= row.points.length) return;
+      if (i < first || i >= marks.length) return;
       keyIndex = i;
       hoverSource = "detail";
-      setHover(row.points[i][0], row.id);
+      setHover(marks[i][0], row.id);
     }
-    hit.addEventListener("focus", function () { showSample(keyIndex < 0 ? row.points.length - 1 : keyIndex); });
+    hit.addEventListener("focus", function () { showSample(keyIndex < 0 ? marks.length - 1 : keyIndex); });
     hit.addEventListener("blur", function () { setHover(null); });
     hit.addEventListener("keydown", function (e) {
       if (e.key === "ArrowLeft") { showSample(Math.max(first, keyIndex - 1)); e.preventDefault(); }
-      if (e.key === "ArrowRight") { showSample(Math.min(row.points.length - 1, keyIndex + 1)); e.preventDefault(); }
+      if (e.key === "ArrowRight") { showSample(Math.min(marks.length - 1, keyIndex + 1)); e.preventDefault(); }
     });
 
     function paceRow(t) {
@@ -3780,11 +3848,13 @@
         tipRow(tip, translate("total") + (p && p[5] ? translate("estimated_suffix") : ""), p ? p[1] : null, true);
         row.children.slice(0, 6).forEach(function (c) {
           var q = valueAt(c.points, t);
-          tipRow(tip, "　" + c.sub, q && t - q[0] <= limit ? q[1] : null, false);
+          if (q && t - q[0] > limit) q = null;
+          tipRow(tip, "　" + c.sub + (q && q[5] ? translate("estimated_suffix") : ""), q ? q[1] : null, false);
         });
         if (row.children.length > 6) tip.appendChild(el("div", { class: "row muted", text: translate("more_accounts", row.children.length - 6) }));
       } else {
-        tipRow(tip, row.name + (p ? translate(p[2] === 1 ? "passive_sample" : "active_sample") : ""), p ? p[1] : null, true);
+        var kind = !p ? "" : p[5] ? "estimated_suffix" : p[2] === 1 ? "passive_sample" : "active_sample";
+        tipRow(tip, row.name + (kind ? translate(kind) : ""), p ? p[1] : null, true);
       }
       paceRow(t);
       var near = (g.to - g.from) / g.plotW * 8;
@@ -3824,9 +3894,9 @@
     setHover(snapTime(t), rowId);
   }
 
-  // The nearest sample of the detail row, so the crosshair and tooltip show a
-  // measured time. Inside a data gap and after now the pointer's own time is
-  // kept.
+  // The nearest reading of the detail row, so the crosshair and tooltip show
+  // a measured time. Inside a data gap, among estimated points only, and
+  // after now the pointer's own time is kept.
   function snapTime(t) {
     if (t > chartGeom.now) return t;
     var best = null;
@@ -3840,14 +3910,15 @@
     hoverListeners.forEach(function (fn) { fn(t, rowId); });
   }
 
-  // The table covers the requested range, without the sample before it.
+  // The table covers the requested range, without the sample before it,
+  // and the readings only, not the estimated points of fillGaps.
   function renderChartTable(rows) {
     var table = $("chart-table");
     var from = new Date(history.from).getTime() / 1000;
     clear(table);
     rows.forEach(function (r) {
       (r.children || [r]).forEach(function (c) {
-        var values = c.points.filter(function (p) { return p[0] >= from; }).map(function (p) { return p[1]; });
+        var values = c.samples.filter(function (p) { return p[0] >= from; }).map(function (p) { return p[1]; });
         table.appendChild(el("tr", {}, [
           c.orphan ? el("td", { class: SENSITIVE, text: c.name }) : el("td", {}, maskedNodes(c.name)),
           el("td", { class: SENSITIVE, text: c.sub }),

@@ -1857,9 +1857,9 @@ test("a quota group of an account with several names its service apart from the 
     group_order: ["GPT", "Claude", "Gemini", "Claude / GPT"],
   };
   const providerTitle = (id) => titles[id] || id;
-  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "fitName", "graphemes", "chartRows", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime"], {
+  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "fitName", "graphemes", "chartRows", "fillGaps", "resetAsOf", "gapValue", "valueAt", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime"], {
     status, providerTitle, rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5,
-    gapLimit: () => 900, pooled: () => [], graphemeSegmenter: undefined,
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], graphemeSegmenter: undefined,
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
   assert.deepEqual(plain(ctx.sharedGroups(status.accounts)), { "antigravity:4:gemini": "antigravity", "antigravity:4:cg": "antigravity" });
@@ -2207,10 +2207,10 @@ test("a Claude account with several groups never shows Claude · Claude", () => 
     ],
     group_order: ["Claude", "Fable"],
   };
-  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor",
+  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "fillGaps", "resetAsOf", "gapValue", "valueAt", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor",
     "accountWeight", "pooledRow", "parseTime", "renderChartTable"], {
     status, providerTitle: (id) => titles[id] || id, rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5,
-    gapLimit: () => 900, pooled: () => [],
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [],
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
   const now = 1795280000;
@@ -2312,10 +2312,10 @@ test("masking blurs the suffix of an account and leaves its service readable", (
   };
   const element = (tag, attrs = {}, children = []) => ({ tag, ...attrs, children });
   const ctx = context(["accountSecrets", "hasSecret", "maskedNodes", "sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName",
-    "chartRows", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime", "renderChartTable"], {
+    "chartRows", "fillGaps", "resetAsOf", "gapValue", "valueAt", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime", "renderChartTable"], {
     status, SENSITIVE: "account-sensitive", el: element, document: { createTextNode: (text) => ({ text }) },
     providerList: () => [{ id: "claude", title: "Claude" }, { id: "codex", title: "GPT" }], providerTitle: (id) => ({ claude: "Claude" })[id] || id,
-    rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5, gapLimit: () => 900, pooled: () => [],
+    rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5, gapLimit: () => 900, sampleStep: () => 300, pooled: () => [],
     clear: () => {}, pct: String, fmtCountdown: String, translate: (k) => k,
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
@@ -2405,14 +2405,15 @@ test("a pooled total estimates an account missing data rather than leaving it ou
   gap.forEach((p) => { assert.equal(p[1], 75.5); assert.equal(p[5], 1); });
   const measured = out.filter((p) => p[0] <= t0 + H + limit || p[0] >= t0 + 3 * H);
   measured.forEach((p) => assert.equal(p[5], 0));
-  // With no account fresh there is no point: a gap of the total.
+  // Without estimated points of the accounts (fillGaps), the total has
+  // points at their samples only.
   const both = ctx.pooled([{ weight: 1, resets: [], points: [[t0, 50, 0], [t0 + 2 * H, 40, 0]] },
     { weight: 1, resets: [], points: [[t0, 70, 0], [t0 + 2 * H, 60, 0]] }], limit, "points");
   assert.deepEqual(JSON.parse(JSON.stringify(both.map((p) => p[0]))), [t0, t0 + 2 * H]);
 
   // A reset within the gap shows at the next sample of a fresh account;
-  // the total gets no point of its own there, so a stretch without any
-  // fresh account stays a gap.
+  // without estimated points of the accounts the total gets no point of its
+  // own there.
   const resetB = { weight: 1, resets: [[t0, t0 + H + 1800]], points: [[t0, 20, 0], [t0 + 3 * H, 100, 0]] };
   const fresh = { weight: 1, resets: [], points: every(t0, t0 + 3 * H, 50) };
   const total = ctx.pooled([resetB, fresh], limit, "points");
@@ -2455,6 +2456,190 @@ test("estimated stretches of a line are split off and share their ends", () => {
   assert.deepEqual(plain(ctx.estimatedRuns(pts).map((r) => [r.estimated, r.pts.map((p) => p[0])])),
     [[true, [1, 2, 3, 4]], [false, [4, 5]]]);
   assert.deepEqual(plain(ctx.estimatedRuns([[1, 50, 0]]).map((r) => [r.estimated, r.pts.length])), [[false, 1]]);
+});
+
+function fillContext() {
+  return context(["valueAt", "pooled", "resetAsOf", "gapValue", "fillGaps"], { RESET_JUMP: 5 });
+}
+
+test("a gap of one account gets estimated points by the sample step, valued as gapValue values them", () => {
+  const ctx = fillContext();
+  const step = 300, limit = 1050, t0 = 1000200;
+  // 62% at t0 and 57% 108 minutes later, with nothing in between.
+  const samples = [[t0, 62, 0], [t0 + 6480, 57, 1]];
+  const out = ctx.fillGaps(samples, [], limit, step, 0, null);
+  assert.equal(out[0], samples[0]);
+  assert.equal(out[out.length - 1], samples[1]);
+  const added = out.slice(1, -1);
+  assert.deepEqual(plain(added.map((p) => p[0])), Array.from({ length: 21 }, (_, i) => t0 + 300 * (i + 1)));
+  added.forEach((p) => {
+    assert.equal(p[5], 2);
+    assert.equal(p[1], ctx.gapValue(samples, [], p[0], limit).value);
+    assert.deepEqual(plain(p.slice(2, 5)), [0, p[1], p[1]]);
+  });
+  // The last value while recent, then straight down towards the next sample.
+  assert.equal(added[2][1], 62);
+  assert.ok(Math.abs(added[3][1] - (62 - 5 * 1200 / 6480)) < 1e-9);
+  for (let i = 1; i < out.length; i++) {
+    assert.ok(out[i][1] <= out[i - 1][1]);
+    assert.ok(out[i][0] - out[i - 1][0] <= limit);
+  }
+  // Samples closer than the limit get nothing between them.
+  const dense = [[t0, 62, 0], [t0 + 900, 61, 0]];
+  assert.deepEqual(plain(ctx.fillGaps(dense, [], limit, step, 0, null)), plain(dense));
+  assert.deepEqual(plain(ctx.fillGaps([], [], limit, step, 0, t0)), []);
+});
+
+test("estimated points return to full at a reset within the gap and reach now after the last sample", () => {
+  const ctx = fillContext();
+  const step = 300, limit = 1050, t0 = 1000200;
+  // A reset at t0 + 2050, between the grid times.
+  const samples = [[t0, 10, 0], [t0 + 4200, 80, 0]];
+  const resets = [[t0, t0 + 2050], [t0 + 4200, t0 + 20000]];
+  const out = ctx.fillGaps(samples, resets, limit, step, 0, null);
+  const at = (t) => out.find((p) => p[0] === t);
+  assert.equal(at(t0 + 1800)[1], 10);
+  assert.equal(at(t0 + 2050)[1], 100);
+  assert.equal(at(t0 + 2050)[5], 2);
+  assert.ok(Math.abs(at(t0 + 3000)[1] - (100 - 20 * 950 / 2150)) < 1e-9);
+  const times = out.map((p) => p[0]);
+  assert.deepEqual(plain(times), plain(times.slice().sort((a, b) => a - b)));
+
+  // After the last sample: the last value until the reset, then 100%, up
+  // to end, which is the last point.
+  const now = t0 + 3000;
+  const tail = ctx.fillGaps([[t0, 30, 0]], [[t0, t0 + 2000]], limit, step, 0, now);
+  assert.deepEqual(plain(tail.at(-1)), [now, 100, 0, 100, 100, 2]);
+  tail.slice(1).forEach((p) => { assert.equal(p[5], 2); assert.equal(p[1], p[0] < t0 + 2000 ? 30 : 100); });
+  assert.ok(tail.some((p) => p[0] === t0 + 2000));
+  // A recent last sample is not extended.
+  assert.equal(ctx.fillGaps([[t0, 30, 0]], [], limit, step, 0, t0 + limit).length, 1);
+  // Without end, as for an inactive window, nothing after the last sample.
+  assert.equal(ctx.fillGaps([[t0, 30, 0]], [], limit, step, 0, null).length, 1);
+});
+
+test("nothing is estimated before the first sample, nor far left of the history", () => {
+  const ctx = fillContext();
+  const step = 300, limit = 1050, t0 = 1000200;
+  const out = ctx.fillGaps([[t0, 50, 0], [t0 + 3000, 40, 0]], [], limit, step, 0, t0 + 3000);
+  assert.ok(out.every((p) => p[0] >= t0));
+  // The sample before the range lies days before it: the estimates start at
+  // from, still valued from that sample.
+  const before = [[t0 - 5 * 86400, 60, 0], [t0 + 600, 50, 0]];
+  const late = ctx.fillGaps(before, [], limit, step, t0 - step, null);
+  assert.ok(late.length < 10, String(late.length));
+  late.slice(1, -1).forEach((p) => {
+    assert.ok(p[0] >= t0 - step);
+    assert.equal(p[1], ctx.gapValue(before, [], p[0], limit).value);
+  });
+});
+
+test("a total of accounts all missing data has estimated points, and one with some measured is as without them", () => {
+  const ctx = fillContext();
+  const step = 300, limit = 1050, H = 3600, t0 = 1000200;
+  const row = (samples, resets = [], end = null) => {
+    const points = ctx.fillGaps(samples, resets, limit, step, 0, end);
+    return { weight: 1, resets, samples, points, floor: points, sampleFloor: samples };
+  };
+  // The accounts stop at t0 and t0 + 600 and read again two hours later.
+  const a = row([[t0, 50, 0], [t0 + 2 * H, 40, 0]]);
+  const b = row([[t0 + 600, 70, 0], [t0 + 2 * H + 300, 60, 0]]);
+  const out = ctx.pooled([a, b], limit, "points", "samples");
+  const gap = out.filter((p) => p[0] > t0 + 600 + limit && p[0] < t0 + 2 * H);
+  assert.ok(gap.length > 15, String(gap.length));
+  gap.forEach((p) => {
+    assert.equal(p[5], 2);
+    const va = ctx.gapValue(a.samples, [], p[0], limit).value, vb = ctx.gapValue(b.samples, [], p[0], limit).value;
+    assert.ok(Math.abs(p[1] - (va + vb) / 2) < 1e-9);
+    assert.deepEqual(plain([p[3], p[4]]), plain([Math.min(va, vb), Math.max(va, vb)]));
+  });
+  // The total runs on without a break longer than the limit, also from b's
+  // last sample to the first time both are estimated.
+  for (let i = 1; i < out.length; i++) assert.ok(out[i][0] - out[i - 1][0] <= limit, String(out[i][0] - t0));
+  // The samples keep their values and marks.
+  assert.deepEqual(plain(out.find((p) => p[0] === t0)), [t0, 50, 0, 50, 50, 0]);
+  assert.equal(out.find((p) => p[0] === t0 + 2 * H)[5], 1);
+  // Up to now when both have stopped: the last point is an estimate.
+  const now = t0 + 3 * H;
+  const tail = ctx.pooled([row([[t0, 50, 0]], [], now), row([[t0 + 600, 70, 0]], [], now)], limit, "points", "samples");
+  assert.deepEqual(plain(tail.at(-1)), [now, 60, 0, 50, 70, 2]);
+
+  // One account measured all along: exactly the total of the samples alone.
+  const every = (from, to, value) => { const r = []; for (let t = from; t <= to; t += 300) r.push([t, value, 0]); return r; };
+  const t1 = t0 + 7;
+  const full = every(t1, t1 + 4 * H, 100);
+  const gapped = every(t1, t1 + H, 51).concat([[t1 + 3 * H, 45, 1]], every(t1 + 3 * H + 300, t1 + 4 * H, 45));
+  const resets = [[t1, t1 + 2 * H]];
+  const raw = ctx.pooled([{ weight: 1, resets: [], points: full }, { weight: 2, resets, points: gapped }], limit, "points");
+  const filled = ctx.pooled([row(full, [], t1 + 4 * H), { ...row(gapped, resets, t1 + 4 * H), weight: 2 }], limit, "points", "samples");
+  assert.ok(raw.some((p) => p[5] === 1));
+  assert.deepEqual(plain(filled), plain(raw));
+});
+
+test("the overview band is paler where the points are estimates without a reading", () => {
+  const rects = [];
+  const ctx = context(["drawBand", "runs", "dataEnd"], {
+    LANE: 22, quotaLevel: (v) => (v > 50 ? "high" : "medium"),
+    hatchRect: () => {}, levelRect: (root, attrs, level) => rects.push([attrs.x, attrs["fill-opacity"], level]),
+  });
+  const g = { from: 0, to: 1000, now: 1000, x: (t) => t };
+  // A reading, estimates, a reading; then a total point with one account
+  // estimated, which stays solid.
+  ctx.drawBand({}, g, [[0, 60, 0], [100, 60, 0, 60, 60, 2], [200, 55, 0, 55, 55, 2], [300, 52, 0], [400, 51, 0, 50, 52, 1], [500, 40, 0]], 0, 150, false);
+  assert.deepEqual(plain(rects), [[0, 0.8, "high"], [100, 0.4, "high"], [300, 0.8, "high"], [500, 0.8, "medium"]]);
+});
+
+test("chart rows estimate their gaps up to now, an inactive window's only between its samples", () => {
+  const now = 1795280100, H = 3600;
+  const win = (remaining) => [{ id: "five-hour", kind: "5h", short: "5h", remaining, reset: "" }];
+  const status = { accounts: [
+    { auth_index: "1", provider: "claude", email: "a@example.com", groups: [{ key: "claude:1:main", label: "Claude#a", source_label: "Claude", windows: win(57) }] },
+    { auth_index: "2", provider: "claude", email: "b@example.com", groups: [{ key: "claude:2:main", label: "Claude#b", source_label: "Claude", windows: win(80) }] },
+    { auth_index: "3", provider: "codex", email: "c@example.com", groups: [{ key: "codex:3:main", label: "GPT", source_label: "GPT", windows: [] }] },
+  ], group_order: [] };
+  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "fillGaps", "resetAsOf", "gapValue",
+    "valueAt", "pooled", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime"], {
+    status, providerTitle: (id) => id, rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5,
+    gapLimit: () => 1050, sampleStep: () => 300,
+  });
+  vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
+  const series = (group, label, source, provider, auth, points) => ({ group, label, source_label: source, provider, auth_index: auth,
+    window: "five-hour", window_label: "5h", kind: "5h", points, resets: [] });
+  ctx.history = { from: new Date((now - 6 * H) * 1000).toISOString(), to: new Date(now * 1000).toISOString(), series: [
+    // Both Claude accounts idle for the last two hours, so the total is
+    // estimated there too.
+    series("claude:1:main", "Claude#a", "Claude", "claude", "1", [[now - 4 * H, 62, 0], [now - 2 * H, 57, 1]]),
+    series("claude:2:main", "Claude#b", "Claude", "claude", "2", [[now - 3 * H, 80, 0], [now - 2 * H - 600, 80, 0]]),
+    // GPT reports no window any more: inactive.
+    series("codex:3:main", "GPT", "GPT", "codex", "3", [[now - 5 * H, 50, 0], [now - 4 * H, 40, 0]]),
+  ] };
+  const rows = ctx.chartRows();
+  const total = rows.find((r) => r.children), gone = rows.find((r) => r.inactive);
+  const a = total.children.find((c) => c.group === "claude:1:main");
+  // The samples stay as they are; the points add estimates from the first
+  // sample on, up to now.
+  assert.deepEqual(plain(a.samples), [[now - 4 * H, 62, 0], [now - 2 * H, 57, 1]]);
+  assert.equal(a.points[0][0], now - 4 * H);
+  assert.deepEqual(plain(a.points.at(-1)), [now, 57, 0, 57, 57, 2]);
+  assert.ok(a.points.filter((p) => p[0] > now - 4 * H && p[0] < now - 2 * H).every((p) => p[5] === 2));
+  assert.equal(a.floor.length, a.points.length);
+  assert.ok(a.floor.filter((p) => p[5] === 2).length > 20);
+  assert.deepEqual(plain(a.sampleFloor), plain(a.samples));
+  assert.equal(a.last, 57);
+  // The total has estimated points where both accounts are idle, up to now.
+  assert.deepEqual(plain(total.points.at(-1)), [now, (57 + 80) / 2, 0, 57, 80, 2]);
+  assert.ok(total.points.some((p) => p[0] > now - 2 * H + 1050 && p[5] === 2));
+  // The inactive window: estimates between its samples, nothing after.
+  assert.equal(gone.points.at(-1)[0], now - 4 * H);
+  assert.ok(gone.points.length > 2 && gone.points.slice(1, -1).every((p) => p[5] === 2));
+  // The table counts the samples only.
+  const cells = [];
+  ctx.$ = () => ({ appendChild: (tr) => cells.push(tr.children.map((td) => td.text)) });
+  Object.assign(ctx, { clear: () => {}, el: (tag, attrs = {}, children = []) => ({ tag, ...attrs, children }), maskedNodes: (t) => [t],
+    pct: String, fmtCountdown: String, translate: (k) => k, SENSITIVE: "account-sensitive" });
+  vm.runInContext(source.match(/  function renderChartTable\([^]*?\n  }/)[0], ctx);
+  ctx.renderChartTable(rows);
+  assert.deepEqual(plain(cells.map((c) => c[5])), ["2", "2", "2"]);
 });
 
 // ---- Page state kept in the config ----
@@ -2655,9 +2840,9 @@ function pooledChartRows() {
     { auth_index: "5", provider: "antigravity", groups: [{ key: "antigravity:5:cg", label: "Claude / GPT#b", source_label: "Claude / GPT", windows: win(20) }] },
     { auth_index: "3", provider: "claude", groups: [{ key: "claude:3:claude", label: "Claude", source_label: "Claude", windows: win(40) }] },
   ], group_order: [] };
-  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime"], {
+  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "fillGaps", "resetAsOf", "gapValue", "valueAt", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime"], {
     status, providerTitle: (id) => ({ antigravity: "Antigravity" })[id] || id, rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5,
-    gapLimit: () => 900, pooled: () => [],
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [],
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
   const series = (s, value) => ({ ...s, window: "five-hour", window_label: "5h", kind: "5h", points: [[now - 600, value], [now, value]], resets: [] });
@@ -3419,10 +3604,10 @@ test("a hidden quota group has no chart rows, total or table rows, also from his
     { auth_index: "5", provider: "antigravity", groups: [{ key: "antigravity:5:cg", label: "Claude / GPT#b", source_label: "Claude / GPT", windows: win(1) }] },
     { auth_index: "3", provider: "claude", groups: [{ key: "claude:3:claude", label: "Claude", source_label: "Claude", windows: win(40) }] },
   ], group_order: [] };
-  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "hiddenGroups", "groupHidden",
+  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "fillGaps", "resetAsOf", "gapValue", "valueAt", "hiddenGroups", "groupHidden",
     "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime", "findRow", "windowKinds", "recentSamples", "historyKey"], {
     status, providerTitle: (id) => ({ antigravity: "Antigravity" })[id] || id, rawConfig: {}, chartSort: "low", historyWindow: "5h", RESET_JUMP: 5,
-    gapLimit: () => 900, pooled: () => [], historyCache: {}, chartWindow: "5h", range: "6h", rangeFor: () => "6h",
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], historyCache: {}, chartWindow: "5h", range: "6h", rangeFor: () => "6h",
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
   const series = (s, value) => ({ ...s, window: "five-hour", window_label: "5h", kind: "5h", points: [[now - 600, value], [now, value]], resets: [] });
@@ -3533,7 +3718,7 @@ function hiddenChartContext() {
   const state = pageStateContext({ filters: true, expanded: true }, {
     status, history, chartSelected: "", hoverListeners: [], snapPoints: [], historyLoading: "", historyFailed: "",
     historyWindow: "5h", historyRange: "6h", RESET_JUMP: 5, SENSITIVE: "account-sensitive", historyCache: {},
-    gapLimit: () => 900, pooled: () => [], fitName: (name) => name,
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], fitName: (name) => name,
     providerTitle: (id) => ({ antigravity: "Antigravity" })[id] || id, providerList: () => [{ id: "antigravity", title: "Antigravity" }],
     translate: (key, ...args) => [key, ...args].join(" "),
     el: (tag, attrs = {}, children = []) => {
@@ -3548,7 +3733,7 @@ function hiddenChartContext() {
   const { ctx } = state;
   ctx.$ = (id) => id === "settings" ? { elements: state.form } : (nodes[id] = nodes[id] || node("div", { id }));
   for (const name of ["drawChart", "renderOverview", "renderDetail", "renderChartTable", "svgText", "svgSensitive", "maskedNodes", "hasSecret", "accountSecrets",
-    "accountAlias", "findRow", "chartRows", "hiddenGroups", "groupHidden", "sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName",
+    "accountAlias", "findRow", "chartRows", "fillGaps", "resetAsOf", "gapValue", "valueAt", "hiddenGroups", "groupHidden", "sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName",
     "groupTitle", "windowKind", "historyKey", "recentSamples", "cycleFloor", "accountWeight", "pooledRow", "parseTime"]) {
     vm.runInContext(source.match(new RegExp("  function " + name + "\\([^]*?\\n  }"))[0], ctx);
   }
