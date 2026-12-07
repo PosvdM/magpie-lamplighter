@@ -74,11 +74,11 @@ func serveAsk(t *testing.T, e *Engine) {
 	}
 }
 
-// A card the scheduled refresh brought is not applied over a newer
-// reading the loop applied meanwhile: after the refresh, the loop reads
-// Magpie's kept quotas itself. Here Magpie answered the refresh with a
-// card with only an error, and the account recovered before the loop took
-// the result: its windows stay, without the error.
+// A card the scheduled refresh brought is not applied over a later view
+// of the account the loop read meanwhile (takeKeptSeen). Here Magpie
+// answered the refresh with a card with only an error, and the account
+// recovered before the loop took the result: its windows stay, without
+// the error.
 func TestKeptRefreshAppliesNoOlderCard(t *testing.T) {
 	e, h, _, c := jobEngine(t, func(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
 		if err := beforeSend(ctx); err != nil {
@@ -446,8 +446,8 @@ func TestKeptRefreshLetsProbesAndIgnitionRun(t *testing.T) {
 		}
 		e.Stop(5 * time.Second)
 	})
-	waitClosed(t, bh.entered, "scheduled refresh")
-	// Once a pass has run, the refresh has been sent and waits.
+	// The refresh has been sent, and waits for Magpie's answer.
+	waitClosed(t, bh.sent, "scheduled refresh sent")
 	waitFor := func(what string, done func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)

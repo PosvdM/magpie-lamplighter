@@ -47,12 +47,15 @@ func (e *Engine) serveKeptJob(ctx context.Context, cfg config.Config) keptOutcom
 // read at that time. With sendFirst it tells that it sends
 // (host.BeforeSend) before it blocks, as the refresh of Magpie waits for
 // Claude Code's /usage; otherwise it blocks before, and a refresh whose
-// context ends is not sent.
+// context ends is not sent. entered is closed once the first refresh
+// starts, sent once it is sent (sendFirst only), and returned once it
+// returns.
 type blockHost struct {
 	*fakeHost
 	sendFirst bool
 	release   chan struct{}
 	entered   chan struct{}
+	sent      chan struct{}
 	returned  chan struct{}
 
 	mu    sync.Mutex
@@ -60,7 +63,8 @@ type blockHost struct {
 }
 
 func newBlockHost(h *fakeHost, sendFirst bool) *blockHost {
-	return &blockHost{fakeHost: h, sendFirst: sendFirst, release: make(chan struct{}), entered: make(chan struct{}), returned: make(chan struct{})}
+	return &blockHost{fakeHost: h, sendFirst: sendFirst, release: make(chan struct{}), entered: make(chan struct{}),
+		sent: make(chan struct{}), returned: make(chan struct{})}
 }
 
 func (h *blockHost) RefreshKept(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
@@ -75,6 +79,9 @@ func (h *blockHost) RefreshKept(ctx context.Context, pin string) (host.KeptQuota
 	if h.sendFirst {
 		if err := host.BeforeSend(ctx); err != nil {
 			return host.KeptQuota{}, false, fmt.Errorf("%w: %w", host.ErrRefreshUnsent, err)
+		}
+		if first {
+			close(h.sent)
 		}
 	}
 	select {
@@ -148,7 +155,7 @@ func loopEngine(t *testing.T, sendFirst bool) (*Engine, *fakeHost, *blockHost, s
 // and answers with its result, without a refresh of its own.
 func TestKeptRefreshDoesNotHoldTheLoop(t *testing.T) {
 	e, h, bh, dir := loopEngine(t, true)
-	waitClosed(t, bh.entered, "scheduled refresh")
+	waitClosed(t, bh.sent, "scheduled refresh sent")
 	ctx := context.Background()
 
 	queries := h.requestsTo(providers.CodexUsageURL)
