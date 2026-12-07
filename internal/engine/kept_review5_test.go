@@ -31,7 +31,7 @@ func TestClaudeRefreshNotDueAtTheHostTakesNoTurn(t *testing.T) {
 		ages = append(ages, host.StaleAge(ctx))
 		return fmt.Errorf("%w: %w", host.ErrRefreshNotDue, host.ErrRefreshUnsent)
 	}
-	if !e.runKeptRefresh(ctx, cfg, time.Time{}) {
+	if !e.runKeptRefresh(ctx, cfg) {
 		t.Fatal("Magpie's kept quotas not read")
 	}
 	if len(ages) != 1 || ages[0] != keptRefreshAge {
@@ -72,7 +72,7 @@ func TestClaudeRefreshNotDueMakesWayForTheNextAccount(t *testing.T) {
 		return nil
 	}
 	for range 2 {
-		e.runKeptRefresh(ctx, cfg, time.Time{})
+		e.runKeptRefresh(ctx, cfg)
 	}
 	if got := strings.Join(renew.refreshed, ","); got != "3,6" {
 		t.Fatalf("refreshed %s", got)
@@ -118,7 +118,7 @@ func TestUnsentClaudeRefreshLeavesNoTryOnDisk(t *testing.T) {
 			} else {
 				e.host = &sendHost{renewHost: renew, c: c, dir: e.dataDir, unsent: true}
 			}
-			e.runKeptRefresh(context.Background(), e.config(), time.Time{})
+			e.runKeptRefresh(context.Background(), e.config())
 			state, _, err := e.stateFile.Load()
 			if err != nil {
 				t.Fatal(err)
@@ -135,28 +135,6 @@ func TestUnsentClaudeRefreshLeavesNoTryOnDisk(t *testing.T) {
 				t.Fatal("round refreshed")
 			}
 		})
-	}
-}
-
-// The scheduled round does not hold a Claude refresh back: it comes due
-// every minute or more, and may wait for the refresh. The loop still
-// wakes for it.
-func TestScheduledRoundDoesNotHoldClaudeRefresh(t *testing.T) {
-	e, _, renew, c := twoClaudeEngine(t)
-	ctx := context.Background()
-	cfg := e.config()
-	cfg.Ignition.Enabled = false
-	far := c.t.Add(time.Hour)
-	soon := c.t.Add(5 * time.Second)
-	if next := e.nextTimedWork(cfg, soon, far, far); !next.Equal(soon) {
-		t.Fatalf("the loop wakes at %v, want %v", next, soon)
-	}
-	until := e.keptRefreshUntil(cfg, far, far)
-	if !until.IsZero() && until.Sub(c.t) < keptRefreshSpan() {
-		t.Fatalf("until %v", until)
-	}
-	if !e.runKeptRefresh(ctx, cfg, until) || len(renew.refreshed) != 1 {
-		t.Fatalf("refreshed %v", renew.refreshed)
 	}
 }
 

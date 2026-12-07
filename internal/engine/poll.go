@@ -483,13 +483,13 @@ var (
 // for each account; such a round, a probe too, refreshes one of these
 // accounts at most (renewDue). Apart from them, a scheduled round and the
 // probes until the next one have Magpie refresh one account at most whose
-// quota comes only from Magpie and whose kept reading has grown old, at
-// the end of the loop's pass (runKeptRefresh). Magpie reads no quota of
-// its own for an idle account, so without the refresh its kept reading
-// stops changing. The gap bounds the refreshes while they keep failing,
-// and one refresh per round bounds how long a round holds the background
-// loop. scheduledRenewTimeout covers what one refresh of package magpie
-// takes (refreshLookTimeout and refreshTimeout).
+// quota comes only from Magpie and whose kept reading has grown old, in a
+// goroutine of their own (startKeptRefresh). Magpie reads no quota of its
+// own for an idle account, so without the refresh its kept reading stops
+// changing. The gap bounds the refreshes while they keep failing, and one
+// refresh of an expired token per round bounds how long a round holds the
+// background loop. scheduledRenewTimeout covers what one refresh of
+// package magpie takes (refreshLookTimeout and refreshTimeout).
 var (
 	scheduledRenewGap     = 30 * time.Minute
 	scheduledRenewTimeout = 45 * time.Second
@@ -578,123 +578,6 @@ func (e *Engine) keptSendWait(pin string, now time.Time) time.Duration {
 	return min(keptSendGap, time.Unix(r.Sent, 0).Add(keptSendGap).Sub(now))
 }
 
-// keptRefreshSpan is the longest that runKeptRefresh waits for Magpie:
-// reading the kept quotas before the refresh and again after it,
-// keptRereadWait each, and the refresh, scheduledRenewTimeout. What the
-// loop does with the cards it reads, such as the notifications they bring
-// and the saves of state.json, comes on top of it.
-func keptRefreshSpan() time.Duration { return scheduledRenewTimeout + 2*keptRereadWait }
-
-// runKeptRefresh has Magpie refresh the quota of one account whose quota
-// comes only from Magpie and whose kept reading has grown old, and
-// reports whether it read Magpie's kept quotas for it. The loop runs it at
-// the end of each pass, after all else that was due, with until the time
-// the loop has its next query around a reset, ignition, reading of Did
-// Codex Reset or release check due (nextTimedWork without the scheduled
-// round), zero for none: a Claude refresh can wait for Claude Code's
-// /usage, and holds the loop meanwhile. Nothing is refreshed when until is
-// less than keptRefreshSpan away; a later pass with time enough refreshes
-// in its place. A scheduled round may wait for the refresh, by up to
-// keptRefreshSpan: it comes due every minute or more, and would otherwise
-// leave no pass time enough when its own queries take a few seconds.
-//
-// It runs only when a scheduled round or a probe read Magpie's kept quota
-// of such an account since the last time it ran (keptRefreshWanted), and
-// refreshes one account at most per scheduled round, the probes until the
-// next one included (keptRoundRefreshed); none of the accounts whose token
-// has expired (renewDue) counts against it. Right before, it reads
-// Magpie's kept quotas again and applies the cards of these accounts
-// (takeKeptOnly), so that the account it refreshes is still due by
-// Magpie's latest cards: an account Magpie has read again meanwhile, or
-// whose card no longer has an error, takes no turn. The account is the one
-// keptRefreshPick then ranks first: so that every account has its turn,
-// and no turn is lost to an account that comes later in the round. The
-// host reads the account's card once more before it sends the refresh
-// (host.WithStaleAge), and sends none when that card is a reading younger
-// than keptRefreshAge without an error (host.ErrRefreshNotDue), as when
-// Magpie read the account meanwhile, or the card is one takeKeptOnly could
-// not apply: the refresh then counts as not sent, and the account shows
-// no error for it. The account is still recorded as tried, so that it
-// makes way for keptRefreshGap and the accounts after it have their turn,
-// as when the card is one takeKeptOnly could not apply and the account
-// would otherwise rank first again; and the loop is asked for another
-// refresh (keptRefreshWanted), which the round's turn, still unused, may
-// go to.
-//
-// A refresh that is sent is recorded as tried (store.KeptRefreshState
-// Tried), with whether it brought a new reading (noteKeptRefresh), and
-// takes the round's turn. One that is not sent for another reason, as when state.json cannot
-// be saved before it (markKeptSent) or the host refuses it
-// (host.ErrRefreshUnsent), counts for none of them; its time of trying is
-// taken back before state.json takes back its time of sending, so that
-// state.json keeps neither. Its error becomes the account's error on the
-// page in either case, unless the refresh was no longer due.
-func (e *Engine) runKeptRefresh(ctx context.Context, cfg config.Config, until time.Time) bool {
-	if !e.keptRefreshWanted || e.keptRoundRefreshed || ctx.Err() != nil {
-		e.keptRefreshWanted = false
-		return false
-	}
-	if !until.IsZero() && until.Sub(e.now()) < keptRefreshSpan() {
-		return false
-	}
-	e.keptRefreshWanted = false
-	if e.keptRefreshPick(e.now()) == nil {
-		return false
-	}
-	read, cancelRead := context.WithTimeout(ctx, keptRereadWait)
-	kept, err := e.host.KeptQuotas(read)
-	cancelRead()
-	if err != nil {
-		e.logf("debug", "读取 Magpie 额度记录失败，本轮不刷新：%v", err)
-		return false
-	}
-	e.takeKeptOnly(ctx, kept)
-	now := e.now()
-	cred := e.keptRefreshPick(now)
-	if cred == nil {
-		return true
-	}
-	record := e.keptRecord(cred.AuthIndex)
-	tried := record.Tried
-	record.Tried = now.Unix()
-	e.dirty = true
-	untry := func() { record.Tried = tried }
-	refresh, cancel := context.WithTimeout(ctx, scheduledRenewTimeout)
-	sent, err := e.refreshKeptSent(ctx, host.WithStaleAge(refresh, keptRefreshAge), cfg, cred, untry)
-	cancel()
-	if !sent {
-		untry()
-	}
-	if ctx.Err() != nil {
-		return true
-	}
-	if errors.Is(err, host.ErrRefreshNotDue) {
-		record.Tried = now.Unix()
-		e.dirty = true
-		e.keptRefreshWanted = true
-		e.logf("debug", "Magpie 刚读过 %s 的额度，没有刷新", labelFor(providers.Title(cred.Provider), cred))
-		return true
-	}
-	if sent {
-		e.keptRoundRefreshed = true
-		e.noteKeptRefresh(cred.AuthIndex, err == nil)
-	}
-	e.renewElapsed(ctx, cfg, cred)
-	if err == nil {
-		e.noteCredentialOK(ctx, cred, sourceQuery)
-	} else {
-		e.logf("warn", "额度刷新失败：%s：%v", labelFor(providers.Title(cred.Provider), cred), err)
-	}
-	e.mu.Lock()
-	if err != nil {
-		e.pollErrs[cred.AuthIndex] = err.Error()
-	} else {
-		delete(e.pollErrs, cred.AuthIndex)
-	}
-	e.mu.Unlock()
-	return true
-}
-
 // takeKeptOnly applies the cards in kept, Magpie's kept quotas, of the
 // loaded accounts whose quota comes only from Magpie (applyKeptCard).
 func (e *Engine) takeKeptOnly(ctx context.Context, kept []host.KeptQuota) {
@@ -712,7 +595,8 @@ func (e *Engine) takeKeptOnly(ctx context.Context, kept []host.KeptQuota) {
 	}
 }
 
-// keptRefreshPick is the account runKeptRefresh refreshes at now, nil for
+// keptRefreshPick is the account a scheduled refresh (startKeptRefresh)
+// refreshes at now, nil for
 // none: of the loaded accounts whose quota comes only from Magpie that are
 // due (keptRefreshOwed), the one whose last scheduled refresh was tried
 // earliest, or as early with the lowest pin.
@@ -740,7 +624,7 @@ func (e *Engine) keptRefreshPick(now time.Time) *Cred {
 }
 
 // keptRefreshOwed reports whether the account pin, whose quota comes only
-// from Magpie, is due for a scheduled refresh (runKeptRefresh), the
+// from Magpie, is due for a scheduled refresh (startKeptRefresh), the
 // round's one aside: Magpie has no reading of the account, or its reading
 // is keptRefreshAge old, no refresh of the account was sent within
 // keptSendGap, and no scheduled one was tried within keptRefreshGap.
@@ -753,7 +637,7 @@ func (e *Engine) keptRefreshOwed(pin string, now time.Time) bool {
 }
 
 // keptRefreshGap is the least time between two scheduled refreshes of an
-// account with the refresh record r (runKeptRefresh): scheduledRenewGap
+// account with the refresh record r (startKeptRefresh): scheduledRenewGap
 // after one that failed, doubled with each further failure in a row up to
 // keptRefreshAge; and keptRefreshAge while Magpie's card says that its last
 // attempt to read the account failed (host.KeptQuota Unreadable): another
@@ -1011,8 +895,8 @@ func staleRefresh(cause string, err error) *refreshFailure {
 // the pending credential notifications are sent before these refreshes
 // too; otherwise, as for a refresh of one account, after them.
 // A scheduled round and a probe only read Magpie's kept quota of these
-// accounts, which is quick; the loop has one of them refreshed at the end
-// of its pass (runKeptRefresh).
+// accounts, which is quick; the loop starts a refresh of one of them at
+// the end of its pass (startKeptRefresh).
 func (e *Engine) pollWith(ctx context.Context, cfg config.Config, slot time.Time, onlyAuth string, force bool, renew context.Context, kind queryKind) (map[string]error, error) {
 	start := e.now()
 	creds, err := e.loadCreds(ctx, cfg)
@@ -1476,24 +1360,21 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 // refresh that turns out not to have been sent (host.ErrRefreshUnsent) is
 // taken back. A host that does not tell when it sends is recorded after
 // the refresh, as sent when it answered.
+//
+// While a scheduled refresh of the account is in progress, or one whose
+// account is not picked yet, the refresh waits for it within renew
+// (awaitKeptJob): a scheduled refresh that is sent answers in its place.
 func (e *Engine) refreshKept(ctx, renew context.Context, cfg config.Config, cred *Cred) error {
-	_, err := e.refreshKeptSent(ctx, renew, cfg, cred, nil)
-	return err
-}
-
-// refreshKeptSent is refreshKept, and also reports whether the refresh
-// was sent (refreshResult sent). unsent, when not nil, takes back what the
-// caller recorded of the refresh before it: it runs before the save that
-// takes back the time of sending of a refresh not sent, so that
-// state.json keeps nothing of it.
-func (e *Engine) refreshKeptSent(ctx, renew context.Context, cfg config.Config, cred *Cred, unsent func()) (bool, error) {
-	before := e.keptAt[cred.AuthIndex]
 	if !cred.keptOnly() {
-		r := e.fetchRefresh(ctx, renew, cred.AuthIndex)
-		return r.sent, e.settleRefresh(ctx, cred, before, r)
+		before := e.keptAt[cred.AuthIndex]
+		return e.settleRefresh(ctx, cred, before, e.fetchRefresh(ctx, renew, cred.AuthIndex))
 	}
+	if answered, err := e.awaitKeptJob(ctx, renew, cfg, cred); answered {
+		return err
+	}
+	before := e.keptAt[cred.AuthIndex]
 	if wait := e.keptSendWait(cred.AuthIndex, e.now()); wait > 0 {
-		return false, e.settleRefresh(ctx, cred, before, e.limitedRefresh(ctx, wait))
+		return e.settleRefresh(ctx, cred, before, e.limitedRefresh(ctx, wait))
 	}
 	record := e.keptRecord(cred.AuthIndex)
 	previous, noted := record.Sent, false
@@ -1501,18 +1382,31 @@ func (e *Engine) refreshKeptSent(ctx, renew context.Context, cfg config.Config, 
 		if noted {
 			return nil
 		}
-		if err := e.markKeptSent(renew, record, previous, unsent); err != nil {
+		if err := e.markKeptSent(renew, record, previous, nil); err != nil {
 			return err
 		}
 		noted = true
 		return nil
 	})
 	r := e.fetchRefresh(ctx, sending, cred.AuthIndex)
+	e.settleSent(record, r.sent, noted, previous, nil)
+	return e.settleRefresh(ctx, cred, before, r)
+}
+
+// settleSent settles the time of sending in record, whose time before the
+// refresh was previous, once the refresh has returned: noted tells whether
+// markKeptSent recorded it as sent. A refresh sent without markKeptSent,
+// by a host that does not tell when it sends, is recorded as sent now;
+// one recorded but not sent is taken back, and state.json saved. unsent,
+// when not nil, takes back what the caller recorded of the refresh
+// before it, and runs before that save, so that state.json keeps nothing
+// of it.
+func (e *Engine) settleSent(record *store.KeptRefreshState, sent, noted bool, previous int64, unsent func()) {
 	switch {
-	case r.sent && !noted:
+	case sent && !noted:
 		record.Sent = ceilUnix(e.now())
 		e.dirty = true
-	case !r.sent && noted:
+	case !sent && noted:
 		if unsent != nil {
 			unsent()
 		}
@@ -1520,7 +1414,6 @@ func (e *Engine) refreshKeptSent(ctx, renew context.Context, cfg config.Config, 
 		e.dirty = true
 		e.saveState()
 	}
-	return r.sent, e.settleRefresh(ctx, cred, before, r)
 }
 
 // markKeptSent records the refresh about to be sent in record, whose time
@@ -1537,7 +1430,7 @@ func (e *Engine) refreshKeptSent(ctx, renew context.Context, cfg config.Config, 
 // restart nothing would tell it was; when the save took longer than
 // keptSaveLimit; or when renew has ended meanwhile, so that it would not
 // be sent. unsent, when not nil, runs before the save that takes the
-// refresh back (refreshKeptSent).
+// refresh back (settleSent).
 func (e *Engine) markKeptSent(renew context.Context, record *store.KeptRefreshState, previous int64, unsent func()) error {
 	limit := ceilUnix(e.now().Add(keptSaveLimit))
 	record.Sent = limit
@@ -1578,10 +1471,17 @@ const errSaveBeforeSendReason = "保存 state.json 失败，没有发出刷新�
 // the gap: it fails with errRefreshLimitedReason, and Magpie's kept quota
 // is read again for display within keptRereadWait.
 func (e *Engine) limitedRefresh(ctx context.Context, wait time.Duration) refreshResult {
+	return e.unaskedRefresh(ctx, &refreshFailure{reason: errRefreshLimitedReason,
+		err: fmt.Errorf("%w：%s 后才能再次刷新", host.ErrRefreshLimited, wait.Round(time.Second))})
+}
+
+// unaskedRefresh is the refreshResult of a refresh that is not asked for
+// and fails with err: Magpie's kept quota is read again for display within
+// keptRereadWait.
+func (e *Engine) unaskedRefresh(ctx context.Context, err error) refreshResult {
 	var r refreshResult
 	_, r.cards = e.host.(host.KeptRefresher)
-	r.err = &refreshFailure{reason: errRefreshLimitedReason,
-		err: fmt.Errorf("%w：%s 后才能再次刷新", host.ErrRefreshLimited, wait.Round(time.Second))}
+	r.err = err
 	reread, cancel := context.WithTimeout(ctx, keptRereadWait)
 	r.kept, r.keptErr = e.host.KeptQuotas(reread)
 	cancel()
@@ -1763,7 +1663,7 @@ func (e *Engine) queryCredWith(ctx context.Context, cfg config.Config, cred *Cre
 // confirmation of an ignition and a refresh only to update the page
 // (queryView), which therefore never have Magpie refresh; after a
 // scheduled round or a probe, the loop has Magpie refresh one such account
-// whose reading has grown old at the end of its pass (runKeptRefresh). The
+// whose reading has grown old at the end of its pass (startKeptRefresh). The
 // windows whose reset has passed since the reading are renewed in any case
 // (renewElapsed).
 //

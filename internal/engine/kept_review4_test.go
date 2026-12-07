@@ -46,47 +46,16 @@ func TestClaudeRefreshGoesByTheLatestCards(t *testing.T) {
 	e.state.KeptRefreshFor("3").Tried = c.t.Add(-20 * time.Hour).Unix()
 	e.state.KeptRefreshFor("6").Tried = c.t.Add(-10 * time.Hour).Unix()
 	h.kept[0] = claudeCard("3", c.t, c.t.Add(time.Hour), 40)
-	e.runKeptRefresh(ctx, cfg, time.Time{})
+	e.runKeptRefresh(ctx, cfg)
 	if strings.Join(renew.refreshed, ",") != "6" || !e.keptRoundRefreshed {
 		t.Fatalf("refreshed %v, round refreshed %v", renew.refreshed, e.keptRoundRefreshed)
 	}
 
 	e, h, renew, c = twoClaudeEngine(t)
 	h.kept = []host.KeptQuota{claudeCard("3", c.t, c.t.Add(time.Hour), 40), claudeCard("6", c.t, c.t.Add(time.Hour), 40)}
-	e.runKeptRefresh(ctx, cfg, time.Time{})
+	e.runKeptRefresh(ctx, cfg)
 	if len(renew.refreshed) != 0 || e.keptRoundRefreshed {
 		t.Fatalf("refreshed %v, round refreshed %v", renew.refreshed, e.keptRoundRefreshed)
-	}
-}
-
-// No Claude refresh runs when other work of the loop comes due within
-// the time it may take, such as the query of a Codex account right before
-// its reset: the refresh is left to a later pass.
-func TestClaudeRefreshWaitsForWorkComingDue(t *testing.T) {
-	e, _, renew, c := twoClaudeEngine(t)
-	ctx := context.Background()
-	cfg := e.config()
-	cfg.Ignition.Enabled = false
-	far := c.t.Add(time.Hour)
-	// The Codex account 1 resets in 61 seconds; its query before the
-	// reset is due in 31.
-	reset := c.t.Add(61 * time.Second)
-	e.mu.Lock()
-	e.groups["codex:1:codex:main"] = &GroupView{Key: "codex:1:codex:main", Provider: "codex", AuthIndex: "1", Windows: []WindowView{{
-		Window:     quota.Window{ID: quota.WindowFiveHour, Remaining: 40, Reset: reset, Period: quota.FiveHours},
-		ObservedAt: c.t.Add(-time.Hour), ReadAt: c.t.Add(-time.Hour),
-	}}}
-	e.mu.Unlock()
-	until := e.keptRefreshUntil(cfg, far, far)
-	if !until.Equal(reset.Add(-probeOffset)) {
-		t.Fatalf("next work at %v, want %v", until, reset.Add(-probeOffset))
-	}
-	if e.runKeptRefresh(ctx, cfg, until) || len(renew.refreshed) != 0 || !e.keptRefreshWanted {
-		t.Fatalf("refreshed %v, wanted %v", renew.refreshed, e.keptRefreshWanted)
-	}
-	// With the time it may take, a later pass refreshes.
-	if !e.runKeptRefresh(ctx, cfg, c.t.Add(keptRefreshSpan())) || len(renew.refreshed) != 1 {
-		t.Fatalf("refreshed %v", renew.refreshed)
 	}
 }
 
@@ -109,7 +78,7 @@ func TestUnsentClaudeRefreshTakesNoTurn(t *testing.T) {
 			} else {
 				sh.unsent = true
 			}
-			e.runKeptRefresh(ctx, cfg, time.Time{})
+			e.runKeptRefresh(ctx, cfg)
 			for _, pin := range []string{"3", "6"} {
 				if r := e.state.KeptRefreshFor(pin); r.Tried != 0 || r.Failures != 0 || r.Sent != 0 {
 					t.Fatalf("account %s: %+v", pin, *r)
@@ -124,7 +93,7 @@ func TestUnsentClaudeRefreshTakesNoTurn(t *testing.T) {
 			sh.unsent = false
 			sh.sentAts = nil
 			e.poll(ctx, cfg, c.t, "", false)
-			e.runKeptRefresh(ctx, cfg, time.Time{})
+			e.runKeptRefresh(ctx, cfg)
 			if len(sh.sentAts) != 1 || !e.keptRoundRefreshed || e.state.KeptRefreshFor("3").Tried == 0 {
 				t.Fatalf("sent %v, round refreshed %v", sh.sentAts, e.keptRoundRefreshed)
 			}

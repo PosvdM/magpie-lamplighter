@@ -240,7 +240,7 @@ func TestErrorOnlyClaudeCardBacksOff(t *testing.T) {
 	poll := func(d time.Duration) {
 		c.add(d)
 		e.poll(ctx, cfg, c.t, "", false)
-		e.runKeptRefresh(ctx, cfg, time.Time{})
+		e.runKeptRefresh(ctx, cfg)
 	}
 	poll(0)
 	poll(scheduledRenewGap + time.Minute)
@@ -272,11 +272,11 @@ func TestOneClaudeRefreshPerLoop(t *testing.T) {
 	cfg.Providers["codex"] = config.Provider{Monitor: true}
 	e.Configure(cfg, nil)
 	e.poll(ctx, cfg, c.t, "", false)
-	e.runKeptRefresh(ctx, cfg, time.Time{})
+	e.runKeptRefresh(ctx, cfg)
 	e.poll(ctx, cfg, c.t, "6", true)
-	e.runKeptRefresh(ctx, cfg, time.Time{})
+	e.runKeptRefresh(ctx, cfg)
 	e.poll(ctx, cfg, c.t, "3", true)
-	e.runKeptRefresh(ctx, cfg, time.Time{})
+	e.runKeptRefresh(ctx, cfg)
 	claude := 0
 	for _, pin := range renew.refreshed {
 		if pin == "3" || pin == "6" {
@@ -289,7 +289,7 @@ func TestOneClaudeRefreshPerLoop(t *testing.T) {
 	// The next scheduled round refreshes the other one.
 	c.add(5 * time.Minute)
 	e.poll(ctx, cfg, c.t, "", false)
-	e.runKeptRefresh(ctx, cfg, time.Time{})
+	e.runKeptRefresh(ctx, cfg)
 	if slices.Sort(renew.refreshed); !slices.Contains(renew.refreshed, "3") || !slices.Contains(renew.refreshed, "6") {
 		t.Fatalf("refreshed %v", renew.refreshed)
 	}

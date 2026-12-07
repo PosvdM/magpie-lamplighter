@@ -144,8 +144,8 @@ func TestClaudeSendGapIsNeverShort(t *testing.T) {
 	}
 }
 
-// A scheduled round refreshes no Claude account itself: the loop has one
-// refreshed at the end of its pass (runKeptRefresh).
+// A scheduled round refreshes no Claude account itself: the loop starts
+// a refresh of one at the end of its pass (startKeptRefresh).
 func TestScheduledRoundLeavesTheClaudeRefreshToTheEndOfThePass(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
 	h := standardHost(c)
@@ -160,11 +160,11 @@ func TestScheduledRoundLeavesTheClaudeRefreshToTheEndOfThePass(t *testing.T) {
 	if len(renew.refreshed) != 0 {
 		t.Fatalf("the round refreshed %v", renew.refreshed)
 	}
-	if !e.runKeptRefresh(ctx, cfg, time.Time{}) || strings.Join(renew.refreshed, ",") != "3" {
+	if !e.runKeptRefresh(ctx, cfg) || strings.Join(renew.refreshed, ",") != "3" {
 		t.Fatalf("refreshed %v", renew.refreshed)
 	}
 	// Once per round, and not without a round or a probe.
-	if e.runKeptRefresh(ctx, cfg, time.Time{}) || len(renew.refreshed) != 1 {
+	if e.runKeptRefresh(ctx, cfg) || len(renew.refreshed) != 1 {
 		t.Fatalf("refreshed %v", renew.refreshed)
 	}
 }
@@ -186,7 +186,7 @@ func TestClaudeTurnIsNotLostToALaterAccount(t *testing.T) {
 	ctx := context.Background()
 	cfg := e.config()
 	e.poll(ctx, cfg, c.t, "", false)
-	e.runKeptRefresh(ctx, cfg, time.Time{})
+	e.runKeptRefresh(ctx, cfg)
 	if strings.Join(renew.refreshed, ",") != "6" {
 		t.Fatalf("refreshed %v", renew.refreshed)
 	}
@@ -210,9 +210,9 @@ func TestClaudeProbeTakesTheTurnInOrder(t *testing.T) {
 	e.state.KeptRefreshFor("3").Tried = c.t.Add(-10 * time.Hour).Unix()
 	e.state.KeptRefreshFor("6").Tried = c.t.Add(-20 * time.Hour).Unix()
 	e.poll(ctx, cfg, c.t, "3", true)
-	e.runKeptRefresh(ctx, cfg, time.Time{})
+	e.runKeptRefresh(ctx, cfg)
 	e.poll(ctx, cfg, c.t, "3", true)
-	e.runKeptRefresh(ctx, cfg, time.Time{})
+	e.runKeptRefresh(ctx, cfg)
 	if strings.Join(renew.refreshed, ",") != "6" {
 		t.Fatalf("refreshed %v", renew.refreshed)
 	}
