@@ -71,12 +71,12 @@ func TestKeptRefreshIsNotSentOnceTheMonitoringIsOff(t *testing.T) {
 }
 
 // The new reading a scheduled refresh answered is applied, and the
-// refresh counts as one that brought a new reading, also when Magpie's
-// kept quotas, read again after it, still show the reading before the
-// refresh, or cannot be read.
+// refresh counts as one that brought a new reading, whatever Magpie's
+// kept quotas show after it, which are not read again for it: here
+// they still show the reading before the refresh, or cannot be read.
 func TestKeptRefreshAppliesTheNewReadingItAnswered(t *testing.T) {
-	for _, reread := range []string{"old reading", "read fails"} {
-		t.Run(reread, func(t *testing.T) {
+	for _, kept := range []string{"old reading", "read fails"} {
+		t.Run(kept, func(t *testing.T) {
 			var c *clock
 			e, _, jh, c := jobEngine(t, func(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
 				if err := beforeSend(ctx); err != nil {
@@ -89,7 +89,7 @@ func TestKeptRefreshAppliesTheNewReadingItAnswered(t *testing.T) {
 			if !e.startKeptRefresh(ctx) {
 				t.Fatal("not started")
 			}
-			if reread == "read fails" {
+			if kept == "read fails" {
 				keptFails(jh)
 			}
 			out := e.serveKeptJob(ctx, e.config())
@@ -107,9 +107,10 @@ func TestKeptRefreshAppliesTheNewReadingItAnswered(t *testing.T) {
 }
 
 // A card a scheduled refresh answered that tells that Magpie failed to
-// read the account (refresh_stale with only an error) is applied when the
-// kept quotas cannot be read after it: the windows go, the account shows
-// the failure, and the reading problem holds off renewal and ignition.
+// read the account (refresh_stale with only an error) is applied, also
+// when the kept quotas cannot be read after it: the windows go, the
+// account shows the failure, and the reading problem holds off renewal
+// and ignition.
 func TestKeptRefreshAppliesTheFailureItAnswered(t *testing.T) {
 	e, _, jh, _ := jobEngine(t, func(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
 		if err := beforeSend(ctx); err != nil {
@@ -138,39 +139,6 @@ func TestKeptRefreshAppliesTheFailureItAnswered(t *testing.T) {
 	}
 }
 
-// The card a scheduled refresh answered is not applied once the loop has
-// read Magpie's kept quotas since the answer came, also when they cannot
-// be read again after the refresh: here the card has only an error, and
-// the account recovered before the loop took the result.
-func TestKeptRefreshAnswerYieldsToALaterRead(t *testing.T) {
-	e, h, jh, c := jobEngine(t, func(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
-		if err := beforeSend(ctx); err != nil {
-			return host.KeptQuota{}, false, err
-		}
-		return host.KeptQuota{Pin: pin, Unreadable: true, Reason: "signed out"}, true,
-			&host.Error{Code: refreshStaleCode, Message: "读取失败：signed out"}
-	})
-	ctx := context.Background()
-	cfg := e.config()
-	if !e.startKeptRefresh(ctx) {
-		t.Fatal("not started")
-	}
-	serveAsk(t, e)
-	r := <-e.keptJob.result
-	c.add(time.Minute)
-	h.mu.Lock()
-	h.kept = []host.KeptQuota{claudeCard("3", c.t, c.t.Add(time.Hour), 70), h.kept[1]}
-	h.mu.Unlock()
-	e.pollKept(ctx)
-	keptFails(jh)
-	if out := e.finishKeptJob(ctx, cfg, r); !out.sent {
-		t.Fatalf("outcome %+v", out)
-	}
-	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining != 70 || e.keptTroubleOf("3") != "" {
-		t.Fatalf("window %+v, trouble %q", w, e.keptTroubleOf("3"))
-	}
-}
-
 // rereadHost is renewHost, which is no host.KeptRefresher, with a
 // KeptQuotas that runs kept when set.
 type rereadHost struct {
@@ -186,9 +154,9 @@ func (h *rereadHost) KeptQuotas(ctx context.Context) ([]host.KeptQuota, error) {
 }
 
 // A stop while the loop reads Magpie's kept quotas after a scheduled
-// refresh makes the read fail: the refresh is not counted as one that
-// brought no new reading for it, and nothing is applied. With a
-// host.KeptRefresher, the card it answered is not applied either.
+// refresh that answered no card makes the read fail: the refresh is not
+// counted as one that brought no new reading for it, and nothing is
+// applied. This holds for a host.KeptRefresher whose refresh failed too.
 func TestStopWhileRereadingCountsNoFailure(t *testing.T) {
 	stopAtReread := func(cancel context.CancelFunc) func(ctx context.Context) ([]host.KeptQuota, error) {
 		return func(ctx context.Context) ([]host.KeptQuota, error) {
@@ -231,13 +199,12 @@ func TestStopWhileRereadingCountsNoFailure(t *testing.T) {
 		check(t, e, out)
 	})
 
-	t.Run("refresh with a card", func(t *testing.T) {
-		var c *clock
-		e, _, jh, c := jobEngine(t, func(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
+	t.Run("failed refresh of a host.KeptRefresher", func(t *testing.T) {
+		e, _, jh, _ := jobEngine(t, func(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
 			if err := beforeSend(ctx); err != nil {
 				return host.KeptQuota{}, false, err
 			}
-			return claudeCard(pin, c.t, c.t.Add(time.Hour), 70), true, nil
+			return host.KeptQuota{}, false, errors.New("Magpie failed")
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()

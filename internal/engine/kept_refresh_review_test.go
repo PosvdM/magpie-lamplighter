@@ -15,7 +15,6 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/notify"
 	"github.com/PosvdM/magpie-lamplighter/internal/providers"
-	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
@@ -71,39 +70,6 @@ func serveAsk(t *testing.T, e *Engine) {
 		e.answerKeptAsk(e.keptJob, ask)
 	case <-time.After(5 * time.Second):
 		t.Fatal("no request to save")
-	}
-}
-
-// A card the scheduled refresh brought is not applied over a later view
-// of the account the loop read meanwhile (takeKeptSeen). Here Magpie
-// answered the refresh with a card with only an error, and the account
-// recovered before the loop took the result: its windows stay, without
-// the error.
-func TestKeptRefreshAppliesNoOlderCard(t *testing.T) {
-	e, h, _, c := jobEngine(t, func(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
-		if err := beforeSend(ctx); err != nil {
-			return host.KeptQuota{}, false, err
-		}
-		return host.KeptQuota{Pin: pin, Unreadable: true, Reason: "signed out"}, true, nil
-	})
-	ctx := context.Background()
-	cfg := e.config()
-	if !e.startKeptRefresh(ctx) || e.keptJob == nil {
-		t.Fatal("not started")
-	}
-	serveAsk(t, e)
-	r := <-e.keptJob.result
-	// Before the loop takes the result, it reads the recovered account.
-	c.add(time.Minute)
-	h.mu.Lock()
-	h.kept = []host.KeptQuota{claudeCard("3", c.t, c.t.Add(time.Hour), 70), h.kept[1]}
-	h.mu.Unlock()
-	e.pollKept(ctx)
-	if out := e.finishKeptJob(ctx, cfg, r); !out.sent {
-		t.Fatalf("outcome %+v", out)
-	}
-	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining != 70 || claudeError(e) != "" {
-		t.Fatalf("window %+v, error %q", w, claudeError(e))
 	}
 }
 
@@ -317,18 +283,18 @@ func TestKeptRefreshPanicAfterTheSendKeepsTheRecord(t *testing.T) {
 }
 
 // A panic while the loop settles the result of a scheduled refresh, here
-// in a manual refresh that waited for it, leaves no refresh in progress:
+// in a manual refresh that waited for it and reads the kept quotas again
+// after a refresh that answered no card, leaves no refresh in progress:
 // the next one can start, and a stop does not wait for a goroutine that
 // has ended.
 func TestPanicWhileSettlingTheKeptRefreshEndsIt(t *testing.T) {
 	release := make(chan struct{})
-	var c *clock
 	e, _, jh, c := jobEngine(t, func(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
 		<-release
 		if err := beforeSend(ctx); err != nil {
 			return host.KeptQuota{}, false, err
 		}
-		return claudeCard(pin, c.t, c.t.Add(time.Hour), 70), true, nil
+		return host.KeptQuota{}, false, errors.New("Magpie failed")
 	})
 	ctx := context.Background()
 	cfg := e.config()
@@ -359,8 +325,8 @@ func TestPanicWhileSettlingTheKeptRefreshEndsIt(t *testing.T) {
 }
 
 // The goroutine of a scheduled refresh ends with the refresh, within
-// keptJobTimeout, and reads nothing after it: the loop reads Magpie's
-// kept quotas after the refresh itself.
+// keptJobTimeout, and reads nothing after it; nor does the loop, as the
+// refresh answered a card.
 func TestKeptRefreshGoroutineEndsWithTheRefresh(t *testing.T) {
 	var deadline time.Time
 	var c *clock
@@ -385,7 +351,7 @@ func TestKeptRefreshGoroutineEndsWithTheRefresh(t *testing.T) {
 	if got := jh.reads.Load(); got != reads {
 		t.Fatalf("the goroutine read Magpie's kept quotas %d times", got-reads)
 	}
-	if out := e.finishKeptJob(ctx, e.config(), r); out.err != nil || jh.reads.Load() != reads+1 {
+	if out := e.finishKeptJob(ctx, e.config(), r); out.err != nil || jh.reads.Load() != reads {
 		t.Fatalf("outcome %+v, reads %d", out, jh.reads.Load()-reads)
 	}
 }

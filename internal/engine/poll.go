@@ -147,9 +147,10 @@ func (e *Engine) ObservePassive(pin string, groups []quota.RawGroup, at time.Tim
 // without a card is noted (noteNoKeptCard); its windows whose reset has
 // passed are renewed (renewElapsed), and its alerts run on its windows as
 // they stand (keptAlerts), also when Magpie cannot be read. An account
-// whose usage Magpie withholds has no reading.
+// whose usage Magpie withholds has no reading, and one with a scheduled
+// refresh in progress takes no card (keptLocked).
 func (e *Engine) pollKept(ctx context.Context) {
-	kept, err := e.readKept(ctx)
+	kept, err := e.host.KeptQuotas(ctx)
 	if err != nil {
 		e.logf("debug", "读取 Magpie 额度记录失败：%v", err)
 	}
@@ -180,34 +181,15 @@ func (e *Engine) pollKept(ctx context.Context) {
 	}
 }
 
-// readKept reads Magpie's kept quotas, as the read numbered keptRead,
-// whose cards the loop then takes (takeKept). Only the loop reads them
-// through it.
-func (e *Engine) readKept(ctx context.Context) ([]host.KeptQuota, error) {
-	e.keptRead = e.keptReads.Add(1)
-	return e.host.KeptQuotas(ctx)
-}
-
-// takeKept takes k, Magpie's kept card of an account from the last read
-// (readKept); see takeKeptSeen.
-func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota) bool {
-	return e.takeKeptSeen(ctx, k, e.keptRead)
-}
-
-// takeKeptSeen applies k, Magpie's kept card of an account as the read
-// numbered seen gave it, and reports whether it is the account's card:
-// an account Magpie reads no usage of, or that is not loaded, has none,
-// and a card without groups is none of a Codex account. A card of a read
-// before the last one the loop took of the account (keptSeen) is not
-// applied either: Magpie's later view of the account stands, its error
-// and plan included, as when the card a scheduled refresh answered comes
-// to the loop after a later read (finishKeptJob).
-//
-// For an account whose quota comes only from Magpie, the plan the card
-// names is recorded first, whether the reading is new or not, so that a
-// changed plan resets the notification baselines before the new windows
-// are compared with them, and a plan notification that failed is sent
-// again (recordPlan). Then what the card says of Magpie's last
+// takeKept applies k, Magpie's kept card of an account, and reports
+// whether it is the account's card: an account Magpie reads no usage of,
+// or that is not loaded, has none, and a card without groups is none of a
+// Codex account. An account with a scheduled refresh in progress
+// (keptLocked) has none either: nothing of the card is applied. For an account whose quota comes only from Magpie, the
+// plan the card names is recorded first, whether the reading is new or
+// not, so that a changed plan resets the notification baselines before the
+// new windows are compared with them, and a plan notification that failed
+// is sent again (recordPlan). Then what the card says of Magpie's last
 // attempt to read the account is noted (noteKeptCard). A card with only
 // an error, which tells that Magpie has no reading of the account it
 // stands by, removes its windows (pruneKeptWindows) and forgets the time
@@ -216,22 +198,20 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota) bool {
 // card's at once, whatever error it showed before, as nothing else tells
 // why its windows are gone. Any other card is applied when it is newer
 // than the last one applied (applyKeptQuota).
-func (e *Engine) takeKeptSeen(ctx context.Context, k host.KeptQuota, seen int64) bool {
+func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota) bool {
 	e.mu.Lock()
 	cred := e.creds[k.Pin]
 	e.mu.Unlock()
-	if cred == nil || cred.usageWithheld() || seen < e.keptSeen[k.Pin] {
+	switch {
+	case cred == nil || cred.usageWithheld() || e.keptLocked(k.Pin):
 		return false
-	}
-	if !cred.keptOnly() {
+	case !cred.keptOnly():
 		if len(k.Groups) == 0 {
 			return false
 		}
-		e.keptSeen[k.Pin] = seen
 		e.applyKeptQuota(ctx, cred, k)
 		return true
 	}
-	e.keptSeen[k.Pin] = seen
 	if k.Plan != "" && e.state != nil {
 		e.recordPlan(ctx, cred, e.state.PlanFor(k.Pin), k.Plan, e.now())
 	}
@@ -703,9 +683,13 @@ func (e *Engine) noteKeptCard(cred *Cred, k host.KeptQuota) {
 }
 
 // noteNoKeptCard records that Magpie's kept quotas, read without an error,
-// had no card of cred, an account whose quota comes only from Magpie.
+// had no card of cred, an account whose quota comes only from Magpie;
+// nothing while the account has a scheduled refresh in progress
+// (keptLocked).
 func (e *Engine) noteNoKeptCard(cred *Cred) {
-	e.keptSeen[cred.AuthIndex] = e.keptRead
+	if e.keptLocked(cred.AuthIndex) {
+		return
+	}
 	e.setKeptTrouble(cred.AuthIndex, errNoKeptCard.Error())
 }
 
@@ -1030,7 +1014,7 @@ func (e *Engine) keptFallback(ctx context.Context, cfg config.Config, cred *Cred
 // last one applied, and returns when Magpie took it. It is an error when
 // Magpie has none.
 func (e *Engine) applyKept(ctx context.Context, cred *Cred) (time.Time, error) {
-	kept, err := e.readKept(ctx)
+	kept, err := e.host.KeptQuotas(ctx)
 	return e.applyKeptFrom(ctx, cred, kept, err)
 }
 
@@ -1049,9 +1033,19 @@ var errNoKeptCard = errors.New("Magpie 没有这个账号的额度记录")
 // Magpie's last attempt to read the account failed is applied, but returns
 // that failure (keptUnreadable), and an account without a card is noted
 // (noteNoKeptCard). A card without groups is none of a Codex account.
+//
+// While the account has a scheduled refresh in progress (keptLocked),
+// none of its cards is applied: it returns no card, and the error of the
+// last card applied, the account's keptTrouble, nil for none.
 func (e *Engine) applyKeptCard(ctx context.Context, cred *Cred, kept []host.KeptQuota, err error) (host.KeptQuota, error) {
 	if err != nil {
 		return host.KeptQuota{}, fmt.Errorf("读取 Magpie 额度记录失败：%w", err)
+	}
+	if e.keptLocked(cred.AuthIndex) {
+		if trouble := e.keptTroubleOf(cred.AuthIndex); trouble != "" {
+			return host.KeptQuota{}, errors.New(trouble)
+		}
+		return host.KeptQuota{}, nil
 	}
 	for _, k := range kept {
 		if k.Pin != cred.AuthIndex || !e.takeKept(ctx, k) {
@@ -1515,8 +1509,7 @@ func (e *Engine) unaskedRefresh(ctx context.Context, err error) refreshResult {
 	_, r.cards = e.host.(host.KeptRefresher)
 	r.err = err
 	reread, cancel := context.WithTimeout(ctx, keptRereadWait)
-	r.kept, r.keptErr = e.readKept(reread)
-	r.reread = true
+	r.kept, r.keptErr = e.host.KeptQuotas(reread)
 	cancel()
 	return r
 }
@@ -1525,14 +1518,10 @@ func (e *Engine) unaskedRefresh(ctx context.Context, err error) refreshResult {
 // applied (settleRefresh).
 type refreshResult struct {
 	// cards tells whether the host is a host.KeptRefresher, and card is
-	// the account's card it answered when answered is set. seq is the
-	// number of the last read of Magpie's kept quotas the loop started
-	// before the answer came (Engine keptReads): the card is Magpie's view
-	// of the account as of no earlier than that read.
+	// the account's card it answered when answered is set.
 	cards    bool
 	card     host.KeptQuota
 	answered bool
-	seq      int64
 	// err is the refresh's error, as refreshKept gives it.
 	err error
 	// sent is false when the refresh failed before it was sent
@@ -1540,10 +1529,8 @@ type refreshResult struct {
 	// was refreshed too recently, is switched off or not found, or Magpie
 	// reads no usage of it.
 	sent bool
-	// kept and keptErr are Magpie's kept quotas, read again (reread) when
-	// the refresh answered no card, and after every scheduled refresh
-	// (finishKeptJob).
-	reread  bool
+	// kept and keptErr are Magpie's kept quotas, read again when the
+	// refresh answered no card (fetchRefresh, finishKeptJob).
 	kept    []host.KeptQuota
 	keptErr error
 }
@@ -1555,25 +1542,21 @@ func (e *Engine) fetchRefresh(ctx, renew context.Context, pin string) refreshRes
 	r := e.requestRefresh(renew, pin)
 	if !r.answered {
 		reread, cancel := context.WithTimeout(ctx, keptRereadWait)
-		r.kept, r.keptErr = e.readKept(reread)
-		r.reread = true
+		r.kept, r.keptErr = e.host.KeptQuotas(reread)
 		cancel()
 	}
 	return r
 }
 
 // requestRefresh has Magpie refresh the quota of the account pin within
-// renew, and reads nothing more. Of the engine's state it only reads the
-// number of the loop's reads of the kept quotas (keptReads), which is
-// atomic, so that the goroutine of a scheduled refresh can run it
-// (sendKeptRefresh).
+// renew, and reads nothing more. It touches no state of the engine, so
+// that the goroutine of a scheduled refresh can run it (sendKeptRefresh).
 func (e *Engine) requestRefresh(renew context.Context, pin string) refreshResult {
 	var r refreshResult
 	var refresher host.KeptRefresher
 	refresher, r.cards = e.host.(host.KeptRefresher)
 	if r.cards {
 		r.card, r.answered, r.err = refresher.RefreshKept(renew, pin)
-		r.seq = e.keptReads.Load()
 		r.answered = r.answered && r.card.Pin == pin
 		if r.err == nil && !r.answered {
 			r.err = fmt.Errorf("%w: 刷新没有返回这个账号可用的额度卡", host.ErrFormat)
@@ -1599,46 +1582,17 @@ func (e *Engine) requestRefresh(renew context.Context, pin string) refreshResult
 
 // settleRefresh applies r, a refresh of cred, and returns the refresh's
 // error as refreshKept gives it; before is the time of the account's
-// reading applied before the refresh. See settleRefreshFresh.
+// reading applied before the refresh.
 func (e *Engine) settleRefresh(ctx context.Context, cred *Cred, before time.Time, r refreshResult) error {
-	_, err := e.settleRefreshFresh(ctx, cred, before, r)
-	return err
-}
-
-// settleRefreshFresh is settleRefresh, and also reports whether the
-// refresh brought a reading newer than the one before it: for a
-// host.KeptRefresher, whether it answered without an error, as it does
-// only with a card newer than Magpie's reading before the refresh;
-// otherwise, whether the kept quota read again has a reading newer than
-// before.
-//
-// The card the refresh answered is taken first (takeKeptSeen), and then
-// the kept quota read again after it, when there is one (finishKeptJob).
-// The card is not applied when the loop has read the kept quotas, and
-// taken the account's card, since the answer came; the windows of either
-// apply only when newer than those applied (applyKeptQuota). So the
-// account ends with Magpie's latest view of it, its error included, and
-// with its newest reading. With a card answered, the error of the kept
-// quota read again is the error of the account's card in it (no card, or
-// a failed reading), Magpie's latest view; a failure to read the kept
-// quota again leaves the card answered as it is.
-func (e *Engine) settleRefreshFresh(ctx context.Context, cred *Cred, before time.Time, r refreshResult) (fresh bool, err error) {
 	refreshErr := r.err
 	var readAt time.Time
+	var err error
 	if r.answered {
-		e.takeKeptSeen(ctx, r.card, r.seq)
+		e.takeKept(ctx, r.card)
 		readAt = r.card.ReadAt
+	} else {
+		readAt, err = e.applyKeptFrom(ctx, cred, r.kept, r.keptErr)
 	}
-	if r.reread {
-		at, keptErr := e.applyKeptFrom(ctx, cred, r.kept, r.keptErr)
-		switch {
-		case !r.answered:
-			readAt, err = at, keptErr
-		case r.keptErr == nil:
-			err = keptErr
-		}
-	}
-	fresh = refreshErr == nil && (r.cards || err == nil && readAt.After(before))
 	if !r.cards && refreshErr == nil && err == nil && !readAt.After(before) {
 		// Magpie reported the refresh as done, but its reading is the one
 		// applied before.
@@ -1648,15 +1602,15 @@ func (e *Engine) settleRefreshFresh(ctx context.Context, cred *Cred, before time
 	stale := errors.As(refreshErr, &failure) && failure.stale
 	switch {
 	case refreshErr == nil:
-		return fresh, err
+		return err
 	case stale && err != nil:
-		return fresh, fmt.Errorf("%w；%w", refreshErr, err)
+		return fmt.Errorf("%w；%w", refreshErr, err)
 	case stale:
-		return fresh, fmt.Errorf("%w；已显示 Magpie 记下的读数", refreshErr)
+		return fmt.Errorf("%w；已显示 Magpie 记下的读数", refreshErr)
 	case err != nil:
-		return fresh, fmt.Errorf("Magpie 刷新额度失败：%w；%w", refreshErr, err)
+		return fmt.Errorf("Magpie 刷新额度失败：%w；%w", refreshErr, err)
 	default:
-		return fresh, fmt.Errorf("Magpie 刷新额度失败，已显示 Magpie 记下的读数：%w", refreshErr)
+		return fmt.Errorf("Magpie 刷新额度失败，已显示 Magpie 记下的读数：%w", refreshErr)
 	}
 }
 
@@ -1755,7 +1709,7 @@ func (e *Engine) queryKept(ctx context.Context, cfg config.Config, cred *Cred, t
 	if renew != nil {
 		err = e.refreshKept(ctx, renew, cfg, cred)
 	} else {
-		kept, keptErr := e.readKept(ctx)
+		kept, keptErr := e.host.KeptQuotas(ctx)
 		_, err = e.applyKeptCard(ctx, cred, kept, keptErr)
 		if keptErr == nil && (kind == queryScheduled || kind == queryProbe) {
 			e.keptRefreshWanted = true

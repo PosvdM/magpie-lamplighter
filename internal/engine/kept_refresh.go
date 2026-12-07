@@ -29,18 +29,19 @@ func keptJobTimeout() time.Duration { return scheduledRenewTimeout + keptAskWait
 // keptJob is the scheduled refresh in progress of an account whose quota
 // comes only from Magpie (startKeptRefresh). Its goroutine only waits for
 // Magpie's answer to the refresh (sendKeptRefresh), and applies nothing:
-// the loop reads Magpie's kept quotas itself before it picks the account
-// and after the refresh, and applies the card the refresh answered and
-// the kept quotas in the order Magpie gave them (finishKeptJob). All else
-// is done by the loop too: picking the account, the refresh record and
-// saving state.json. The loop takes the request to save state.json right
-// before the refresh is sent from asks, and the refresh's result from
-// result, as it takes commands from cmdCh. The fields other than the channels belong
-// to the loop.
+// the loop reads Magpie's kept quotas itself before it picks the account,
+// and applies one card of the account once the refresh has returned
+// (finishKeptJob). All else is done by the loop too: picking the account,
+// the refresh record and saving state.json. The loop takes the request to
+// save state.json right before the refresh is sent from asks, and the
+// refresh's result from result, as it takes commands from cmdCh. The
+// fields other than the channels belong to the loop.
 //
 // The job is the loop's from the moment its goroutine starts until the
 // loop takes the result, which is the last thing the goroutine does: so
-// the loop can always wait for a job it has to end.
+// the loop can always wait for a job it has to end. Meanwhile the account
+// is locked (keptLocked): no other read of the kept quotas applies a card
+// of it.
 type keptJob struct {
 	// stop is the loop's context, which ends when the loop stops; ctx
 	// ends with it, and once the job has ended.
@@ -115,6 +116,20 @@ func (e *Engine) keptAsks() chan keptAsk {
 	return e.keptJob.asks
 }
 
+// keptLocked reports whether the account pin has a scheduled refresh in
+// progress (keptJob). Until the loop has taken the refresh's result, no
+// read of Magpie's kept quotas applies a card of the account, nor notes
+// that it has none (takeKept, noteNoKeptCard, applyKeptCard). Nothing on
+// Magpie's cards tells whether a card was read before or after the card
+// the refresh answers, so a card read meanwhile could undo what the
+// refresh brings, or the refresh's card what a later read brought. The
+// account then ends with the one card finishKeptJob applies, and the next
+// read after it applies as usual. The windows the account has are renewed
+// and alerted on meanwhile as they stand (renewElapsed, keptAlerts).
+func (e *Engine) keptLocked(pin string) bool {
+	return e.keptJob != nil && e.keptJob.cred.AuthIndex == pin
+}
+
 // keptResult is the result channel of the refresh in progress, nil for
 // none.
 func (e *Engine) keptResult() chan refreshResult {
@@ -144,7 +159,9 @@ func (e *Engine) keptResult() chan refreshResult {
 // Magpie has read again meanwhile, or whose card no longer has an error,
 // takes no turn. The account is the one keptRefreshPick then ranks first:
 // so that every account has its turn, and no turn is lost to an account
-// that comes later in the round. See finishKeptJob for the result.
+// that comes later in the round. The account is locked from then on until
+// the loop takes the result (keptLocked); see finishKeptJob for the
+// result.
 func (e *Engine) startKeptRefresh(ctx context.Context) bool {
 	if e.keptJob != nil {
 		return false
@@ -158,7 +175,7 @@ func (e *Engine) startKeptRefresh(ctx context.Context) bool {
 		return false
 	}
 	read, cancelRead := context.WithTimeout(ctx, keptRereadWait)
-	kept, err := e.readKept(read)
+	kept, err := e.host.KeptQuotas(read)
 	cancelRead()
 	if err != nil {
 		e.logf("debug", "读取 Magpie 额度记录失败，本轮不刷新：%v", err)
@@ -186,8 +203,9 @@ func (e *Engine) startKeptRefresh(ctx context.Context) bool {
 // context it gives the host asks for no refresh unless the account's card,
 // which the host reads once more right before, is still keptRefreshAge old
 // (host.WithStaleAge), and has the loop save state.json right before the
-// refresh is sent (askSave). It reads nothing else: the loop reads
-// Magpie's kept quotas after the refresh itself.
+// refresh is sent (askSave). It reads nothing else: when the refresh
+// answered no card, the loop reads Magpie's kept quotas after it itself
+// (finishKeptJob).
 //
 // A panic is logged and handed over as the refresh's error, so that the
 // loop is not left waiting. Whether the refresh was sent is then unknown,
@@ -245,7 +263,10 @@ func (j *keptJob) askSave(ctx context.Context) error {
 // state.json (prewriteKeptSent), unless its goroutine no longer waits for
 // the answer, or the account is no longer monitored as one whose quota
 // comes only from Magpie (keptOnlyMonitored), as when the Claude
-// monitoring was switched off meanwhile. The time of trying is
+// monitoring was switched off meanwhile. Configure may switch it off
+// while state.json is saved, so the account is checked again once the
+// save is done: the refresh is then taken back, as one found not sent
+// after the save (prewriteKeptSent), and not sent. The time of trying is
 // recorded only now, so that no other save of the loop writes it for a
 // refresh that is not sent. The time of sending stays the one written
 // ahead to state.json until the refresh has returned (finishKeptJob), so
@@ -266,6 +287,14 @@ func (e *Engine) answerKeptAsk(job *keptJob, ask keptAsk) {
 	if err != nil {
 		job.untry()
 		ask.reply <- keptAnswer{err: err}
+		return
+	}
+	if e.keptOnlyMonitored(job.cred.AuthIndex) == nil {
+		job.untry()
+		job.record.Sent = job.previous
+		e.dirty = true
+		e.saveState()
+		ask.reply <- keptAnswer{err: errRefreshAccountGone}
 		return
 	}
 	job.noted = true
@@ -295,23 +324,25 @@ func (j *keptJob) untry() { j.record.Tried = j.tried }
 // the loop's own, or that of the manual refresh waiting for the job
 // (awaitKeptJob), which then ends no later than the manual refresh.
 //
-// The loop reads Magpie's kept quotas again within keptRereadWait, and
-// applies the card the refresh answered and then the account's card of
-// the kept quotas (settleRefreshFresh). The card answered is left out
-// when the loop has read the kept quotas since the answer came: the
-// account's card of that read is a later view of Magpie's. So the account
-// ends with Magpie's latest view of it and its newest reading, also when
-// the kept quotas still show the reading before the refresh, or cannot be
-// read again; in the latter case, a card answered that tells that the
-// reading failed still keeps the windows from being renewed
-// (renewElapsed) and from ignition. A host.KeptRefresher's refresh
-// brought a new reading when it answered without an error, which it does
-// only with a card newer than Magpie's reading before the refresh,
-// whatever the kept quotas read again show.
+// The job ends first, which unlocks the account (keptLocked), and the
+// loop applies one card of it (settleRefresh): the card the refresh
+// answered, when it answered one; otherwise, as for a host that is not a
+// host.KeptRefresher or a refresh that failed, the account's card of
+// Magpie's kept quotas read again within keptRereadWait. No read applied
+// a card of the account while the refresh ran, so the account ends with
+// this card, and the next read of the kept quotas applies as usual. A
+// host.KeptRefresher's refresh brought a new reading when it answered
+// without an error, which it does only with a card newer than Magpie's
+// reading before the refresh; otherwise the refresh brought one when the
+// card read again has a reading newer than the one applied before it.
 //
 // A refresh that is sent is recorded as tried (store.KeptRefreshState
 // Tried), with whether it brought a new reading (noteKeptRefresh), and
-// takes the round's turn, also when the account is no longer monitored. Its
+// takes the round's turn, also when the account is no longer monitored
+// (keptOnlyMonitored), which the loop checks right before it applies the
+// card: no card of an account no longer monitored is applied, so it sends
+// no notification either, and its refresh counts as a new reading when
+// the host answered without an error. Its
 // time of sending, written ahead to state.json before it was sent
 // (answerKeptAsk), becomes the time the refresh returned when that is
 // sooner: never before it was sent. The host sends none when the
@@ -365,6 +396,17 @@ func (e *Engine) finishKeptJob(ctx context.Context, cfg config.Config, r refresh
 	if r.sent {
 		e.keptRoundRefreshed = true
 	}
+	if !r.answered && e.keptOnlyMonitored(pin) != nil {
+		reread, cancel := context.WithTimeout(ctx, keptRereadWait)
+		r.kept, r.keptErr = e.host.KeptQuotas(reread)
+		cancel()
+		if job.stop.Err() != nil {
+			// The loop stopped while it read: the read failed for the
+			// stop, which tells nothing of the refresh.
+			out.err = context.Cause(job.stop)
+			return out
+		}
+	}
 	cred := e.keptOnlyMonitored(pin)
 	if cred == nil {
 		// The account is no longer monitored: no card of it is applied.
@@ -374,18 +416,8 @@ func (e *Engine) finishKeptJob(ctx context.Context, cfg config.Config, r refresh
 		out.err = errRefreshAccountGone
 		return out
 	}
-	reread, cancel := context.WithTimeout(ctx, keptRereadWait)
-	r.kept, r.keptErr = e.readKept(reread)
-	r.reread = true
-	cancel()
-	if job.stop.Err() != nil {
-		// The loop stopped while it read: the read failed for the stop,
-		// which tells nothing of the refresh.
-		out.err = context.Cause(job.stop)
-		return out
-	}
 	label := labelFor(providers.Title(cred.Provider), cred)
-	fresh, err := e.settleRefreshFresh(ctx, cred, job.before, r)
+	err := e.settleRefresh(ctx, cred, job.before, r)
 	out.err = err
 	switch {
 	case errors.Is(err, host.ErrRefreshNotDue):
@@ -400,7 +432,7 @@ func (e *Engine) finishKeptJob(ctx context.Context, cfg config.Config, r refresh
 		return out
 	}
 	if r.sent {
-		e.noteKeptRefresh(pin, fresh)
+		e.noteKeptRefresh(pin, err == nil)
 	}
 	e.renewElapsed(ctx, cfg, cred)
 	if err == nil {
@@ -424,8 +456,9 @@ func (e *Engine) finishKeptJob(ctx context.Context, cfg config.Config, r refresh
 // state.json, as it would when idle. answered tells that the manual
 // refresh is answered with err: the error of the scheduled refresh when it
 // was sent, which the loop settles within ctx, as the manual refresh would
-// its own; errKeptRefreshPending, with Magpie's last reading applied, when
-// renew ends first at the end of the manual refresh; the cause of renew
+// its own; errKeptRefreshPending when renew ends first at the end of the
+// manual refresh, which then reads nothing, as the account is locked
+// (keptLocked) and keeps the last reading applied; the cause of renew
 // when the loop stops. Otherwise, as when no such refresh is in progress
 // or it was not sent, the manual refresh goes on by itself.
 func (e *Engine) awaitKeptJob(ctx, renew context.Context, cfg config.Config, cred *Cred) (answered bool, err error) {
@@ -444,8 +477,7 @@ func (e *Engine) awaitKeptJob(ctx, renew context.Context, cfg config.Config, cre
 			if !timeUp(renew) {
 				return true, context.Cause(renew)
 			}
-			before := e.keptAt[cred.AuthIndex]
-			return true, e.settleRefresh(ctx, cred, before, e.unaskedRefresh(ctx, errKeptRefreshPending))
+			return true, fmt.Errorf("Magpie 刷新额度失败，已显示 Magpie 记下的读数：%w", errKeptRefreshPending)
 		}
 	}
 }

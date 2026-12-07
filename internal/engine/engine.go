@@ -18,7 +18,6 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/config"
@@ -168,19 +167,6 @@ type Engine struct {
 	// applied again once the window is no longer left out
 	// (applyKeptQuota).
 	keptHeld map[string]time.Time
-	// keptReads counts the reads of Magpie's kept quotas the loop has
-	// started (readKept), and keptRead is the number of the last one: the
-	// cards the loop takes from a read belong to it, as the loop takes
-	// them before it starts another. keptSeen is, per account, the number
-	// of the read whose card or lack of one the loop took last; a card a
-	// refresh answered counts as read by the last read started before the
-	// answer came (refreshResult seq). A card of a read before keptSeen is
-	// not taken (takeKeptSeen): the loop has taken a later view of the
-	// account. keptReads is atomic, as the goroutine of a scheduled
-	// refresh reads it (requestRefresh); the others belong to the loop.
-	keptReads atomic.Int64
-	keptRead  int64
-	keptSeen  map[string]int64
 	// renewedAt is when a scheduled round last had Magpie refresh the
 	// quota of an account whose token had expired (renewDue).
 	renewedAt map[string]time.Time
@@ -232,7 +218,6 @@ func New(opts Options) *Engine {
 		cfg:            cfg,
 		keptAt:         map[string]time.Time{},
 		keptHeld:       map[string]time.Time{},
-		keptSeen:       map[string]int64{},
 		renewedAt:      map[string]time.Time{},
 		keptMem:        map[string]*store.KeptRefreshState{},
 		alertedAt:      map[string]time.Time{},
@@ -895,7 +880,11 @@ func sameRuntimeConfig(a, b config.Config) bool {
 // waitWithUsage sleeps for d while applying passive updates as they arrive.
 // It also saves state.json for the scheduled refresh about to be sent
 // (answerKeptAsk), which would otherwise wait for the loop until
-// keptAskWait runs out.
+// keptAskWait runs out, and takes the scheduled refresh's result
+// (finishKeptJob), which unlocks its account (keptLocked): the
+// confirmation of an ignition that waits here reads the account's cards
+// again once the refresh has returned. The pass that waits saves
+// state.json at its end.
 func (e *Engine) waitWithUsage(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -907,6 +896,8 @@ func (e *Engine) waitWithUsage(ctx context.Context, d time.Duration) bool {
 			e.applyUsage(ctx, ev)
 		case ask := <-e.keptAsks():
 			e.answerKeptAsk(e.keptJob, ask)
+		case r := <-e.keptResult():
+			e.finishKeptJob(ctx, e.config(), r)
 		case <-timer.C:
 			return true
 		}
