@@ -221,8 +221,8 @@ Codex CLI（密钥放在环境变量 `LAMPLIGHTER_MCP_KEY` 中）：`codex mcp a
 ## 已知限制
 
 - Lamplighter 随 Magpie 的插件宿主运行。安装、更新插件或修改插件选项后，以及插件宿主因内存占用过高被替换后，Lamplighter 要等到下一次插件调用才重新启动，期间不查询、不点火、不通知。打开 Lamplighter 的页面、调用它的工具，或经 agy-cli 等插件服务发送请求都会启动它，所以这些操作后请打开一次页面。常驻后台需要 Magpie 支持，已向上游提出（[yetone/magpie#7114](https://github.com/yetone/magpie/issues/7114)）。
-- Claude 的额度和套餐只来自 Magpie 记下的读数：Magpie 从 Claude Code 的回复中记下额度，也会运行 Claude Code 的 `/usage` 读取，Lamplighter 每 60 秒读一次 Magpie 记下的读数。在 Magpie 以外（如 Claude 网页版、其他机器上的 Claude Code）用掉的额度，要等 Magpie 重新读取这个账号后才显示。读数超过 6 小时没有更新时，Lamplighter 请 Magpie 刷新一次；刷新后仍没有新读数时，下次刷新的间隔从 30 分钟起加倍，最长 6 小时，Magpie 上次读取失败的账号每 6 小时最多刷新一次。也可以在页面上点账号的“刷新”或调用 `refresh_quotas`，同一账号 10 分钟内只能刷新一次。这些间隔保存在 `state.json` 中，重启插件后仍然有效；修改账号备注只更新显示，不请 Magpie 刷新。收到刷新请求后，Magpie 可能运行 `/usage`，也可能延后读取或读取失败，例如用 setup-token 添加的账号无法用 `/usage` 读取。
-- 窗口过了重置时间而读数没有更新时，按已回满显示，并可以自动点火。Magpie 上次读取这个账号失败时，账号显示失败原因，窗口不按回满处理，也不自动点火；5 小时额度已用过、读数却没有重置时间时，也不自动点火。这两种情况下仍可以手动“立即点火”。Magpie 不再给出的窗口（例如某个单独计算的周额度）从页面上移除。
+- Claude 的额度和套餐只来自 Magpie 记下的读数：Magpie 从 Claude Code 的回复中记下额度，也会运行 Claude Code 的 `/usage` 读取，Lamplighter 每 60 秒读一次 Magpie 记下的读数。在 Magpie 以外（如 Claude 网页版、其他机器上的 Claude Code）用掉的额度，要等 Magpie 重新读取这个账号后才显示。读数超过 6 小时没有更新时，Lamplighter 请 Magpie 刷新一次；刷新后仍没有新读数时，下次刷新的间隔从 30 分钟起加倍，最长 6 小时，Magpie 上次读取失败的账号每 6 小时最多刷新一次。也可以在页面上点账号的“刷新”或调用 `refresh_quotas`，同一账号 10 分钟内只能刷新一次。这些间隔保存在 `state.json` 中，重启插件后仍然有效；修改账号备注时，Claude 账号只更新显示，不请 Magpie 刷新。收到刷新请求后，Magpie 可能运行 `/usage`，也可能延后读取或读取失败，例如用 setup-token 添加的账号无法用 `/usage` 读取。
+- 窗口过了重置时间而读数没有更新时，按已回满显示，并可以自动点火。Magpie 上次读取这个账号失败时，账号显示失败原因，这张卡上的额度不显示、不计入合计，原有的窗口不按回满处理，也不自动点火；5 小时额度的读数没有重置时间、窗口可能还在使用时（已用过，或上次读到的重置时间还没到），也不自动点火。这两种情况下仍可以手动“立即点火”。Magpie 不再给出的窗口（例如某个单独计算的周额度）从页面上移除。
 - Magpie 不提供 Antigravity 的额度，Lamplighter 不知道 Antigravity 账号还剩多少额度、窗口何时重置，也不提醒额度用完。下一次点火在上次点火成功约 5 小时后，所以每天第一次点火不一定在 07:00；在点火之前自己用这个账号开始了窗口时，点火落在已经开始的窗口中，下一次点火随之推迟。
 - 插件每次为 Antigravity 点火前核对 agy 当前登录的是不是这个账号，核对不通过时不点火，事件中写明原因。agy 自己登录的第一个账号在 macOS 和 Windows 上凭证在系统钥匙串中，插件不读取，所以无法核对；在 Linux 上，agy 改登其他账号或没有记下账号邮箱时也无法核对。在 Magpie 中用“添加另一个 Google 账号”重新添加该账号后即可点火；agy 只是改登了其他账号时，在 agy 中改回原账号即可。
 - Magpie 的 `MAGPIE_ADDR` 设为局域网地址时，网关要求网关密钥，Lamplighter 无法访问网关。
