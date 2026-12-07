@@ -379,8 +379,8 @@ func TestKeptRefreshGoroutineEndsWithTheRefresh(t *testing.T) {
 	reads := jh.reads.Load()
 	serveAsk(t, e)
 	r := <-e.keptJob.result
-	if deadline.IsZero() || deadline.Sub(start) > keptJobTimeout() {
-		t.Fatalf("deadline %v after the start", deadline.Sub(start))
+	if end := time.Now(); deadline.Before(start.Add(keptJobTimeout())) || deadline.After(end.Add(keptJobTimeout())) {
+		t.Fatalf("deadline %v after the start, %v after the end", deadline.Sub(start), deadline.Sub(end))
 	}
 	if got := jh.reads.Load(); got != reads {
 		t.Fatalf("the goroutine read Magpie's kept quotas %d times", got-reads)
