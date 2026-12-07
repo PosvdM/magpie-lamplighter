@@ -674,7 +674,7 @@ func (e *Engine) keptRefreshOwed(pin string, now time.Time) bool {
 }
 
 // keptRefreshGap is the least time between two scheduled refreshes of an
-// account with the refresh record r (keptRefreshDue): scheduledRenewGap
+// account with the refresh record r (runKeptRefresh): scheduledRenewGap
 // after one that failed, doubled with each further failure in a row up to
 // keptRefreshAge; and keptRefreshAge while Magpie's card says that its last
 // attempt to read the account failed (host.KeptQuota Unreadable): another

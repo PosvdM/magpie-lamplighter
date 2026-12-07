@@ -250,10 +250,12 @@ type State struct {
 
 // KeptRefreshState is what limits Lamplighter's refreshes of one account
 // whose quota comes only from Magpie: each refresh of a Claude account may
-// start Claude Code. See internal/engine/poll.go, keptRefreshDue.
+// start Claude Code. See runKeptRefresh and markKeptSent in
+// internal/engine/poll.go.
 type KeptRefreshState struct {
-	// Sent is when a refresh of the account was last asked for, by hand or
-	// by a scheduled round, in Unix seconds.
+	// Sent is when a refresh of the account was last sent, by hand or by a
+	// scheduled round, in Unix seconds rounded up: never before the moment
+	// it was sent (see markKeptSent).
 	Sent int64 `json:"sent,omitempty"`
 	// Tried is when a scheduled round last asked for one, in Unix seconds.
 	Tried int64 `json:"tried,omitempty"`
