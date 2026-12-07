@@ -123,6 +123,10 @@ type Engine struct {
 	// last attempt to read the account failed, or Magpie had no card of
 	// it. Absent while the last card was a good one. See keptHeld.
 	keptTrouble map[string]string
+	// keptFiveReset is, per quota group of an account whose quota comes
+	// only from Magpie, the last reset its 5-hour window had in a kept
+	// reading; see keptHeldLocked.
+	keptFiveReset map[string]time.Time
 	// admission is the automatic ignition request being opened; see admit.
 	admission *admission
 
@@ -150,7 +154,9 @@ type Engine struct {
 	// an ignition and whether that worked.
 	modelsTried bool
 	modelsOK    bool
-	// keptAt is the time of the last kept quota applied per account.
+	// keptAt is the time of the last kept quota applied per account. A
+	// Claude card whose last reading failed is not applied, and one with
+	// only an error forgets it (takeKept).
 	keptAt map[string]time.Time
 	// renewedAt is when a scheduled round last had Magpie refresh the
 	// quota of an account whose token had expired (renewDue).
@@ -199,6 +205,7 @@ func New(opts Options) *Engine {
 		keptMem:        map[string]*store.KeptRefreshState{},
 		alertedAt:      map[string]time.Time{},
 		keptTrouble:    map[string]string{},
+		keptFiveReset:  map[string]time.Time{},
 		creds:          map[string]*Cred{},
 		groups:         map[string]*GroupView{},
 		plans:          map[string]string{},

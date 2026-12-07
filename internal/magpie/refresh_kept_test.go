@@ -69,14 +69,24 @@ func TestRefreshKeptAnswersTheCard(t *testing.T) {
 
 }
 
-// A new card with no window Lamplighter reads, such as one with only a
-// text row, is no refresh to apply: a format error, neither success nor
-// refresh_stale. The engine would otherwise take a kept reading from
-// before the refresh for the refresh's.
+// A new Codex card with no window Lamplighter reads, such as one with
+// only a text row, is no refresh to apply: a format error, neither success
+// nor refresh_stale. The engine would otherwise take a kept reading from
+// before the refresh for the refresh's. A new Claude card without such a
+// window is a reading that the account has none (keptOf), and a refresh.
 func TestRefreshKeptNewCardWithoutWindows(t *testing.T) {
+	_, h := newGateway(t, map[string]string{
+		"GET /v1/magpie/accounts":        claudeOn,
+		"GET /v1/magpie/quotas":          cardsBefore,
+		"POST /v1/magpie/quotas/refresh": `{"object":"list","data":[{"provider":"claude","user":"b@example.com","readAt":"2026-11-21T08:00:00Z","windows":[{"name":"Extra usage","used":100,"text":true}]}]}`,
+	})
+	k, found, err := h.RefreshKept(context.Background(), "claude/0f0e0d0c0b0a0908")
+	if !found || err != nil || len(k.Groups) != 0 || k.Unreadable || k.ReadAt.IsZero() {
+		t.Errorf("Claude, a text row only: %+v found=%v err=%v", k, found, err)
+	}
 	for _, c := range []struct{ name, accounts, pin, after string }{
-		{"Claude, a text row only", claudeOn, "claude/0f0e0d0c0b0a0908",
-			`{"object":"list","data":[{"provider":"claude","user":"b@example.com","readAt":"2026-11-21T08:00:00Z","windows":[{"name":"Extra usage","used":100,"text":true}]}]}`},
+		{"Codex, a text row only", claudeOn, "codex/1a2b3c4d5e6f7a8b",
+			`{"object":"list","data":[{"provider":"codex","user":"a@example.com · Team","readAt":"2026-11-21T08:00:00Z","windows":[{"name":"Allowance","used":100,"text":true}]}]}`},
 	} {
 		_, h := newGateway(t, map[string]string{
 			"GET /v1/magpie/accounts":        c.accounts,
@@ -234,5 +244,39 @@ func TestRefreshKeptCardThatDoesNotConvert(t *testing.T) {
 				t.Fatalf("%+v found=%v err=%v", k, found, err)
 			}
 		})
+	}
+}
+
+// RefreshKept runs the caller's host.WithBeforeSend function right before
+// it sends the refresh, after its readings before it; a refresh it refuses
+// runs none.
+func TestRefreshKeptTellsWhenItSends(t *testing.T) {
+	g, h := newGateway(t, map[string]string{
+		"GET /v1/magpie/accounts":        claudeOn,
+		"GET /v1/magpie/quotas":          cardsBefore,
+		"POST /v1/magpie/quotas/refresh": cardsAfter,
+	})
+	var before []string
+	calls := 0
+	ctx := host.WithBeforeSend(context.Background(), func() {
+		calls++
+		for _, r := range g.requests {
+			before = append(before, r.Method+" "+r.URL.Path)
+		}
+	})
+	if _, found, err := h.RefreshKept(ctx, "claude/0f0e0d0c0b0a0908"); err != nil || !found {
+		t.Fatalf("found=%v err=%v", found, err)
+	}
+	if calls != 1 || strings.Join(before, ",") != "GET /v1/magpie/accounts,GET /v1/magpie/quotas" {
+		t.Fatalf("%d calls, requests before: %v", calls, before)
+	}
+	if last := g.requests[len(g.requests)-1]; last.Method != http.MethodPost {
+		t.Fatalf("last request %s %s", last.Method, last.URL)
+	}
+
+	// Within the gap the refresh is refused before it is sent.
+	calls = 0
+	if _, _, err := h.RefreshKept(ctx, "claude/0f0e0d0c0b0a0908"); !errors.Is(err, host.ErrRefreshUnsent) || calls != 0 {
+		t.Fatalf("err = %v, %d calls", err, calls)
 	}
 }

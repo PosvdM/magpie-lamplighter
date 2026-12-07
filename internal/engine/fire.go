@@ -76,11 +76,17 @@ const (
 	// renewals (renewElapsed); ignition waits for a reading Magpie stands
 	// by.
 	heldUnread = "unread"
-	// heldResetUnknown: the 5-hour window has been used, but its reading
+	// heldResetUnknown: the 5-hour window may be running, but its reading
 	// tells no reset, as when Magpie could not read the reset in Claude
-	// Code's /usage. A window with nothing used and no reset has not
-	// started; one used has, and is not ignited before a reading tells
-	// when it ends.
+	// Code's /usage. A window used is running. A window with nothing used
+	// and no reset is how Magpie shows one that has not started, or whose
+	// reset has passed since its reading (elapsed in Magpie's
+	// internal/provider/subscription_usage.go), and is ignited; but while
+	// the reset of the window's last kept reading with one
+	// (keptFiveReset) is still to come, Magpie can only have failed to
+	// read the reset, and it waits for that reset. Without such a reading,
+	// as after a restart, the window counts as not started: an ignition
+	// too many costs one small request.
 	heldResetUnknown = "reset_unknown"
 )
 
@@ -94,7 +100,7 @@ func (e *Engine) keptHeldLocked(group *GroupView) string {
 	if e.keptTrouble[group.AuthIndex] != "" {
 		return heldUnread
 	}
-	if w, ok := group.fiveHour(); ok && w.Reset.IsZero() && w.Remaining < 100 {
+	if w, ok := group.fiveHour(); ok && w.Reset.IsZero() && (w.Remaining < 100 || e.keptFiveReset[group.Key].After(e.now())) {
 		return heldResetUnknown
 	}
 	return ""
@@ -922,10 +928,19 @@ func (e *Engine) ignitionBase(key string, start time.Time) ignitionBase {
 // reset read after the ignition request was sent (base.start), other than
 // base.oldReset. The time of the reading counts, not when it was applied:
 // Magpie's kept quota can hold a reading taken before the request and
-// handed over after it.
+// handed over after it. Nothing confirms a target of an account whose
+// quota comes only from Magpie while it has a keptTrouble, as when
+// Magpie's card says that its last attempt to read the account failed.
 func (e *Engine) confirmed(key string, base ignitionBase, now time.Time) bool {
 	group, ok := e.group(key)
 	if !ok {
+		return false
+	}
+	e.mu.Lock()
+	cred := e.creds[group.AuthIndex]
+	trouble := e.keptTrouble[group.AuthIndex]
+	e.mu.Unlock()
+	if cred != nil && cred.keptOnly() && trouble != "" {
 		return false
 	}
 	w, ok := group.fiveHour()

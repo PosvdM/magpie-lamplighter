@@ -184,7 +184,8 @@ func TestKeptOfPlanAndUnreadable(t *testing.T) {
 	// A card that says the reading failed without one standing in, as for
 	// an account whose sign-in Claude refused, is Unreadable without
 	// groups; one with a reading time and no window Lamplighter reads too.
-	// Without a failure, such a card is none.
+	// Without a failure, such a card is none, unless it is a Claude card
+	// with a reading time.
 	for _, q := range []keptQuota{
 		{Provider: "claude", Kind: "subscription", Plan: "max", Error: "OAuth token revoked"},
 		{Provider: "claude", Kind: "subscription", Plan: "max", ReadAt: &at, ReadError: "OAuth token revoked"},
@@ -197,12 +198,25 @@ func TestKeptOfPlanAndUnreadable(t *testing.T) {
 	}
 	for _, q := range []keptQuota{
 		{Provider: "claude", Kind: "subscription"},
-		{Provider: "claude", Kind: "subscription", ReadAt: &at},
+		{Provider: "codex", Kind: "subscription", ReadAt: &at},
 		{Provider: "claude", Kind: "subscription", Error: "not read yet: magpie reads Claude's usage by running Claude Code's /usage"},
 		{Provider: "agy-cli", Kind: "subscription", Error: "signed out"},
 	} {
 		if k, ok, err := keptOf(q, "claude/x", at); ok || err != nil {
 			t.Fatalf("%+v: %+v, %v", q, k, err)
+		}
+	}
+	// A Claude card read without a failure, none of whose windows
+	// Lamplighter reads, is a reading without groups: the account has none
+	// of the windows it had.
+	for _, q := range []keptQuota{
+		{Provider: "claude", Kind: "subscription", Plan: "max", ReadAt: &at},
+		{Provider: "claude", Kind: "subscription", Plan: "max", ReadAt: &at, Windows: []keptWindow{{Name: "7 days · haiku", Used: &used, ResetsAt: &at}}},
+		{Provider: "claude", Kind: "subscription", Plan: "max", ReadAt: &at, ReadDeferred: true, ReadError: "deferred", Windows: []keptWindow{{Name: "Extra usage", Used: &used, Text: true}}},
+	} {
+		k, ok, err := keptOf(q, "claude/x", at)
+		if !ok || err != nil || k.Unreadable || len(k.Groups) != 0 || !k.ReadAt.Equal(at) || k.Plan != "max" {
+			t.Fatalf("%+v: %+v, %v, %v", q, k, ok, err)
 		}
 	}
 }

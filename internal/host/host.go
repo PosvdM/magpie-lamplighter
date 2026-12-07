@@ -137,6 +137,9 @@ type KeptQuota struct {
 	// is no failure. Reason is the cause the card gives, short and
 	// without emails or keys. A card that is Unreadable may have no
 	// groups and no ReadAt: Magpie has no reading of the account.
+	//
+	// A Claude card with a ReadAt but no groups, and not Unreadable, is
+	// a reading without any window Lamplighter reads.
 	Unreadable bool
 	Reason     string
 }
@@ -242,3 +245,22 @@ var ErrRefreshLimited = errors.New("额度刷新过于频繁")
 // whose account list could not be read. errors.Is tells it; the error's
 // text is that of the failure.
 var ErrRefreshUnsent = errors.New("刷新请求没有发出")
+
+type beforeSendKey struct{}
+
+// WithBeforeSend returns ctx with f, which a RefreshQuota or RefreshKept
+// called with it runs right before it sends the refresh, after its
+// readings before the refresh: the caller can record the refresh as sent
+// at the moment it is, before the host waits for the answer. f runs at most
+// once, in the goroutine of the call.
+func WithBeforeSend(ctx context.Context, f func()) context.Context {
+	return context.WithValue(ctx, beforeSendKey{}, f)
+}
+
+// BeforeSend runs the function WithBeforeSend put in ctx, if any. A host
+// calls it right before it sends a refresh.
+func BeforeSend(ctx context.Context) {
+	if f, ok := ctx.Value(beforeSendKey{}).(func()); ok && f != nil {
+		f()
+	}
+}

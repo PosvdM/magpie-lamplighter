@@ -193,7 +193,9 @@ func (e *Engine) Refresh(ctx context.Context, authIndex string) error {
 }
 
 // RefreshView is Refresh only to update what the page shows, such as an
-// account's new name: it has Magpie refresh no account (queryView).
+// account's new name: Magpie refreshes no account whose quota comes only
+// from Magpie, which only reads Magpie's kept reading; the other accounts
+// are refreshed as by Refresh (queryView).
 func (e *Engine) RefreshView(ctx context.Context, authIndex string) error {
 	return e.send(ctx, "refresh_view", authIndex)
 }

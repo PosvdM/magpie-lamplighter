@@ -197,8 +197,8 @@ func (s *Server) routes(page []byte) http.Handler {
 	mux.HandleFunc("POST /api/refresh", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AuthIndex string `json:"auth_index"`
-			// View only updates what the page shows: no account has
-			// Magpie refresh its quota (engine.RefreshView).
+			// View only updates what the page shows: Magpie refreshes no
+			// Claude account (engine.RefreshView).
 			View bool `json:"view"`
 		}
 		if !readJSON(w, r, &body) {

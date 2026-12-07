@@ -244,7 +244,11 @@ func (h *Host) noteCardError(pin string, err error) {
 // KeptQuota (ok false), unless it is Unreadable: then it is one without
 // groups, which tells that Magpie has no reading it stands by. Magpie
 // gives such a card for an account it never read, and for one whose
-// sign-in Claude refused, whose earlier reading it no longer shows.
+// sign-in Claude refused, whose earlier reading it no longer shows. A
+// Claude card with a reading time, no failure and no window Lamplighter
+// reads, such as one with only a weekly window of a model Lamplighter
+// does not know, is a KeptQuota without groups: a reading that the
+// account has none of its windows.
 func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, err error) {
 	if q.Provider != "codex" && q.Provider != "claude" {
 		return host.KeptQuota{}, false, nil
@@ -274,10 +278,10 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 	if err != nil {
 		return host.KeptQuota{}, false, err
 	}
-	if len(groups) == 0 {
+	reason := cardReason(q)
+	if len(groups) == 0 && (q.Provider != "claude" || reason != "") {
 		return unreadable, unreadable.Reason != "", nil
 	}
-	reason := cardReason(q)
 	return host.KeptQuota{Pin: pin, Groups: groups, ReadAt: readAt.UTC(), Plan: strings.TrimSpace(q.Plan),
 		Unreadable: reason != "", Reason: reason}, true, nil
 }
@@ -662,6 +666,9 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (_ host.KeptQuota
 	var resp struct {
 		Data *[]json.RawMessage `json:"data"`
 	}
+	// The caller records the refresh as sent now, before the answer,
+	// which can take as long as Claude Code's /usage.
+	host.BeforeSend(caller)
 	sent = true
 	if err := h.gatewayJSON(ctx, http.MethodPost, refreshPath+"?"+query.Encode(), &resp); err != nil {
 		return host.KeptQuota{}, false, refreshError(caller, route, err)

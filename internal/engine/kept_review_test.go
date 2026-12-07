@@ -47,20 +47,25 @@ func claudeHeld(t *testing.T, e *Engine) string {
 	return "none"
 }
 
-// A card whose last reading failed is no reading: its windows are not
-// renewed after their reset, automatic ignition waits, and the account
-// shows why. A card with only an error does the same.
+// A card whose last reading failed is no reading: the windows of the
+// last good reading stay, are not renewed after their reset, automatic
+// ignition waits, and the account shows why. A card with only an error
+// removes the windows.
 func TestUnreadableClaudeCardIsNeitherRenewedNorIgnited(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
-	bad := claudeCard("3", c.t.Add(-4*time.Hour), c.t.Add(-time.Minute), 10)
-	bad.Unreadable, bad.Reason = true, "usage endpoint answered 429"
-	e, h, _ := newKeptClaudeEngine(t, c, bad)
+	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t.Add(-4*time.Hour), c.t.Add(time.Minute), 10))
 	ctx := context.Background()
 	cfg := e.config()
 	e.poll(ctx, cfg, c.t, "", false)
+	// Magpie's card after the reset: the same reading, renewed by Magpie,
+	// with the error of its last attempt.
+	bad := claudeCard("3", c.t.Add(-4*time.Hour), time.Time{}, 100)
+	bad.Unreadable, bad.Reason = true, "usage endpoint answered 429"
+	h.kept = []host.KeptQuota{bad}
+	c.add(2 * time.Minute)
 	e.pollKept(ctx)
-	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining == 100 {
-		t.Fatalf("an unreadable card was renewed: %+v", w)
+	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining != 10 {
+		t.Fatalf("an unreadable card was applied or renewed: %+v", w)
 	}
 	if held := claudeHeld(t, e); held != heldUnread {
 		t.Fatalf("held %q", held)
@@ -314,7 +319,8 @@ func TestClaudeRefreshLimitsSurviveARestart(t *testing.T) {
 }
 
 // A reading of the status for display, as after saving an account's
-// note, asks Magpie to refresh nothing.
+// note, asks Magpie to refresh no Claude account; a Codex account is
+// refreshed as by the refresh button.
 func TestViewRefreshAsksMagpieNothing(t *testing.T) {
 	e, h, renew, c := newRenewEngine(t)
 	c.add(time.Minute)
@@ -327,7 +333,9 @@ func TestViewRefreshAsksMagpieNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(renew.refreshed) != 0 {
+	// The expired Codex sign-in of account 1 is renewed as by any manual
+	// refresh.
+	if !slices.Equal(renew.refreshed, []string{"1"}) {
 		t.Fatalf("refreshed %v", renew.refreshed)
 	}
 	if w := claudeWindow(e); w.Remaining != 47 {
