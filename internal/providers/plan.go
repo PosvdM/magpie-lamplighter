@@ -19,6 +19,19 @@ func PlanOf(provider, raw string) Plan {
 	return Plan{Weight: 1}
 }
 
+// SamePlan reports whether from and to, names of plans of an account of
+// provider (Plan.Name), name the same plan. A Claude "Max" is the name
+// of a Max tier that states no multiple, as state.json of versions up to
+// 0.1.12 may hold; it does not tell 5x from 20x, so it is the same as
+// "Max 5x" and "Max 20x", the names Magpie's kept card gives a Max
+// account.
+func SamePlan(provider, from, to string) bool {
+	if from == to {
+		return true
+	}
+	return provider == "claude" && from == "Max" && strings.HasPrefix(to, "Max ")
+}
+
 // codexPlans maps plan_type to the names the Codex CLI shows (see
 // codex-rs/tui/src/subscription.rs) and to the price of the plan divided by
 // the $20 of Plus. Business and Enterprise seats have the quota of Plus.

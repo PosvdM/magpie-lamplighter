@@ -197,11 +197,18 @@ func (s *Server) routes(page []byte) http.Handler {
 	mux.HandleFunc("POST /api/refresh", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AuthIndex string `json:"auth_index"`
+			// View only updates what the page shows: no account has
+			// Magpie refresh its quota (engine.RefreshView).
+			View bool `json:"view"`
 		}
 		if !readJSON(w, r, &body) {
 			return
 		}
-		s.action(w, s.engine.Refresh(r.Context(), strings.TrimSpace(body.AuthIndex)))
+		refresh := s.engine.Refresh
+		if body.View {
+			refresh = s.engine.RefreshView
+		}
+		s.action(w, refresh(r.Context(), strings.TrimSpace(body.AuthIndex)))
 	})
 	mux.HandleFunc("POST /api/ignite", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

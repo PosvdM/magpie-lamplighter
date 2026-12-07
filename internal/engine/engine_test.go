@@ -365,12 +365,22 @@ func TestPassiveDataSkipsActiveQueryNearTheSlot(t *testing.T) {
 	}
 }
 
+// claudeIgnitionHost is standardHost whose Claude account 3 has a 5-hour
+// window that expired a minute before c.t, and whose ignitions succeed
+// unless failFirst fails the first. After one succeeds, Magpie's kept card
+// has the window it started, read a second after it, as Magpie notes the
+// limits Claude Code reports as it answers. The response carries the
+// rate-limit headers Magpie's gateway writes, which Lamplighter ignores.
 func claudeIgnitionHost(c *clock, failFirst error) *fakeHost {
 	h := standardHost(c)
 	expired := c.t.Add(-time.Minute)
-	// The current Claude window expired a minute ago.
+	var started time.Time
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
+		if req.URL == claudeKeptURL && !started.IsZero() {
+			return httpResponse{StatusCode: 200, Body: []byte(`{"read_at":"` + started.Add(time.Second).UTC().Format(time.RFC3339) +
+				`","five_hour":{"utilization":1,"resets_at":"` + started.Add(5*time.Hour).UTC().Format(time.RFC3339) + `"}}`)}
+		}
 		if req.URL == claudeKeptURL {
 			return httpResponse{StatusCode: 200, Body: []byte(`{"five_hour":{"utilization":0,"resets_at":"` + expired.UTC().Format(time.RFC3339) + `"}}`)}
 		}
@@ -382,6 +392,7 @@ func claudeIgnitionHost(c *clock, failFirst error) *fakeHost {
 		if calls == 1 && failFirst != nil {
 			return host.ModelResponse{}, failFirst
 		}
+		started = c.t
 		return host.ModelResponse{StatusCode: 200, Header: http.Header{
 			"Anthropic-Ratelimit-Unified-5h-Utilization": {"0.01"},
 			"Anthropic-Ratelimit-Unified-5h-Reset":       {strconv.FormatInt(c.t.Add(5*time.Hour).Unix(), 10)},
@@ -733,14 +744,15 @@ func TestHistoryRecordsActiveAndPassiveSamples(t *testing.T) {
 	ctx := context.Background()
 	e.poll(ctx, e.config(), c.t, "", false)
 	c.add(10 * time.Second)
-	header := func(util string) http.Header {
-		return http.Header{"Anthropic-Ratelimit-Unified-5h-Utilization": {util}, "Anthropic-Ratelimit-Unified-5h-Reset": {strconv.FormatInt(c.t.Add(3*time.Hour).Unix(), 10)}}
+	header := func(used string) http.Header {
+		return http.Header{"X-Codex-Primary-Used-Percent": {used}, "X-Codex-Primary-Window-Minutes": {"300"},
+			"X-Codex-Primary-Reset-At": {strconv.FormatInt(c.t.Add(3*time.Hour).Unix(), 10)}}
 	}
-	applyHeaders(e, ctx, "claude", "3", time.Time{}, header("0.40"))
+	applyHeaders(e, ctx, "codex", "1", time.Time{}, header("40"))
 	c.add(70 * time.Second)
-	applyHeaders(e, ctx, "claude", "3", time.Time{}, header("0.45"))
+	applyHeaders(e, ctx, "codex", "1", time.Time{}, header("45"))
 	c.add(10 * time.Second)
-	applyHeaders(e, ctx, "claude", "3", time.Time{}, header("0.50"))
+	applyHeaders(e, ctx, "codex", "1", time.Time{}, header("50"))
 	e.flushSamples(c.t, true)
 
 	resp, err := e.History(24*time.Hour, "")
@@ -748,8 +760,8 @@ func TestHistoryRecordsActiveAndPassiveSamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range resp.Series {
-		if s.Group == "claude:3:claude:main" && s.Window == quota.WindowFiveHour {
-			// Active 70%, passive 60% (within the minute of the active sample,
+		if s.Group == "codex:1:codex:main" && s.Window == quota.WindowFiveHour {
+			// Active, passive 60% (within the minute of the active sample,
 			// so held), passive 55% after a minute, passive 50% flushed.
 			last := s.Points[len(s.Points)-1]
 			if last[1] != 50 || last[2] != 1 {
@@ -758,7 +770,7 @@ func TestHistoryRecordsActiveAndPassiveSamples(t *testing.T) {
 			return
 		}
 	}
-	t.Fatalf("claude series missing: %+v", resp.Series)
+	t.Fatalf("codex series missing: %+v", resp.Series)
 }
 
 func TestHistoryFiltersWindowKindAndBucketsLongSpans(t *testing.T) {

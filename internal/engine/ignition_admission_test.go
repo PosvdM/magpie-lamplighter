@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -285,14 +284,14 @@ func TestConfigChangeKeepsQualifyingOrStartedRequests(t *testing.T) {
 		{"manual", true, func(e *Engine) { e.Configure(ignitionOff(e), nil) }, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, h, c, chosen := newAdmissionEngine(t)
+			e, h, _, chosen := newAdmissionEngine(t)
 			var ended error
 			h.open = func(ctx context.Context, req host.ModelRequest) (host.ModelStream, error) {
 				if tc.open != nil {
 					tc.open(e)
 				}
 				ended = ctx.Err()
-				resp, err := claudeIgnitionHost(c, nil).execute(req)
+				resp, err := h.fakeHost.execute(req)
 				return host.ModelStream{ID: "s", StatusCode: resp.StatusCode, Header: resp.Header}, err
 			}
 			if tc.read != nil {
@@ -328,10 +327,8 @@ func TestConfirmationStartsAtTheSentRequest(t *testing.T) {
 			// The first candidate is refused a minute later; meanwhile a
 			// reading with a new window arrives.
 			c.add(time.Minute)
-			applyHeaders(e, ctx, "claude", "3", c.t, map[string][]string{
-				"Anthropic-Ratelimit-Unified-5h-Utilization": {"0.02"},
-				"Anthropic-Ratelimit-Unified-5h-Reset":       {strconv.FormatInt(c.t.Add(5*time.Hour).Unix(), 10)},
-			})
+			k := claudeCard("3", c.t, c.t.Add(5*time.Hour), 98)
+			e.takeKept(ctx, k)
 			c.add(time.Minute)
 			return host.ModelResponse{}, pinUnservedErr
 		}

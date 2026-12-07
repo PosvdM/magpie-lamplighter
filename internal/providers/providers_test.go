@@ -45,45 +45,6 @@ func TestParseCodexUsageClassifiesWindowsByLength(t *testing.T) {
 	}
 }
 
-func TestParsePassiveClaudeHeaders(t *testing.T) {
-	header := http.Header{
-		"Anthropic-Ratelimit-Unified-5h-Utilization": {"0.2"},
-		"Anthropic-Ratelimit-Unified-5h-Reset":       {"1791058200"},
-		"Anthropic-Ratelimit-Unified-7d-Utilization": {"0.19"},
-		"Anthropic-Ratelimit-Unified-7d-Reset":       {"1791439200"},
-	}
-	groups := claude.Headers(header, time.Now())
-	if len(groups) != 1 || groups[0].Key != "claude:main" || len(groups[0].Windows) != 2 {
-		t.Fatalf("unexpected %+v", groups)
-	}
-	group := groups[0]
-	if group.Windows[0].Remaining != 80 || group.Windows[0].Reset.Unix() != 1791058200 {
-		t.Fatalf("5h %+v", group.Windows[0])
-	}
-	if diff := group.Windows[1].Remaining - 81; diff > 1e-9 || diff < -1e-9 {
-		t.Fatalf("7d %+v", group.Windows[1])
-	}
-}
-
-func TestParsePassiveClaudeFableHeaders(t *testing.T) {
-	header := http.Header{
-		"Anthropic-Ratelimit-Unified-5h-Utilization":    {"0.2"},
-		"Anthropic-Ratelimit-Unified-7d_oi-Utilization": {"0.35"},
-		"Anthropic-Ratelimit-Unified-7d_oi-Reset":       {"1793865540"},
-	}
-	groups := claude.Headers(header, time.Now())
-	if len(groups) != 2 || groups[1].Key != FableGroupKey || groups[1].SourceLabel != "Fable" {
-		t.Fatalf("unexpected %+v", groups)
-	}
-	w := groups[1].Windows[0]
-	if w.ID != quota.WindowFable || w.Label != quota.LabelFable || w.Remaining != 65 || w.Reset.Unix() != 1793865540 {
-		t.Fatalf("fable %+v", w)
-	}
-	if quota.ShortLabel(w.Label) != "7d" {
-		t.Fatalf("fable short label %q", quota.ShortLabel(w.Label))
-	}
-}
-
 func TestParsePassiveCodexHeaders(t *testing.T) {
 	now := time.Unix(1791046436, 0)
 	header := http.Header{
@@ -108,11 +69,11 @@ func TestParsePassiveCodexHeaders(t *testing.T) {
 }
 
 func TestParsePassiveIgnoresUnrelatedHeaders(t *testing.T) {
-	if groups := claude.Headers(http.Header{"Content-Type": {"application/json"}}, time.Now()); len(groups) > 0 {
+	if groups := codex.Headers(http.Header{"Content-Type": {"application/json"}}, time.Now()); len(groups) > 0 {
 		t.Fatal("headers without quota fields must be ignored")
 	}
-	if antigravity.Headers != nil {
-		t.Fatal("antigravity has no passive quota")
+	if antigravity.Headers != nil || claude.Headers != nil {
+		t.Fatal("antigravity and claude have no passive quota in headers")
 	}
 }
 
@@ -242,12 +203,12 @@ func TestUnauthorizedKeepsTheResponse(t *testing.T) {
 	}
 }
 
-// Claude quota comes only from Magpie: Claude has no Fetch, and Fetch
-// refuses it without sending anything.
+// Claude quota comes only from Magpie: Claude has no Fetch and no Headers,
+// and Fetch refuses it without sending anything.
 func TestClaudeQuotaComesOnlyFromMagpie(t *testing.T) {
 	p := Lookup("claude")
-	if p.Fetch != nil || !p.Kept || p.Headers == nil || p.Ignition == nil {
-		t.Fatalf("claude: Fetch %v, Kept %v", p.Fetch != nil, p.Kept)
+	if p.Fetch != nil || !p.Kept || p.Headers != nil || p.Ignition == nil {
+		t.Fatalf("claude: Fetch %v, Kept %v, Headers %v", p.Fetch != nil, p.Kept, p.Headers != nil)
 	}
 	if Lookup("codex").Kept || Lookup("agy-cli").Kept {
 		t.Fatal("only Claude is read from Magpie alone")

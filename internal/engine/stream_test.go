@@ -569,6 +569,9 @@ func TestIgnitionStreamErrorsKeepFailureProtection(t *testing.T) {
 				}
 				h.open = func() {
 					if h.calls > 1 {
+						// This model answers: Magpie notes the window it
+						// started on the kept card.
+						base.execute(host.ModelRequest{})
 						h.closed = make(chan struct{})
 						h.closeOnce = sync.Once{}
 						h.event(`{"type":"message_stop"}`)
@@ -647,6 +650,9 @@ func TestIgnitionCutoffConfirmsQuotaWindow(t *testing.T) {
 		"Anthropic-Ratelimit-Unified-5h-Utilization": {"0.01"},
 		"Anthropic-Ratelimit-Unified-5h-Reset":       {strconv.FormatInt(c.t.Add(5*time.Hour).Unix(), 10)},
 	}
+	// The request answers: Magpie notes the window it started on the kept
+	// card.
+	h.open = func() { base.execute(host.ModelRequest{}) }
 	h.event(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"OK"}}`)
 	e.host = h
 	var chosen target

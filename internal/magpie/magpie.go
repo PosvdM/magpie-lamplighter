@@ -11,7 +11,8 @@
 //   - KeptQuotas: GET /v1/magpie/quotas?kept=1, which sends no request to a
 //     vendor. With RefreshQuota it is the only source of Claude quota.
 //   - RefreshQuota: POST /v1/magpie/quotas/refresh; for a Claude account
-//     Magpie runs Claude Code's /usage.
+//     Magpie may run Claude Code's /usage, defer the read, or fail to read
+//     the account.
 //   - Models: GET /v1/models on the gateway.
 //   - OpenModelStream and the rest: POST to the gateway with
 //     X-Magpie-Account set to the account pin.

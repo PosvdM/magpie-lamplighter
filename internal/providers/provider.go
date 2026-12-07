@@ -7,7 +7,7 @@
 // and Lamplighter reads no Claude credential. Antigravity has no Fetch
 // either: Magpie does not read its usage (UsageWithheld), and Lamplighter
 // sends Google no request, so it is only ignited. Headers parses the
-// rate-limit headers of an ignition response.
+// rate-limit headers of a Codex ignition response.
 package providers
 
 import (

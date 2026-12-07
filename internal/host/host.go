@@ -131,9 +131,14 @@ type KeptQuota struct {
 	// account; "" when it names none.
 	Plan string
 	// Unreadable is set when the card says that Magpie's last attempt to
-	// read the account failed or was put off (readError, error,
-	// readDeferred): the reading is an earlier one.
+	// read the account failed (readError, error): the windows, if any,
+	// are an earlier reading. A reading Magpie put off (readDeferred),
+	// such as that of a saved Claude account it reads only when asked,
+	// is no failure. Reason is the cause the card gives, short and
+	// without emails or keys. A card that is Unreadable may have no
+	// groups and no ReadAt: Magpie has no reading of the account.
 	Unreadable bool
+	Reason     string
 }
 
 // ModelRequest is one ignition request through the Magpie gateway.
@@ -181,7 +186,7 @@ type Host interface {
 	// fallback when its token has expired.
 	KeptQuotas(ctx context.Context) ([]KeptQuota, error)
 	// RefreshQuota asks Magpie to read one account's quota again. For
-	// Claude this runs Claude Code's /usage, so callers limit it.
+	// Claude this can run Claude Code's /usage, so callers limit it.
 	RefreshQuota(ctx context.Context, pin string) error
 	// Models lists the model ids the gateway serves.
 	Models(ctx context.Context) ([]string, error)
@@ -230,3 +235,10 @@ type KeptRefresher interface {
 // host refused without sending the refresh, because the account's quota
 // was refreshed too recently.
 var ErrRefreshLimited = errors.New("额度刷新过于频繁")
+
+// ErrRefreshUnsent is wrapped by the error of a RefreshKept that failed
+// before it sent the refresh, so that Magpie read nothing for it, such as
+// one the host refused (ErrRefreshLimited, an account switched off) or one
+// whose account list could not be read. errors.Is tells it; the error's
+// text is that of the failure.
+var ErrRefreshUnsent = errors.New("刷新请求没有发出")

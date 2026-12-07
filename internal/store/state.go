@@ -241,6 +241,42 @@ type State struct {
 	// Credentials maps an auth index to the credential problem of the
 	// account, see CredentialState.
 	Credentials map[string]*CredentialState `json:"credentials,omitempty"`
+	// KeptRefresh maps the auth index of an account whose quota comes
+	// only from Magpie (Claude) to the refreshes Lamplighter asked Magpie
+	// for, so that their limits hold across restarts. A state without it
+	// has none.
+	KeptRefresh map[string]*KeptRefreshState `json:"kept_refresh,omitempty"`
+}
+
+// KeptRefreshState is what limits Lamplighter's refreshes of one account
+// whose quota comes only from Magpie: each refresh of a Claude account may
+// start Claude Code. See internal/engine/poll.go, keptRefreshDue.
+type KeptRefreshState struct {
+	// Sent is when a refresh of the account was last asked for, by hand or
+	// by a scheduled round, in Unix seconds.
+	Sent int64 `json:"sent,omitempty"`
+	// Tried is when a scheduled round last asked for one, in Unix seconds.
+	Tried int64 `json:"tried,omitempty"`
+	// Failures counts the scheduled refreshes in a row that brought no new
+	// reading.
+	Failures int `json:"failures,omitempty"`
+	// Unreadable is set while Magpie's card of the account says that its
+	// last attempt to read the account failed.
+	Unreadable bool `json:"unreadable,omitempty"`
+}
+
+// KeptRefreshFor returns the refresh state of authIndex, creating it when
+// missing.
+func (s *State) KeptRefreshFor(authIndex string) *KeptRefreshState {
+	if s.KeptRefresh == nil {
+		s.KeptRefresh = map[string]*KeptRefreshState{}
+	}
+	k, ok := s.KeptRefresh[authIndex]
+	if !ok || k == nil {
+		k = &KeptRefreshState{}
+		s.KeptRefresh[authIndex] = k
+	}
+	return k
 }
 
 // CredentialState is a credential problem of one account: the provider

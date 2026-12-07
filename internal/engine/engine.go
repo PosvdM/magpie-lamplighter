@@ -118,6 +118,11 @@ type Engine struct {
 	// credProblems is the reason of the credential problem per auth index,
 	// a copy of state.Credentials.
 	credProblems map[string]string
+	// keptTrouble is, per account whose quota comes only from Magpie, why
+	// its kept reading is not to be relied on: Magpie's card says its
+	// last attempt to read the account failed, or Magpie had no card of
+	// it. Absent while the last card was a good one. See keptHeld.
+	keptTrouble map[string]string
 	// admission is the automatic ignition request being opened; see admit.
 	admission *admission
 
@@ -135,9 +140,7 @@ type Engine struct {
 	lister          *models.Lister
 	alerts          *notify.Alerts
 	passiveAt       map[string]time.Time
-	// fableSeen marks credentials whose passive Fable window was logged.
-	fableSeen map[string]bool
-	activeAt  map[string]time.Time
+	activeAt        map[string]time.Time
 	// probed holds the times around resets each credential was queried
 	// for, until probeLate after them.
 	probed      map[string][]time.Time
@@ -150,18 +153,21 @@ type Engine struct {
 	// keptAt is the time of the last kept quota applied per account.
 	keptAt map[string]time.Time
 	// renewedAt is when a scheduled round last had Magpie refresh the
-	// quota of an account whose token had expired (renewDue), or whose
-	// quota comes only from Magpie (keptRefreshDue).
+	// quota of an account whose token had expired (renewDue).
 	renewedAt map[string]time.Time
-	// keptFailures counts the scheduled refreshes in a row that brought
-	// no new reading of an account whose quota comes only from Magpie, and
-	// keptUnreadable marks the accounts whose kept card says that Magpie
-	// could not read them (keptRefreshGap).
-	keptFailures   map[string]int
-	keptUnreadable map[string]bool
-	// roundRenewed is set once a scheduled round has had Magpie refresh
-	// one account (renewDue).
-	roundRenewed bool
+	// keptMem holds the refresh records of the accounts whose quota comes
+	// only from Magpie while there is no state (keptRecord); with one
+	// they are kept in state.json.
+	keptMem map[string]*store.KeptRefreshState
+	// roundRenewed is set once a round has had Magpie refresh one account
+	// whose token had expired (renewDue); keptRoundRefreshed once a
+	// scheduled round, with the probes after it, has had Magpie refresh one
+	// account whose quota comes only from Magpie (keptRefreshDue).
+	roundRenewed       bool
+	keptRoundRefreshed bool
+	// alertedAt is when the alerts last processed each quota group, for
+	// keptAlerts.
+	alertedAt map[string]time.Time
 	// refused holds when the provider refused a model for a quota group,
 	// keyed by group key and model.
 	refused map[string]time.Time
@@ -190,8 +196,9 @@ func New(opts Options) *Engine {
 		cfg:            cfg,
 		keptAt:         map[string]time.Time{},
 		renewedAt:      map[string]time.Time{},
-		keptFailures:   map[string]int{},
-		keptUnreadable: map[string]bool{},
+		keptMem:        map[string]*store.KeptRefreshState{},
+		alertedAt:      map[string]time.Time{},
+		keptTrouble:    map[string]string{},
 		creds:          map[string]*Cred{},
 		groups:         map[string]*GroupView{},
 		plans:          map[string]string{},

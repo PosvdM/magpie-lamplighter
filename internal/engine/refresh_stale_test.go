@@ -35,13 +35,14 @@ func TestManualRefreshWithoutANewReading(t *testing.T) {
 			t.Fatalf("account error = %q", account.Error)
 		}
 	}
-	c.add(time.Minute)
+	c.add(keptSendGap)
 	result := mcpRefresh(t, e, "3")
 	if result["ok"] != false || result["error"] != want {
 		t.Fatalf("refresh_quotas %#v", result)
 	}
 
 	// Without a kept reading both are reported.
+	c.add(keptSendGap)
 	h.kept = nil
 	err = manualRefresh(e, "3")
 	if !errors.As(err, &failure) || !failure.stale || !strings.Contains(err.Error(), "没有这个账号的额度记录") {
@@ -62,6 +63,7 @@ func TestManualRefreshFindingTheOldReading(t *testing.T) {
 	if !errors.As(err, &failure) || !failure.stale || !strings.HasPrefix(err.Error(), "Magpie 这次没有读到新额度") {
 		t.Fatalf("POST /api/refresh error %v", err)
 	}
+	c.add(keptSendGap)
 	if result := mcpRefresh(t, e, "3"); result["ok"] != false || result["error"] != "Magpie 这次没有读到新额度" {
 		t.Fatalf("refresh_quotas %#v", result)
 	}
@@ -70,7 +72,7 @@ func TestManualRefreshFindingTheOldReading(t *testing.T) {
 	}
 
 	// A new reading counts.
-	c.add(time.Minute)
+	c.add(keptSendGap)
 	renew.refresh = func(context.Context, string) error {
 		h.kept = []host.KeptQuota{keptClaude("3", c.t, 30)}
 		return nil

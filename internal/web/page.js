@@ -312,6 +312,8 @@
       blocked_until: "{0} 重置后恢复点火", blocked_wait: "额度恢复后恢复点火",
       paused_until: "暂停至 {0}", failures: "失败 {0} 次", rolling: "窗口未开始", normal: "正常",
       withheld_due: "没有额度读数，上次点火成功 5 小时再加宽限秒数后再点火",
+      held_unread: "等待 Magpie 读到额度", held_unread_note: "Magpie 上次没有读到这个账号的额度，读到之前不自动点火，可以手动点火",
+      held_reset_unknown: "重置时间未知", held_reset_unknown_note: "5 小时窗口已在使用，但读数没有重置时间，读到之前不自动点火，可以手动点火",
       ignition_note: "每天 {0}:00 开始，之后在每次重置后 {1} 秒点火，最晚到 {2}。",
       no_targets: "没有启用点火的额度组。",
       ignite_now: "立即点火",
@@ -506,6 +508,8 @@
       blocked_until: "Ignition resumes after the reset at {0}", blocked_wait: "Ignition resumes when the quota recovers",
       paused_until: "Paused until {0}", failures: "{0} failures", rolling: "Window not started", normal: "Normal",
       withheld_due: "No quota reading; ignites again 5 hours plus the grace seconds after the last success",
+      held_unread: "Waiting for Magpie to read the quota", held_unread_note: "Magpie could not read this account's quota last time. No automatic ignition until it does; you can still ignite manually.",
+      held_reset_unknown: "Reset time unknown", held_reset_unknown_note: "The 5-hour window is in use, but the reading has no reset time. No automatic ignition until one does; you can still ignite manually.",
       ignition_note: "Starts at {0}:00 every day, then ignites {1} seconds after each reset, until {2}.",
       no_targets: "No quota group has ignition enabled.",
       ignite_now: "Ignite now",
@@ -1615,6 +1619,7 @@
     var circuit = parseTime(t.circuit_until);
     if (circuit) return { kind: "failure", text: tr("paused_until", fmtDateTime(circuit)), title: t.circuit_reason };
     if (t.consecutive_failures > 0) return { kind: "warning", text: tr("failures", t.consecutive_failures), title: t.last_error };
+    if (t.held === "unread" || t.held === "reset_unknown") return { kind: "muted", text: tr("held_" + t.held), title: tr("held_" + t.held + "_note") };
     if (t.rolling) return { kind: "muted", text: tr("rolling") };
     if (t.usage_withheld) return { kind: "success", text: tr("normal"), title: tr("withheld_due") };
     return { kind: "success", text: tr("normal") };
@@ -2284,15 +2289,17 @@
   // account's pin (auth_index), since Magpie has no API for plugins to rename
   // an account. An empty name removes the entry, and the account shows its
   // Magpie label again. The account is then refreshed so that the status
-  // shows the new name at once. The quota query of the refresh can fail for
-  // reasons unrelated to the name, so its result only updates the page.
+  // shows the new name at once, with view set: the refresh has Magpie
+  // refresh no account, since that can start Claude Code for a Claude
+  // account. The quota query of the refresh can fail for reasons unrelated
+  // to the name, so its result only updates the page.
   function saveAccountName(account, name) {
     var latest = rawConfig.account_names;
     var names = latest && typeof latest === "object" ? JSON.parse(JSON.stringify(latest)) : {};
     if (name) names[account.auth_index] = name; else delete names[account.auth_index];
     return patchConfig({ account_names: Object.keys(names).length ? names : null }).then(rereadConfig).then(function () {
       (status.accounts || []).forEach(function (a) { if (a.auth_index === account.auth_index) a.note = name; });
-      return api("POST", API + "/refresh", { auth_index: account.auth_index }).then(function (data) {
+      return api("POST", API + "/refresh", { auth_index: account.auth_index, view: true }).then(function (data) {
         if (data.status) { status = data.status; renderStatus(); }
       }, function () { /* the name shows after the next poll */ }).then(function () { loadHistory(true); });
     });

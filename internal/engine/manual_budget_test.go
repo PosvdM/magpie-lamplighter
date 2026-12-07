@@ -58,6 +58,7 @@ func TestManualRefreshAppliesTheRefreshedCard(t *testing.T) {
 
 	// A card that is no new reading: the refresh failed, and nothing is
 	// read again.
+	c.add(keptSendGap)
 	cards.card = keptClaude("3", c.t, 33)
 	renew.refresh = func(context.Context, string) error {
 		return &host.Error{Code: refreshStaleCode, Message: "Magpie 返回的仍是旧读数"}
@@ -72,7 +73,7 @@ func TestManualRefreshAppliesTheRefreshedCard(t *testing.T) {
 	// refresh, which only package magpie knows.
 	renew.refresh = nil
 	cards.card = host.KeptQuota{}
-	c.add(time.Minute)
+	c.add(keptSendGap)
 	h.kept = []host.KeptQuota{keptClaude("3", c.t, 22)}
 	err := manualRefresh(e, "3")
 	if !errors.Is(err, host.ErrFormat) || !strings.Contains(err.Error(), "Magpie 刷新额度失败") {

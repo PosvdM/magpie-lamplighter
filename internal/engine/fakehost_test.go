@@ -124,8 +124,9 @@ func (h *logHost) text() string {
 // have read it with Claude Code's /usage, and records the reading, so a
 // test sets the reading and counts it with requestsTo. The body has the
 // shape {"plan":"max","five_hour":{"utilization":30,"resets_at":"…"},
-// "seven_day":{…},"seven_day_opus":{…}}; a status other than 200 is an
-// account Magpie has no card of.
+// "seven_day":{…},"seven_day_opus":{…}}, with "read_at" when the reading is
+// not taken now and "read_error" for a card whose last reading failed; a
+// status other than 200 is an account Magpie has no card of.
 const claudeKeptURL = "magpie-kept:claude"
 
 // claudeProfileURL stands for the profile request Lamplighter no longer
@@ -180,6 +181,8 @@ func claudeKeptCard(pin string, body []byte, now time.Time) (host.KeptQuota, err
 		Seven   *window `json:"seven_day"`
 		Opus    *window `json:"seven_day_opus"`
 		ReadErr bool    `json:"read_error"`
+		// ReadAt replaces now as the time of the reading.
+		ReadAt string `json:"read_at"`
 	}
 	if err := json.Unmarshal(body, &v); err != nil {
 		return host.KeptQuota{}, err
@@ -197,6 +200,9 @@ func claudeKeptCard(pin string, body []byte, now time.Time) (host.KeptQuota, err
 	}
 	if v.Seven != nil {
 		main.Windows = append(main.Windows, win(v.Seven, quota.WindowSevenDay, quota.LabelSevenDay, quota.SevenDays))
+	}
+	if v.ReadAt != "" {
+		now, _ = time.Parse(time.RFC3339, v.ReadAt)
 	}
 	card := host.KeptQuota{Pin: pin, ReadAt: now, Plan: v.Plan, Unreadable: v.ReadErr}
 	if len(main.Windows) > 0 {

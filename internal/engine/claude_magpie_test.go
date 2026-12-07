@@ -205,7 +205,7 @@ func TestOldClaudeReadingIsRefreshed(t *testing.T) {
 		return nil
 	}
 	poll(4*scheduledRenewGap + time.Minute)
-	if len(renew.refreshed) != 4 || statusWindow(e, "3", quota.WindowFiveHour).Remaining != 70 || e.keptFailures["3"] != 0 {
+	if len(renew.refreshed) != 4 || statusWindow(e, "3", quota.WindowFiveHour).Remaining != 70 || e.state.KeptRefreshFor("3").Failures != 0 {
 		t.Fatalf("refreshed %v, window %+v", renew.refreshed, statusWindow(e, "3", quota.WindowFiveHour))
 	}
 	h.kept[1] = claudeCard("6", c.t, c.t.Add(time.Hour), 40)
@@ -233,8 +233,7 @@ func TestOldClaudeReadingIsRefreshed(t *testing.T) {
 	bad := claudeCard("6", c.t.Add(-2*keptRefreshAge), c.t, 40)
 	bad.Unreadable = true
 	h.kept = []host.KeptQuota{claudeCard("3", c.t, c.t.Add(time.Hour), 40), bad}
-	e.renewedAt = map[string]time.Time{}
-	e.keptFailures = map[string]int{}
+	e.state.KeptRefresh = nil
 	poll(5 * time.Minute)
 	poll(scheduledRenewGap + time.Minute)
 	poll(2*scheduledRenewGap + time.Minute)
@@ -248,11 +247,12 @@ func TestOldClaudeReadingIsRefreshed(t *testing.T) {
 		t.Fatalf("refreshed %v after keptRefreshAge", renew.refreshed)
 	}
 
-	// Ignition's queries and manual readings of the status never refresh.
+	// Ignition's queries never refresh. The card of account 6 says that
+	// Magpie could not read it, which is the query's error.
 	renew.refreshed = nil
-	e.renewedAt = map[string]time.Time{}
-	if err := e.queryCred(ctx, cfg, e.creds["6"], false); err != nil {
-		t.Fatal(err)
+	e.state.KeptRefresh = nil
+	if err := e.queryCred(ctx, cfg, e.creds["6"], false); err == nil || !strings.Contains(err.Error(), "Magpie 上次读取这个账号的额度失败") {
+		t.Fatalf("err = %v", err)
 	}
 	if len(renew.refreshed) != 0 {
 		t.Fatalf("an ignition query refreshed %v", renew.refreshed)

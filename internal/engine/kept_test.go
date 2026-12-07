@@ -173,7 +173,7 @@ func TestKeptReadingOfClaudeIsObservedAsBefore(t *testing.T) {
 	apply := func(remaining float64, reset time.Time) bool {
 		k := keptClaude("3", c.t, remaining)
 		k.Groups[0].Windows[0].Reset = reset
-		e.applyKeptQuota(ctx, k)
+		e.takeKept(ctx, k)
 		return e.state.Target(key).RollingReset
 	}
 	c.add(time.Minute)

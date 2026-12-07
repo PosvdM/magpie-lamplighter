@@ -269,7 +269,7 @@ func TestRefreshErrorsAreRedactedAtTheExits(t *testing.T) {
 	for _, a := range e.Status().Accounts {
 		showsNoSecret(t, "account error", a.Error)
 	}
-	c.add(time.Minute)
+	c.add(keptSendGap)
 	result := mcpRefresh(t, e, "3")
 	if result["ok"] != false || !strings.HasPrefix(fmt.Sprint(result["error"]), "Magpie 这次没有读到新额度") {
 		t.Fatalf("refresh_quotas %#v", result)
@@ -297,7 +297,7 @@ func TestRefreshErrorsAreRedactedAtTheExits(t *testing.T) {
 		gateway:     &magpie.Host{Addr: strings.TrimPrefix(gateway.URL, "http://"), ConfigDir: t.TempDir()},
 	}}
 	e.host = logged
-	c.add(time.Minute)
+	c.add(keptSendGap)
 	err = manualRefresh(e, "3")
 	var hostErr *host.Error
 	if !errors.As(err, &hostErr) || hostErr.Status != http.StatusForbidden {

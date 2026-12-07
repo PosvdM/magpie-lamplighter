@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"net/http"
 	"reflect"
 	"strconv"
 	"strings"
@@ -61,7 +60,7 @@ func TestKeptQuotas(t *testing.T) {
 			{ID: quota.WindowSevenDay, Label: quota.LabelSevenDay, Remaining: 60, Reset: at("2026-11-25T00:00:00Z"), Period: quota.SevenDays},
 			{ID: "window-30d", Label: "30d", Remaining: 95, Reset: at("2026-12-15T00:00:00Z"), Period: 30 * 24 * time.Hour},
 		}}}},
-		{Pin: "claude/0f0e0d0c0b0a0908", ReadAt: at("2026-11-21T07:30:00Z"), Plan: "max", Unreadable: true, Groups: []quota.RawGroup{
+		{Pin: "claude/0f0e0d0c0b0a0908", ReadAt: at("2026-11-21T07:30:00Z"), Plan: "max", Unreadable: true, Reason: "usage endpoint answered 429", Groups: []quota.RawGroup{
 			{Key: "claude:main", SourceLabel: "Claude", Windows: []quota.Window{
 				// A Claude window with no reset and nothing used is full.
 				{ID: quota.WindowFiveHour, Label: quota.LabelFiveHour, Remaining: 100, Period: quota.FiveHours},
@@ -80,20 +79,12 @@ func TestKeptQuotas(t *testing.T) {
 	}
 }
 
-// The kept groups update the same windows as the response headers and the
-// history of earlier versions: their keys, IDs and labels are the same.
+// The kept groups update the same windows as the readings of earlier
+// versions, kept in the history: the Claude usage API and response headers,
+// and the Codex usage API. Their keys, IDs and labels are the same.
 func TestKeptMatchesHeadersAndFetch(t *testing.T) {
 	reset := "2026-11-26T00:00:00Z"
 	r, _ := time.Parse(time.RFC3339, reset)
-	header := http.Header{
-		"Anthropic-Ratelimit-Unified-5h-Utilization":    {"0.1"},
-		"Anthropic-Ratelimit-Unified-5h-Reset":          {strconv.FormatInt(r.Unix(), 10)},
-		"Anthropic-Ratelimit-Unified-7d-Utilization":    {"0.2"},
-		"Anthropic-Ratelimit-Unified-7d-Reset":          {strconv.FormatInt(r.Unix(), 10)},
-		"Anthropic-Ratelimit-Unified-7d_oi-Utilization": {"0.5"},
-		"Anthropic-Ratelimit-Unified-7d_oi-Reset":       {strconv.FormatInt(r.Unix(), 10)},
-	}
-	headers := providers.Lookup("claude").Headers(header, r)
 	used := func(v float64) *float64 { return &v }
 	kept, err := keptClaude([]keptWindow{
 		{Name: "5 hours", Used: used(10), ResetsAt: &r},
@@ -104,8 +95,13 @@ func TestKeptMatchesHeadersAndFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opus := []string{"claude:seven-day-opus|Claude", "seven-day-opus|7 Day Opus|168h0m0s|70|" + reset}
-	want := append(append(shape(headers[:1]), opus...), shape(headers[1:])...)
+	want := []string{
+		"claude:main|Claude",
+		quota.WindowFiveHour + "|" + quota.LabelFiveHour + "|5h0m0s|90|" + reset,
+		quota.WindowSevenDay + "|" + quota.LabelSevenDay + "|168h0m0s|80|" + reset,
+		"claude:seven-day-opus|Claude", "seven-day-opus|7 Day Opus|168h0m0s|70|" + reset,
+		providers.FableGroupKey + "|Fable", quota.WindowFable + "|" + quota.LabelFable + "|168h0m0s|50|" + reset,
+	}
 	if !reflect.DeepEqual(shape(kept), want) {
 		t.Fatalf("Claude kept %v, want %v", shape(kept), want)
 	}
@@ -153,18 +149,60 @@ func TestKeptOfPlanAndUnreadable(t *testing.T) {
 	card := keptQuota{Provider: "claude", Kind: "subscription", User: "b@example.com", Plan: " ultra ", ReadAt: &at,
 		Windows: []keptWindow{{Name: "7 days", Used: &used, ResetsAt: &at}}}
 	k, ok, err := keptOf(card, "claude/x", at)
-	if !ok || err != nil || k.Plan != "ultra" || k.Unreadable {
+	if !ok || err != nil || k.Plan != "ultra" || k.Unreadable || k.Reason != "" {
 		t.Fatalf("%+v, %v, %v", k, ok, err)
 	}
+	// A failed reading is Unreadable with its reason, whether or not an
+	// earlier reading stands in.
+	for _, tc := range []struct {
+		change func(*keptQuota)
+		reason string
+	}{
+		{func(q *keptQuota) { q.ReadAt, q.AsOf, q.ReadError = nil, &at, "429" }, "429"},
+		{func(q *keptQuota) { q.Error = "signed out of b@example.com" }, "signed out of ***b"},
+	} {
+		q := card
+		tc.change(&q)
+		if k, ok, _ := keptOf(q, "claude/x", at); !ok || !k.Unreadable || k.Reason != tc.reason || len(k.Groups) != 1 {
+			t.Fatalf("%+v: %+v", q, k)
+		}
+	}
+	// A reading put off is no failure: a saved Claude account Magpie reads
+	// only when its card is refreshed.
 	for _, change := range []func(*keptQuota){
-		func(q *keptQuota) { q.ReadError = "429" },
-		func(q *keptQuota) { q.Error = "signed out" },
-		func(q *keptQuota) { q.ReadDeferred = true },
+		func(q *keptQuota) { q.ReadAt, q.AsOf, q.ReadDeferred = nil, &at, true },
+		func(q *keptQuota) {
+			q.ReadAt, q.AsOf, q.ReadError = nil, &at, "not read yet: refresh this account's card"
+		},
 	} {
 		q := card
 		change(&q)
-		if k, ok, _ := keptOf(q, "claude/x", at); !ok || !k.Unreadable {
+		if k, ok, _ := keptOf(q, "claude/x", at); !ok || k.Unreadable || len(k.Groups) != 1 {
 			t.Fatalf("%+v: %+v", q, k)
+		}
+	}
+	// A card that says the reading failed without one standing in, as for
+	// an account whose sign-in Claude refused, is Unreadable without
+	// groups; one with a reading time and no window Lamplighter reads too.
+	// Without a failure, such a card is none.
+	for _, q := range []keptQuota{
+		{Provider: "claude", Kind: "subscription", Plan: "max", Error: "OAuth token revoked"},
+		{Provider: "claude", Kind: "subscription", Plan: "max", ReadAt: &at, ReadError: "OAuth token revoked"},
+		{Provider: "codex", Kind: "subscription", Plan: "max", Error: "OAuth token revoked"},
+	} {
+		k, ok, err := keptOf(q, "claude/x", at)
+		if !ok || err != nil || !k.Unreadable || k.Reason != "OAuth token revoked" || len(k.Groups) != 0 || !k.ReadAt.IsZero() || k.Plan != "max" {
+			t.Fatalf("%+v: %+v, %v, %v", q, k, ok, err)
+		}
+	}
+	for _, q := range []keptQuota{
+		{Provider: "claude", Kind: "subscription"},
+		{Provider: "claude", Kind: "subscription", ReadAt: &at},
+		{Provider: "claude", Kind: "subscription", Error: "not read yet: magpie reads Claude's usage by running Claude Code's /usage"},
+		{Provider: "agy-cli", Kind: "subscription", Error: "signed out"},
+	} {
+		if k, ok, err := keptOf(q, "claude/x", at); ok || err != nil {
+			t.Fatalf("%+v: %+v, %v", q, k, err)
 		}
 	}
 }

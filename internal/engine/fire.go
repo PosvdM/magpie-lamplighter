@@ -61,6 +61,43 @@ type TargetView struct {
 	// and Rolling false, and NextDue comes from the last success
 	// (withheldReset).
 	UsageWithheld bool `json:"usage_withheld,omitempty"`
+	// Held tells why automatic ignition of the target waits for Magpie,
+	// heldUnread or heldResetUnknown, "" when it does not; NextDue is
+	// then zero. A manual ignition still runs.
+	Held string `json:"held,omitempty"`
+}
+
+// The reasons automatic ignition of a target of an account whose quota
+// comes only from Magpie waits (keptHeldLocked).
+const (
+	// heldUnread: the account has a keptTrouble, as when Magpie's card
+	// says that its last attempt to read the account failed. Its windows
+	// are then an earlier reading, whose passed resets are not taken as
+	// renewals (renewElapsed); ignition waits for a reading Magpie stands
+	// by.
+	heldUnread = "unread"
+	// heldResetUnknown: the 5-hour window has been used, but its reading
+	// tells no reset, as when Magpie could not read the reset in Claude
+	// Code's /usage. A window with nothing used and no reset has not
+	// started; one used has, and is not ignited before a reading tells
+	// when it ends.
+	heldResetUnknown = "reset_unknown"
+)
+
+// keptHeldLocked is why automatic ignition of group waits for Magpie, one
+// of the held reasons, "" when it does not. The caller holds mu.
+func (e *Engine) keptHeldLocked(group *GroupView) string {
+	cred := e.creds[group.AuthIndex]
+	if cred == nil || !cred.keptOnly() {
+		return ""
+	}
+	if e.keptTrouble[group.AuthIndex] != "" {
+		return heldUnread
+	}
+	if w, ok := group.fiveHour(); ok && w.Reset.IsZero() && w.Remaining < 100 {
+		return heldResetUnknown
+	}
+	return ""
 }
 
 type target struct {
@@ -68,6 +105,8 @@ type target struct {
 	cred   *Cred
 	reset  time.Time
 	source string
+	// held is keptHeldLocked of the group when the target was collected.
+	held string
 	// automatic marks the requests of an automatic ignition, which pass
 	// admit before they are sent.
 	automatic bool
@@ -152,7 +191,7 @@ func (e *Engine) collectTargets(cfg config.Config) []target {
 		w, _ := group.fiveHour()
 		snapshot := *group
 		snapshot.Windows = append([]WindowView(nil), group.Windows...)
-		t := target{group: snapshot, cred: cred, reset: w.Reset, source: string(w.Source)}
+		t := target{group: snapshot, cred: cred, reset: w.Reset, source: string(w.Source), held: e.keptHeldLocked(group)}
 		if group.withheld && e.state != nil {
 			t.reset = withheldReset(e.state.Target(group.Key))
 		}
@@ -190,7 +229,7 @@ func (e *Engine) nextDue(cfg config.Config) time.Time {
 	now := e.now()
 	var next time.Time
 	for _, t := range e.collectTargets(cfg) {
-		if e.credentialBlocked(t.cred.AuthIndex) {
+		if e.credentialBlocked(t.cred.AuthIndex) || t.held != "" {
 			continue
 		}
 		due := t.dueAt(schedule, e.state.Target(t.group.Key), now)
@@ -233,6 +272,7 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 			ConsecutiveFailures: ts.ConsecutiveFailures,
 			CircuitReason:       ts.CircuitReason,
 			UsageWithheld:       t.group.withheld,
+			Held:                t.held,
 		}
 		if view.UsageWithheld {
 			// No reading tells the window's reset.
@@ -244,7 +284,7 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 		if w, blocked := exhaustedWindow(t.group, now); blocked {
 			view.BlockedWindow = quota.ShortLabel(w.Label)
 			view.BlockedUntil = w.Reset
-		} else if cfg.Ignition.Enabled && !e.credentialBlocked(t.cred.AuthIndex) {
+		} else if cfg.Ignition.Enabled && !e.credentialBlocked(t.cred.AuthIndex) && t.held == "" {
 			view.NextDue = t.dueAt(schedule, ts, now)
 		}
 		views = append(views, view)
@@ -310,15 +350,16 @@ func (e *Engine) mayIgnite(t target) bool {
 // settings are read again for every request: a round runs for minutes with
 // candidate models and confirmations, and the user can turn ignition off
 // meanwhile. The target must still qualify: ignition.enabled, the daily
-// ignition hours, a loaded account, and ignitionTarget, which includes
-// monitoring and ignition of its provider and the quota group.
+// ignition hours, a loaded account, ignitionTarget, which includes
+// monitoring and ignition of its provider and the quota group, and no
+// reason to wait for Magpie (keptHeldLocked).
 func (e *Engine) mayIgniteLocked(t target) bool {
 	cfg := e.cfg
 	if !cfg.Ignition.Enabled || !e.schedule(cfg).InWindow(e.now()) {
 		return false
 	}
 	group := e.groups[t.group.Key]
-	return e.creds[t.cred.AuthIndex] != nil && group != nil && ignitionTarget(cfg, group)
+	return e.creds[t.cred.AuthIndex] != nil && group != nil && ignitionTarget(cfg, group) && e.keptHeldLocked(group) == ""
 }
 
 // admission is the automatic ignition request being opened. Configure
@@ -897,15 +938,17 @@ func (e *Engine) confirmed(key string, base ignitionBase, now time.Time) bool {
 	return !e.state.Target(key).RollingReset
 }
 
-// confirm checks that the ignition started a window. Claude responses carry
-// rate-limit headers, which Magpie's gateway writes from the limits it
-// keeps for the account, possibly those from before the request. The
-// gateway does not pass on Codex's x-codex-* headers. When the headers
-// carry no new window, the account is queried again with each delay
-// (queryCred): a Codex credential asks the vendor, and a Claude account
-// reads Magpie's kept quota (queryKept), which Magpie updates with the new
-// reset Claude Code reports as it answers; Magpie is never asked to
-// refresh for it. An account whose usage Magpie withholds is not confirmed
+// confirm checks that the ignition started a window. The response headers
+// are read only for a provider with Headers, Codex, whose x-codex-*
+// headers the gateway does not pass on. Claude has none: the rate-limit
+// headers Magpie's gateway writes on a Claude response come from the
+// limits it keeps for the account, possibly those of a window another
+// request started, so a Claude ignition is confirmed only from Magpie's
+// kept quota. When the headers carry no new window, the account is queried
+// again with each delay (queryCred): a Codex credential asks the vendor,
+// and a Claude account reads Magpie's kept quota (queryKept), which Magpie
+// updates with the new reset Claude Code reports as it answers, so it is
+// read once right away too; Magpie is never asked to refresh for it. An account whose usage Magpie withholds is not confirmed
 // (igniteTarget). The queries of a manual ignition leave the credential
 // state alone, like its failure. A stop or an ended
 // ctx before the window is confirmed returns context.Canceled, also when
@@ -919,13 +962,19 @@ func (e *Engine) confirm(ctx context.Context, cfg config.Config, t target, base 
 	if len(groups) > 0 {
 		now := e.now()
 		e.passiveAt[t.cred.AuthIndex] = now
-		e.notePassiveFable(t.cred, groups)
 		e.applyGroups(ctx, cfg, t.cred, groups, quota.SourcePassive, now, start, true)
 	}
 	if e.confirmed(t.group.Key, base, e.now()) {
 		return nil
 	}
-	for _, delay := range confirmDelays {
+	delays := confirmDelays
+	if t.cred.keptOnly() {
+		// Magpie notes the limits Claude Code reports as it answers, and
+		// the answer has ended by now: the kept quota is read once at
+		// once.
+		delays = append([]time.Duration{0}, confirmDelays...)
+	}
+	for _, delay := range delays {
 		if !e.waitWithUsage(ctx, delay) {
 			return context.Canceled
 		}
