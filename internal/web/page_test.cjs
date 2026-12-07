@@ -2483,10 +2483,12 @@ test("a reset counts where its plan held until its time, also where a long range
   const moved = [[m(25), m(45)], [m(35), m(120)]];
   const a = lineRow(ctx, [[m(25), 70, 0], [m(55), 65, 0]], moved, m(60), 1, step, limit);
   assert.deepEqual(plain(a.points), plain(a.samples));
-  assert.deepEqual(plain(ctx.lineAt(a.points, m(50), limit)), [m(25), 70, 0]);
+  // A is measured from 70% to 65%, straight between the readings.
+  const v = 70 - 5 * 25 / 30;
+  assert.deepEqual(plain(ctx.lineAt(a.points, m(50), limit)), [m(50), v, 0, v, v, 0]);
   const b = lineRow(ctx, [[m(50), 50, 0]], [], m(60), 1, step, limit);
   const total = totalRow(ctx, [a, b], limit);
-  assert.deepEqual(plain(total.points.find((p) => p[0] === m(50))), [m(50), 60, 0, 50, 70, 0]);
+  assert.deepEqual(plain(total.points.find((p) => p[0] === m(50))), [m(50), (v + 50) / 2, 0, 50, v, 0]);
   // Had the reset stayed at 10:45, A would be estimated from 100% then.
   const kept = lineRow(ctx, [[m(25), 70, 0], [m(55), 65, 0]], [[m(25), m(45)], [m(55), m(345)]], m(60), 1, step, limit);
   assert.ok(Math.abs(ctx.lineAt(kept.points, m(50), limit)[1] - 82.5) < 1e-9);
@@ -2577,14 +2579,21 @@ test("a total takes its accounts' lines and breaks where one of them resets", ()
   assert.deepEqual(plain(ctx.readingsOf({ ...pair }).map((p) => p[0] - E0)), [0, 300, 600, 900, 1200]);
 
   // An account without data for two hours, beside one measured all along:
-  // it holds 51% (52% is a header's point above), and the total 75.5%.
+  // it holds 51% (52% is a header's point above), and the total 75.5%, up
+  // to its last estimated point; from there the line runs straight up to
+  // the reading of 52%.
   const t1 = E0 + 7;
   const full = lineRow(ctx, every(t1, t1 + 4 * H, 100), [], t1 + 4 * H);
   const gapped = lineRow(ctx, every(t1, t1 + H, 51).concat([[t1 + 3 * H, 52, 1]], every(t1 + 3 * H + 300, t1 + 4 * H, 51)), [], t1 + 4 * H);
   const idle = totalRow(ctx, [full, gapped]);
+  const lastEstimate = gapped.points.filter((p) => p[5] === 2).at(-1)[0];
   const gap = idle.points.filter((p) => p[0] > t1 + H && p[0] < t1 + 3 * H);
   assert.ok(gap.length > 10);
-  gap.forEach((p) => { assert.equal(p[1], 75.5); assert.equal(p[5], 1); });
+  gap.forEach((p) => {
+    assert.equal(p[5], 1);
+    if (p[0] <= lastEstimate) assert.equal(p[1], 75.5);
+    else assert.ok(p[1] > 75.5 && p[1] < 76, String(p[1]));
+  });
   idle.points.filter((p) => p[0] <= t1 + H || p[0] >= t1 + 3 * H).forEach((p) => assert.equal(p[5], 0));
 
   // Both accounts stop and read again two hours later: where both are
@@ -2694,7 +2703,8 @@ test("a reading at a reset ends the old cycle there, held rather than falling to
 test("estimated stretches are drawn as they are, without the fit of the readings", () => {
   const ctx = lineContext();
   // 50% and 52% 30 minutes apart, then held for 2 minutes: the estimate
-  // holds 50% and steps up to the reading, which the line ends at.
+  // holds 50% and runs straight up to the reading from its last point,
+  // and the line ends at the reading.
   const now = E0 + 1920;
   const row = lineRow(ctx, [[E0, 50, 0], [E0 + 1800, 52, 1]], [], now);
   const split = lineSplit(ctx, row);
@@ -2703,12 +2713,51 @@ test("estimated stretches are drawn as they are, without the fit of the readings
   const drawn = ctx.drawnRuns(part, 1, (t, v) => [t, v]);
   assert.deepEqual(plain(drawn.map((r) => [r.estimated, r.xy.map((p) => p[1])])),
     plain([[true, part.slice(0, -1).map((p) => p[1])], [false, [52, 52]]]));
-  assert.deepEqual(plain(drawn[0].xy.slice(-2)), [[E0 + 1800, 50], [E0 + 1800, 52]]);
+  assert.deepEqual(plain(drawn[0].xy.slice(-2)), [[E0 + 1500, 50], [E0 + 1800, 52]]);
   assert.equal(ctx.lineEnd({ ...row, last: 52 }), 52);
   assertDrawnAsRead(ctx, row, split);
   // Readings are still fitted: 50 then 51 averages to 50.5.
   const fitted = ctx.drawnRuns([[E0, 50, 0], [E0 + 300, 51, 0]], 1, (t, v) => [t, v]);
   assert.deepEqual(plain(fitted[0].xy.map((p) => p[1])), [50.5, 50.5]);
+});
+
+test("a total of an idle account and one in use is straight between its points, without steps", () => {
+  const ctx = lineContext();
+  const m = (minutes) => E0 + minutes * 60;
+  // Both read at 10:00; A, idle, reads nothing since and is estimated at
+  // 60%. B reads every 5 minutes 37 seconds after A's estimated points,
+  // falling by 0 to 3 points at a time. Now is 11:00.
+  const now = m(60);
+  const idle = lineRow(ctx, [[m(0), 60, 0]], [], now);
+  const readings = [[m(0), 90, 0]].concat(Array.from({ length: 11 }, (_, i) => [m(5 * (i + 1)) + 37, 87 - 2 * i - (i % 3), 1]));
+  const busy = lineRow(ctx, readings, [], now);
+  const total = totalRow(ctx, [idle, busy]);
+  assert.ok(total.points.length > 20, String(total.points.length));
+  assert.ok(total.points.slice(1).every((p) => p[5] === 1));
+  const split = lineSplit(ctx, total);
+  assert.deepEqual(plain(split.resets), []);
+  assert.equal(split.parts.length, 1);
+  // One dashed run, straight from point to point, with no two points at
+  // one time: no vertical step.
+  const part = split.parts[0];
+  for (let i = 1; i < part.length; i++) assert.ok(part[i][0] > part[i - 1][0], String(part[i][0] - E0));
+  const drawn = ctx.drawnRuns(part, 1, (t, v) => [t, v]);
+  assert.deepEqual(plain(drawn.map((r) => r.estimated)), [true]);
+  assert.equal(drawn[0].d, ctx.straightPath(drawn[0].xy));
+  assertDrawnAsRead(ctx, total, split);
+  // The tooltip's value lies on that line all along, also just before a
+  // reading of B, and at a reading it is made of the reading itself.
+  for (let t = m(0) + 10; t < now; t += 10) {
+    const k = part.findIndex((p) => p[0] > t), a = part[k - 1], b = part[k];
+    const drawnAt = a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]);
+    assert.ok(Math.abs(ctx.rowAt(total, t, E_LIMIT)[1] - drawnAt) < 1e-9, String(t - E0));
+  }
+  readings.forEach((r, i) => {
+    assert.equal(ctx.rowAt(busy, r[0], E_LIMIT), r);
+    assert.ok(Math.abs(ctx.rowAt(total, r[0], E_LIMIT)[1] - (60 + r[1]) / 2) < 1e-9);
+    if (i) assert.ok(Math.abs(ctx.rowAt(total, r[0] - 1, E_LIMIT)[1] - (60 + r[1]) / 2) < 0.01, String(r[0] - E0));
+  });
+  assert.deepEqual(plain(ctx.readingsOf(total).map((p) => p[0])), plain(readings.map((r) => r[0])));
 });
 
 test("estimated stretches of a line are split off and share their ends", () => {

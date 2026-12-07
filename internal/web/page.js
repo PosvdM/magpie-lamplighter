@@ -2646,7 +2646,9 @@
   // - Without a reset in between (resetTimes), where the time is longer
   //   than limit, the line runs straight from the sample to the next one,
   //   never above the first: a response header reads a point above the
-  //   usage API, which is not a rise. A rise of RESET_JUMP or more, a reset
+  //   usage API, which is not a rise, so the estimated points hold the
+  //   first value and the line runs up to the reading only from the last
+  //   of them (lineAt). A rise of RESET_JUMP or more, a reset
   //   at an unknown time, holds the first value up to the next sample.
   //   After the last sample the line holds its value.
   // - With resets in between, however short the time, the line holds the
@@ -2729,17 +2731,19 @@
   }
 
   // The value of a line (estimateLine, or a floor of one) at time t, as a
-  // point. Where the line is measured it is the sample at or before t, as
-  // it is held up to the next sample: between two samples, up to a reset
-  // point, and after the last sample for up to limit. Elsewhere it is the
-  // estimate at t, [t, value, 0, value, value, 2], straight between the
-  // points around t; the line does not rise, so before a higher point, such
-  // as a reset or a reading a point above, it holds the value up to that
-  // point's time.
+  // point. Between two points the line is straight, also between two
+  // samples closer than limit, so a total of such lines is straight
+  // between its points too (pooled) and is drawn without steps. Before a
+  // point that starts a cycle (isReset) the line holds the value up to
+  // that point's time instead, and steps there.
+  // Where the line is measured, between two samples, up to a reset point
+  // and after the last sample for up to limit, the value is measured: the
+  // sample itself at its time and where it is held, else [t, value,
+  // source, value, value, 0]. Elsewhere it is an estimate, [t, value, 0,
+  // value, value, 2].
   // Null before the first point, and after a last sample older than limit.
-  // With before, the value just before t: the line can step at a point,
-  // such as up to a reset or a reading a point above, and before reads it
-  // from the points before t alone.
+  // With before, the value just before t: the line steps at a reset, and
+  // before reads it from the points before t alone.
   function lineAt(points, t, limit, before) {
     var lo = 0, hi = points.length;
     while (lo < hi) {
@@ -2750,11 +2754,11 @@
     var a = points[lo - 1], b = points[lo];
     if (!a) return null;
     if (a[5] !== 2) {
-      if (t === a[0] || (b && (b[5] !== 2 || isReset(b)))) return a;
+      if (t === a[0] || (b && isReset(b))) return a;
       if (!b) return t - a[0] <= limit ? a : null;
     }
-    var v = !b || isReset(b) || b[1] > a[1] ? a[1] : a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]);
-    return [t, v, 0, v, v, 2];
+    var v = !b || isReset(b) ? a[1] : a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]);
+    return a[5] !== 2 && b[5] !== 2 ? [t, v, a[2] || 0, v, v, 0] : [t, v, 0, v, v, 2];
   }
 
   // Pooled remaining of several accounts: the mean percentage weighted by
@@ -2767,8 +2771,8 @@
   //
   // The total has a point at every point of its accounts' lines, their
   // samples, estimated points and resets. Between two of its points each
-  // account is thus held or straight, and so is the total; it can only
-  // step at a point (lineParts). A point carries the lowest and highest
+  // account is thus straight (lineAt), or held up to a reset, and so is
+  // the total; it can only step at a point (lineParts). A point carries the lowest and highest
   // account for the range band, at index 5 0, 1 when some account is
   // estimated and 2 when every one is (pooledAt), and at index 6 its time
   // where an account starts a cycle (isReset), so the total's line breaks
@@ -3384,15 +3388,15 @@
   }
 
   // The points the detail chart draws a stretch of a row's line through
-  // (runs), in parts. Between two points the line is held or straight, an
-  // account's as a total's (pooled), and it can only step at a point: up
-  // to a reset or a reading a point above, or, in a total, where an
-  // account starts to report or its reading changes. before(t) gives the
-  // value just before t (rowAt with before). Where the line is estimated
-  // next to a point and steps there, a point at the same time with the
-  // value before it comes first, so the line drawn steps where lineAt
-  // does rather than sloping towards the next value. Between readings the
-  // steps are left out, as the smoothed curve leaves them out.
+  // (runs), in parts. Between two points the line is straight, an
+  // account's as a total's (lineAt, pooled), and it can only step at a
+  // point: up to a reset, or, in a total, where an account starts to
+  // report. before(t) gives the value just before t (rowAt with before).
+  // Where the line is estimated next to a point and steps there, a point
+  // at the same time with the value before it comes first, so the line
+  // drawn steps where lineAt does rather than sloping towards the next
+  // value. Between readings the steps are left out, as the smoothed curve
+  // leaves them out.
   //
   // A part ends at a point that starts a cycle (isReset), and where any of
   // the keys rises by RESET_JUMP or more, such as a total where an account
