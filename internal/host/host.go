@@ -246,6 +246,29 @@ var ErrRefreshLimited = errors.New("额度刷新过于频繁")
 // text is that of the failure.
 var ErrRefreshUnsent = errors.New("刷新请求没有发出")
 
+// ErrRefreshNotDue is wrapped by the error of a RefreshKept called with
+// WithStaleAge that sent no refresh, because the account's kept card,
+// read right before, is a reading younger than the age without an error.
+// That error wraps ErrRefreshUnsent too.
+var ErrRefreshNotDue = errors.New("Magpie 的读数还不旧，没有发出刷新请求")
+
+type staleAgeKey struct{}
+
+// WithStaleAge returns ctx with age, for a refresh that is due only while
+// the account's reading is old: a RefreshKept called with it reads the
+// account's kept card before the refresh, as it does anyway, and sends no
+// refresh when the card's reading is younger than age and has no error
+// (ErrRefreshNotDue). A refresh the user asks for has no age.
+func WithStaleAge(ctx context.Context, age time.Duration) context.Context {
+	return context.WithValue(ctx, staleAgeKey{}, age)
+}
+
+// StaleAge is the age of WithStaleAge in ctx, 0 for none.
+func StaleAge(ctx context.Context) time.Duration {
+	age, _ := ctx.Value(staleAgeKey{}).(time.Duration)
+	return age
+}
+
 type beforeSendKey struct{}
 
 // WithBeforeSend returns ctx with f, which a RefreshQuota or RefreshKept

@@ -104,7 +104,7 @@ func TestClaudeSendTimeIsTakenAfterTheSave(t *testing.T) {
 	step := 3 * time.Second
 	e.now = func() time.Time { c.add(step); return c.t }
 	record := e.state.KeptRefreshFor("3")
-	if err := e.markKeptSent(context.Background(), record, 0); err != nil {
+	if err := e.markKeptSent(context.Background(), record, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := ceilUnix(c.t); record.Sent != want {
@@ -121,7 +121,7 @@ func TestClaudeSendTimeIsTakenAfterTheSave(t *testing.T) {
 	step = keptSaveLimit + time.Second
 	record = &store.KeptRefreshState{Sent: 7}
 	e.dirty = true
-	if err := e.markKeptSent(context.Background(), record, 7); err == nil || record.Sent != 7 {
+	if err := e.markKeptSent(context.Background(), record, 7, nil); err == nil || record.Sent != 7 {
 		t.Fatalf("err = %v, sent %d", err, record.Sent)
 	}
 }

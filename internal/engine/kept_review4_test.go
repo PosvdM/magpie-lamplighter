@@ -77,16 +77,12 @@ func TestClaudeRefreshWaitsForWorkComingDue(t *testing.T) {
 		ObservedAt: c.t.Add(-time.Hour), ReadAt: c.t.Add(-time.Hour),
 	}}}
 	e.mu.Unlock()
-	until := e.nextTimedWork(cfg, far, far, far)
+	until := e.keptRefreshUntil(cfg, far, far)
 	if !until.Equal(reset.Add(-probeOffset)) {
 		t.Fatalf("next work at %v, want %v", until, reset.Add(-probeOffset))
 	}
 	if e.runKeptRefresh(ctx, cfg, until) || len(renew.refreshed) != 0 || !e.keptRefreshWanted {
 		t.Fatalf("refreshed %v, wanted %v", renew.refreshed, e.keptRefreshWanted)
-	}
-	// A scheduled round due as soon holds it too.
-	if until := e.nextTimedWork(cfg, c.t.Add(keptRefreshSpan()-time.Second), far, far); e.runKeptRefresh(ctx, cfg, until) || len(renew.refreshed) != 0 {
-		t.Fatalf("refreshed %v", renew.refreshed)
 	}
 	// With the time it may take, a later pass refreshes.
 	if !e.runKeptRefresh(ctx, cfg, c.t.Add(keptRefreshSpan())) || len(renew.refreshed) != 1 {

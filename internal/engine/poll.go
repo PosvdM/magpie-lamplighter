@@ -578,20 +578,25 @@ func (e *Engine) keptSendWait(pin string, now time.Time) time.Duration {
 	return min(keptSendGap, time.Unix(r.Sent, 0).Add(keptSendGap).Sub(now))
 }
 
-// keptRefreshSpan is the longest that runKeptRefresh holds the loop with
-// Magpie: reading the kept quotas before the refresh and again after it,
-// keptRereadWait each, and the refresh, scheduledRenewTimeout.
+// keptRefreshSpan is the longest that runKeptRefresh waits for Magpie:
+// reading the kept quotas before the refresh and again after it,
+// keptRereadWait each, and the refresh, scheduledRenewTimeout. What the
+// loop does with the cards it reads, such as the notifications they bring
+// and the saves of state.json, comes on top of it.
 func keptRefreshSpan() time.Duration { return scheduledRenewTimeout + 2*keptRereadWait }
 
 // runKeptRefresh has Magpie refresh the quota of one account whose quota
 // comes only from Magpie and whose kept reading has grown old, and
 // reports whether it read Magpie's kept quotas for it. The loop runs it at
 // the end of each pass, after all else that was due, with until the time
-// the loop has its next query, probe, ignition or check due
-// (nextTimedWork), zero for none: a Claude refresh can wait for Claude
-// Code's /usage, and holds the loop meanwhile. Nothing is refreshed when
-// until is less than keptRefreshSpan away; a later pass with time enough
-// refreshes in its place.
+// the loop has its next query around a reset, ignition, reading of Did
+// Codex Reset or release check due (nextTimedWork without the scheduled
+// round), zero for none: a Claude refresh can wait for Claude Code's
+// /usage, and holds the loop meanwhile. Nothing is refreshed when until is
+// less than keptRefreshSpan away; a later pass with time enough refreshes
+// in its place. A scheduled round may wait for the refresh, by up to
+// keptRefreshSpan: it comes due every minute or more, and would otherwise
+// leave no pass time enough when its own queries take a few seconds.
 //
 // It runs only when a scheduled round or a probe read Magpie's kept quota
 // of such an account since the last time it ran (keptRefreshWanted), and
@@ -603,14 +608,22 @@ func keptRefreshSpan() time.Duration { return scheduledRenewTimeout + 2*keptRere
 // Magpie's latest cards: an account Magpie has read again meanwhile, or
 // whose card no longer has an error, takes no turn. The account is the one
 // keptRefreshPick then ranks first: so that every account has its turn,
-// and no turn is lost to an account that comes later in the round.
+// and no turn is lost to an account that comes later in the round. The
+// host reads the account's card once more before it sends the refresh
+// (host.WithStaleAge), and sends none when that card is a reading younger
+// than keptRefreshAge without an error (host.ErrRefreshNotDue), as when
+// Magpie read the account meanwhile, or the card is one takeKeptOnly could
+// not apply: the refresh then counts as not sent, and the account shows
+// no error for it.
 //
 // A refresh that is sent is recorded as tried (store.KeptRefreshState
 // Tried), with whether it brought a new reading (noteKeptRefresh), and
 // takes the round's turn. One that is not sent, as when state.json cannot
 // be saved before it (markKeptSent) or the host refuses it
-// (host.ErrRefreshUnsent), counts for none of them. Its error becomes the
-// account's error on the page in either case.
+// (host.ErrRefreshUnsent), counts for none of them; its time of trying is
+// taken back before state.json takes back its time of sending, so that
+// state.json keeps neither. Its error becomes the account's error on the
+// page in either case, unless the refresh was no longer due.
 func (e *Engine) runKeptRefresh(ctx context.Context, cfg config.Config, until time.Time) bool {
 	if !e.keptRefreshWanted || e.keptRoundRefreshed || ctx.Err() != nil {
 		e.keptRefreshWanted = false
@@ -640,13 +653,18 @@ func (e *Engine) runKeptRefresh(ctx context.Context, cfg config.Config, until ti
 	tried := record.Tried
 	record.Tried = now.Unix()
 	e.dirty = true
+	untry := func() { record.Tried = tried }
 	refresh, cancel := context.WithTimeout(ctx, scheduledRenewTimeout)
-	sent, err := e.refreshKeptSent(ctx, refresh, cfg, cred)
+	sent, err := e.refreshKeptSent(ctx, host.WithStaleAge(refresh, keptRefreshAge), cfg, cred, untry)
 	cancel()
 	if !sent {
-		record.Tried = tried
+		untry()
 	}
 	if ctx.Err() != nil {
+		return true
+	}
+	if errors.Is(err, host.ErrRefreshNotDue) {
+		e.logf("debug", "Magpie 刚读过 %s 的额度，没有刷新", labelFor(providers.Title(cred.Provider), cred))
 		return true
 	}
 	if sent {
@@ -1151,19 +1169,35 @@ func (e *Engine) applyKeptCard(ctx context.Context, cred *Cred, kept []host.Kept
 // new reading lets ignition try again after a credential problem
 // (noteKeptReading), and the resets of its 5-hour windows are kept for
 // keptHeldLocked. A full 5-hour window without a reset whose reset is not
-// known is left out of the reading (withoutUnknownResets).
+// known is left out of the reading (withoutUnknownResets). The card is
+// then applied again, whole, when it comes again once the window is no
+// longer left out (keptHeld): Magpie may give the same card for hours, and
+// a window removed before would otherwise stay removed until its next
+// reading.
 func (e *Engine) applyKeptQuota(ctx context.Context, cred *Cred, k host.KeptQuota) {
 	keptOnly := cred.keptOnly()
 	if keptOnly && k.Unreadable {
 		return
 	}
-	if k.ReadAt.IsZero() || !k.ReadAt.After(e.keptAt[k.Pin]) {
+	again := keptOnly && !k.ReadAt.IsZero() && k.ReadAt.Equal(e.keptAt[k.Pin]) && k.ReadAt.Equal(e.keptHeld[k.Pin])
+	if k.ReadAt.IsZero() || !k.ReadAt.After(e.keptAt[k.Pin]) && !again {
 		return
 	}
-	e.keptAt[k.Pin] = k.ReadAt
 	groups := k.Groups
 	if keptOnly {
 		groups = e.withoutUnknownResets(cred, k.Groups)
+		held := windowCount(groups) < windowCount(k.Groups)
+		if again && held {
+			return
+		}
+		if held {
+			e.keptHeld[k.Pin] = k.ReadAt
+		} else {
+			delete(e.keptHeld, k.Pin)
+		}
+	}
+	e.keptAt[k.Pin] = k.ReadAt
+	if keptOnly {
 		e.noteKeptReading(cred, k.ReadAt)
 		e.noteFiveResets(cred, k.Groups)
 		e.pruneKeptWindows(cred, k.Groups)
@@ -1181,8 +1215,9 @@ func (e *Engine) applyKeptQuota(ctx context.Context, cred *Cred, k host.KeptQuot
 // it would count as a reset in the history and the recovery notification,
 // and be ignited. The window being shown, if any, stays as it is until its
 // reset renews it (renewElapsed) or a later reading replaces it; a window
-// removed before, as by a card with only an error, stays removed. A group
-// left without a window is left out.
+// removed before, as by a card with only an error, stays removed until
+// that reset, when the same card is applied again (applyKeptQuota). A
+// group left without a window is left out.
 func (e *Engine) withoutUnknownResets(cred *Cred, groups []quota.RawGroup) []quota.RawGroup {
 	prefix := cred.Provider + ":" + cred.AuthIndex + ":"
 	now := e.now()
@@ -1207,6 +1242,15 @@ func (e *Engine) withoutUnknownResets(cred *Cred, groups []quota.RawGroup) []quo
 		}
 	}
 	return out
+}
+
+// windowCount is the number of windows in groups.
+func windowCount(groups []quota.RawGroup) int {
+	n := 0
+	for _, g := range groups {
+		n += len(g.Windows)
+	}
+	return n
 }
 
 // noteFiveResets keeps the reset of each 5-hour window in groups, a kept
@@ -1425,13 +1469,16 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 // taken back. A host that does not tell when it sends is recorded after
 // the refresh, as sent when it answered.
 func (e *Engine) refreshKept(ctx, renew context.Context, cfg config.Config, cred *Cred) error {
-	_, err := e.refreshKeptSent(ctx, renew, cfg, cred)
+	_, err := e.refreshKeptSent(ctx, renew, cfg, cred, nil)
 	return err
 }
 
 // refreshKeptSent is refreshKept, and also reports whether the refresh
-// was sent (refreshResult sent).
-func (e *Engine) refreshKeptSent(ctx, renew context.Context, cfg config.Config, cred *Cred) (bool, error) {
+// was sent (refreshResult sent). unsent, when not nil, takes back what the
+// caller recorded of the refresh before it: it runs before the save that
+// takes back the time of sending of a refresh not sent, so that
+// state.json keeps nothing of it.
+func (e *Engine) refreshKeptSent(ctx, renew context.Context, cfg config.Config, cred *Cred, unsent func()) (bool, error) {
 	before := e.keptAt[cred.AuthIndex]
 	if !cred.keptOnly() {
 		r := e.fetchRefresh(ctx, renew, cred.AuthIndex)
@@ -1446,7 +1493,7 @@ func (e *Engine) refreshKeptSent(ctx, renew context.Context, cfg config.Config, 
 		if noted {
 			return nil
 		}
-		if err := e.markKeptSent(renew, record, previous); err != nil {
+		if err := e.markKeptSent(renew, record, previous, unsent); err != nil {
 			return err
 		}
 		noted = true
@@ -1458,6 +1505,9 @@ func (e *Engine) refreshKeptSent(ctx, renew context.Context, cfg config.Config, 
 		record.Sent = ceilUnix(e.now())
 		e.dirty = true
 	case !r.sent && noted:
+		if unsent != nil {
+			unsent()
+		}
 		record.Sent = previous
 		e.dirty = true
 		e.saveState()
@@ -1478,8 +1528,9 @@ func (e *Engine) refreshKeptSent(ctx, renew context.Context, cfg config.Config, 
 // The refresh is not sent when state.json could not be saved, as after a
 // restart nothing would tell it was; when the save took longer than
 // keptSaveLimit; or when renew has ended meanwhile, so that it would not
-// be sent.
-func (e *Engine) markKeptSent(renew context.Context, record *store.KeptRefreshState, previous int64) error {
+// be sent. unsent, when not nil, runs before the save that takes the
+// refresh back (refreshKeptSent).
+func (e *Engine) markKeptSent(renew context.Context, record *store.KeptRefreshState, previous int64, unsent func()) error {
 	limit := ceilUnix(e.now().Add(keptSaveLimit))
 	record.Sent = limit
 	e.dirty = true
@@ -1500,6 +1551,9 @@ func (e *Engine) markKeptSent(renew context.Context, record *store.KeptRefreshSt
 		record.Sent = ceilUnix(at)
 		e.dirty = true
 		return nil
+	}
+	if unsent != nil {
+		unsent()
 	}
 	record.Sent = previous
 	e.dirty = true

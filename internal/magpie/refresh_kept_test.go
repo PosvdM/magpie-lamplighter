@@ -371,3 +371,62 @@ func TestRefreshWithoutBeforeSendCountsFromTheCheck(t *testing.T) {
 		t.Fatalf("recorded %v, clock read at %v", h.refreshed, times)
 	}
 }
+
+// A caller with host.WithStaleAge has no refresh sent when the account's
+// kept card is a reading younger than that age without an error: the call
+// fails as not sent (host.ErrRefreshNotDue), runs no host.BeforeSend and
+// does not count against the gap. An older reading, or a card that says
+// the last reading failed, is refreshed; a caller without the age, as a
+// refresh the user asks for, always is.
+func TestRefreshKeptSkipsAFreshCardWhenAsked(t *testing.T) {
+	clock := time.Date(2026, 11, 21, 8, 0, 30, 0, time.UTC)
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = time.Now })
+	failed := strings.Replace(cardsBefore, `"user":"b@example.com","readAt":"2026-11-21T07:00:00Z"`,
+		`"user":"b@example.com","readAt":"2026-11-21T07:00:00Z","readError":"timeout"`, 1)
+	if failed == cardsBefore {
+		t.Fatal("no card with an error")
+	}
+	for _, c := range []struct {
+		name  string
+		kept  string
+		age   time.Duration
+		sends bool
+	}{
+		{"fresh", cardsBefore, 6 * time.Hour, false},
+		{"old", cardsBefore, 30 * time.Minute, true},
+		{"failed", failed, 6 * time.Hour, true},
+		{"no age", cardsBefore, 0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, h := newGateway(t, map[string]string{
+				"GET /v1/magpie/accounts":        claudeOn,
+				"GET /v1/magpie/quotas":          c.kept,
+				"POST /v1/magpie/quotas/refresh": cardsAfter,
+			})
+			calls := 0
+			ctx := host.WithBeforeSend(context.Background(), func() error { calls++; return nil })
+			if c.age > 0 {
+				ctx = host.WithStaleAge(ctx, c.age)
+			}
+			_, found, err := h.RefreshKept(ctx, "claude/0f0e0d0c0b0a0908")
+			posted := false
+			for _, r := range g.requests {
+				posted = posted || r.Method == http.MethodPost
+			}
+			if c.sends {
+				if err != nil || !found || !posted || calls != 1 {
+					t.Fatalf("found=%v err=%v posted=%v calls=%d", found, err, posted, calls)
+				}
+				return
+			}
+			if !errors.Is(err, host.ErrRefreshNotDue) || !errors.Is(err, host.ErrRefreshUnsent) || posted || calls != 0 {
+				t.Fatalf("err=%v posted=%v calls=%d", err, posted, calls)
+			}
+			// Not counted against the gap: the user's refresh is sent.
+			if _, found, err := h.RefreshKept(context.Background(), "claude/0f0e0d0c0b0a0908"); err != nil || !found {
+				t.Fatalf("the next refresh: found=%v err=%v", found, err)
+			}
+		})
+	}
+}

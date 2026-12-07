@@ -158,6 +158,11 @@ type Engine struct {
 	// Claude card whose last reading failed is not applied, and one with
 	// only an error forgets it (takeKept).
 	keptAt map[string]time.Time
+	// keptHeld is the time of the kept quota applied per account whose
+	// 5-hour window withoutUnknownResets left out: the same card is
+	// applied again once the window is no longer left out
+	// (applyKeptQuota).
+	keptHeld map[string]time.Time
 	// renewedAt is when a scheduled round last had Magpie refresh the
 	// quota of an account whose token had expired (renewDue).
 	renewedAt map[string]time.Time
@@ -206,6 +211,7 @@ func New(opts Options) *Engine {
 		now:            now,
 		cfg:            cfg,
 		keptAt:         map[string]time.Time{},
+		keptHeld:       map[string]time.Time{},
 		renewedAt:      map[string]time.Time{},
 		keptMem:        map[string]*store.KeptRefreshState{},
 		alertedAt:      map[string]time.Time{},
@@ -699,9 +705,9 @@ func (e *Engine) run() {
 		e.refreshTargets(cfg)
 		e.saveState()
 		// After everything else of the pass: a refresh of Magpie can wait
-		// for Claude Code's /usage, and is not run when other work comes
-		// due meanwhile.
-		if e.runKeptRefresh(ctx, cfg, e.nextTimedWork(cfg, nextPoll, nextFeed, nextRelease)) {
+		// for Claude Code's /usage, and is not run when work of an exact
+		// time comes due meanwhile. The scheduled round can wait for it.
+		if e.runKeptRefresh(ctx, cfg, e.keptRefreshUntil(cfg, nextFeed, nextRelease)) {
 			e.flushSamples(e.now(), false)
 			e.refreshTargets(cfg)
 			e.saveState()
@@ -748,8 +754,9 @@ func (e *Engine) run() {
 // reading of Did Codex Reset (nextFeed), a release check (nextRelease), an
 // ignition or a query around a reset (probes) due, as far as each is on;
 // now when a query around a reset is due already, as one that came due
-// while the pass ran. The readings of Magpie's kept quotas and the
-// pruning of the history are left out: they can wait.
+// while the pass ran; zero for none. A zero nextPoll leaves the scheduled
+// round out (keptRefreshUntil). The readings of Magpie's kept
+// quotas and the pruning of the history are left out: they can wait.
 func (e *Engine) nextTimedWork(cfg config.Config, nextPoll, nextFeed, nextRelease time.Time) time.Time {
 	next := nextPoll
 	earlier := func(t time.Time) {
@@ -773,6 +780,12 @@ func (e *Engine) nextTimedWork(cfg config.Config, nextPoll, nextFeed, nextReleas
 	}
 	earlier(probe)
 	return next
+}
+
+// keptRefreshUntil is the until of runKeptRefresh: nextTimedWork without
+// the scheduled round, which may wait for the refresh.
+func (e *Engine) keptRefreshUntil(cfg config.Config, nextFeed, nextRelease time.Time) time.Time {
+	return e.nextTimedWork(cfg, time.Time{}, nextFeed, nextRelease)
 }
 
 // checkRelease reads the latest release and returns when to read it again.

@@ -488,6 +488,14 @@ func (c cardState) at() *time.Time {
 	return nil
 }
 
+// stillFresh reports whether the card is a reading younger than age with
+// no failure of the last reading (cardReason).
+func (c cardState) stillFresh(age time.Duration) bool {
+	at := c.at()
+	failed := cardReason(keptQuota{ReadDeferred: c.ReadDeferred, ReadError: c.ReadError, Error: c.Error}) != ""
+	return at != nil && !failed && now().Sub(*at) < age
+}
+
 // cardIndex is the index of the subscription card of a among cards, -1
 // for none: this Magpie's own, not a remote one, matched by provider and
 // account name as KeptQuotas matches them.
@@ -599,6 +607,12 @@ func (h *Host) RefreshQuota(caller context.Context, pin string) error {
 // sent does not count, and its error wraps host.ErrRefreshUnsent: also
 // when host.BeforeSend returns an error, or the caller with it has ended
 // by then.
+//
+// A caller with host.WithStaleAge, the engine's scheduled refresh, has no
+// refresh sent when the account's kept card read before it is a reading
+// younger than that age without an error (stillFresh): Magpie has read
+// the account since the caller decided to refresh it. The call then fails
+// with host.ErrRefreshNotDue before host.BeforeSend.
 func (h *Host) RefreshKept(caller context.Context, pin string) (_ host.KeptQuota, _ bool, err error) {
 	sent := false
 	defer func() {
@@ -650,10 +664,14 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (_ host.KeptQuota
 	keptCards, bad := decodeCards[cardState](*kept.Data)
 	h.noteBadCards(listed, bad)
 	var before *time.Time
-	if i := cardIndex(keptCards, a); i >= 0 {
-		before = keptCards[i].at()
+	ki := cardIndex(keptCards, a)
+	if ki >= 0 {
+		before = keptCards[ki].at()
 	}
 	cancelLook()
+	if age := host.StaleAge(caller); age > 0 && ki >= 0 && keptCards[ki].stillFresh(age) {
+		return host.KeptQuota{}, false, fmt.Errorf("%s: %w", route, host.ErrRefreshNotDue)
+	}
 	// A caller that has ended sends no refresh, which would start the
 	// account's gap for nothing.
 	if caller.Err() != nil {
