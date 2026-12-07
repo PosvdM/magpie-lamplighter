@@ -1,6 +1,6 @@
 {
   "name": "magpie-lamplighter",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Magpie plugin that monitors the quotas of Codex and Claude subscription accounts and starts the 5-hour windows of Codex, Claude and Antigravity accounts on schedule",
   "type": "module",
   "main": "npm/index.js",
