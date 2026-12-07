@@ -45,74 +45,6 @@ func TestParseCodexUsageClassifiesWindowsByLength(t *testing.T) {
 	}
 }
 
-func TestParseClaudeUsageSplitsFableIntoOwnGroup(t *testing.T) {
-	payload := decode(t, `{
-		"five_hour":{"utilization":28.0,"resets_at":"2026-10-03T20:09:59.976598+00:00"},
-		"seven_day":{"utilization":20.0,"resets_at":"2026-10-08T05:59:59+00:00"},
-		"iguana_necktie":{"utilization":50.0,"resets_at":"2026-11-01T00:00:00+00:00"},
-		"limits":[{"kind":"weekly_scoped","percent":3,"resets_at":"2026-11-05T07:59:00+00:00","is_active":true,
-			"scope":{"model":{"display_name":"Fable 5"}}}]}`)
-	groups, err := ParseClaudeUsage(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(groups) != 2 {
-		t.Fatalf("want main and Fable groups, got %+v", groups)
-	}
-	if groups[0].Key != "claude:main" || len(groups[0].Windows) != 2 || groups[0].Windows[0].Remaining != 72 {
-		t.Fatalf("main group %+v", groups[0])
-	}
-	fable := groups[1]
-	if fable.Key != "claude:seven-day-fable" || fable.SourceLabel != "Fable" || fable.Windows[0].Remaining != 97 {
-		t.Fatalf("fable group %+v", fable)
-	}
-	if quota.ShortLabel(fable.Windows[0].Label) != "7d" {
-		t.Fatalf("fable short label %q", quota.ShortLabel(fable.Windows[0].Label))
-	}
-}
-
-func TestParsePassiveClaudeHeaders(t *testing.T) {
-	header := http.Header{
-		"Anthropic-Ratelimit-Unified-5h-Utilization": {"0.2"},
-		"Anthropic-Ratelimit-Unified-5h-Reset":       {"1791058200"},
-		"Anthropic-Ratelimit-Unified-7d-Utilization": {"0.19"},
-		"Anthropic-Ratelimit-Unified-7d-Reset":       {"1791439200"},
-	}
-	groups := claude.Headers(header, time.Now())
-	if len(groups) != 1 || groups[0].Key != "claude:main" || len(groups[0].Windows) != 2 {
-		t.Fatalf("unexpected %+v", groups)
-	}
-	group := groups[0]
-	if group.Windows[0].Remaining != 80 || group.Windows[0].Reset.Unix() != 1791058200 {
-		t.Fatalf("5h %+v", group.Windows[0])
-	}
-	if diff := group.Windows[1].Remaining - 81; diff > 1e-9 || diff < -1e-9 {
-		t.Fatalf("7d %+v", group.Windows[1])
-	}
-}
-
-func TestParsePassiveClaudeFableHeaders(t *testing.T) {
-	header := http.Header{
-		"Anthropic-Ratelimit-Unified-5h-Utilization":    {"0.2"},
-		"Anthropic-Ratelimit-Unified-7d_oi-Utilization": {"0.35"},
-		"Anthropic-Ratelimit-Unified-7d_oi-Reset":       {"1793865540"},
-	}
-	groups := claude.Headers(header, time.Now())
-	if len(groups) != 2 || groups[1].Key != FableGroupKey || groups[1].SourceLabel != "Fable" {
-		t.Fatalf("unexpected %+v", groups)
-	}
-	w := groups[1].Windows[0]
-	if w.ID != quota.WindowFable || w.Label != quota.LabelFable || w.Remaining != 65 || w.Reset.Unix() != 1793865540 {
-		t.Fatalf("fable %+v", w)
-	}
-	// The Fable group key matches the one from the usage API, so passive
-	// and active data land in the same group.
-	active, err := ParseClaudeUsage(map[string]any{"limits": []any{map[string]any{"kind": "weekly_scoped", "percent": 10.0, "scope": map[string]any{"model": map[string]any{"display_name": "Fable"}}}}})
-	if err != nil || len(active) != 1 || active[0].Key != FableGroupKey {
-		t.Fatalf("active %+v %v", active, err)
-	}
-}
-
 func TestParsePassiveCodexHeaders(t *testing.T) {
 	now := time.Unix(1791046436, 0)
 	header := http.Header{
@@ -137,11 +69,11 @@ func TestParsePassiveCodexHeaders(t *testing.T) {
 }
 
 func TestParsePassiveIgnoresUnrelatedHeaders(t *testing.T) {
-	if groups := claude.Headers(http.Header{"Content-Type": {"application/json"}}, time.Now()); len(groups) > 0 {
+	if groups := codex.Headers(http.Header{"Content-Type": {"application/json"}}, time.Now()); len(groups) > 0 {
 		t.Fatal("headers without quota fields must be ignored")
 	}
-	if antigravity.Headers != nil {
-		t.Fatal("antigravity has no passive quota")
+	if antigravity.Headers != nil || claude.Headers != nil {
+		t.Fatal("antigravity and claude have no passive quota in headers")
 	}
 }
 
@@ -233,13 +165,6 @@ func TestParseCodexUsageKeepsOtherLengthsApart(t *testing.T) {
 	}
 }
 
-func TestPeriodsAreRecorded(t *testing.T) {
-	groups, _ := ParseClaudeUsage(map[string]any{"five_hour": map[string]any{"utilization": 1.0}, "seven_day": map[string]any{"utilization": 2.0}})
-	if groups[0].Windows[0].Period != quota.FiveHours || groups[0].Windows[1].Period != quota.SevenDays {
-		t.Fatalf("claude %+v", groups[0].Windows)
-	}
-}
-
 type recordingDoer struct {
 	body string
 	req  quota.Request
@@ -263,18 +188,34 @@ func (d statusDoer) Do(context.Context, string, quota.Request) (quota.Response, 
 // matches quota.ErrUnauthorized.
 func TestUnauthorizedKeepsTheResponse(t *testing.T) {
 	body := `{"error":{"message":"Your OpenAI account has been deactivated.","type":"invalid_request_error","code":"account_deactivated"}}`
-	_, err := Fetch(context.Background(), Lookup("claude"), statusDoer{401, body}, Credential{AccessToken: "tok"}, time.Now())
+	_, err := Fetch(context.Background(), Lookup("codex"), statusDoer{401, body}, Credential{AccessToken: "tok"}, time.Now())
 	var httpErr *quota.HTTPError
 	if !errors.Is(err, quota.ErrUnauthorized) || !errors.As(err, &httpErr) || httpErr.Status != 401 || httpErr.Body != body {
 		t.Fatalf("err %v", err)
 	}
 	long := strings.Repeat("x", 2*maxErrorBodyLength)
-	_, err = Fetch(context.Background(), Lookup("claude"), statusDoer{401, long}, Credential{AccessToken: "tok"}, time.Now())
+	_, err = Fetch(context.Background(), Lookup("codex"), statusDoer{401, long}, Credential{AccessToken: "tok"}, time.Now())
 	if !errors.As(err, &httpErr) || len(httpErr.Body) != maxErrorBodyLength {
 		t.Fatalf("body of %d bytes", len(httpErr.Body))
 	}
-	if _, err = Fetch(context.Background(), Lookup("claude"), statusDoer{403, body}, Credential{AccessToken: "tok"}, time.Now()); errors.Is(err, quota.ErrUnauthorized) {
+	if _, err = Fetch(context.Background(), Lookup("codex"), statusDoer{403, body}, Credential{AccessToken: "tok"}, time.Now()); errors.Is(err, quota.ErrUnauthorized) {
 		t.Fatal("403 matched ErrUnauthorized")
+	}
+}
+
+// Claude quota comes only from Magpie: Claude has no Fetch and no Headers,
+// and Fetch refuses it without sending anything.
+func TestClaudeQuotaComesOnlyFromMagpie(t *testing.T) {
+	p := Lookup("claude")
+	if p.Fetch != nil || !p.Kept || p.Headers != nil || p.Ignition == nil {
+		t.Fatalf("claude: Fetch %v, Kept %v, Headers %v", p.Fetch != nil, p.Kept, p.Headers != nil)
+	}
+	if Lookup("codex").Kept || Lookup("agy-cli").Kept {
+		t.Fatal("only Claude is read from Magpie alone")
+	}
+	doer := &recordingDoer{body: "{}"}
+	if _, err := Fetch(context.Background(), p, doer, Credential{AccessToken: "tok"}, time.Now()); err == nil || doer.req.URL != "" {
+		t.Fatalf("Fetch of Claude: %v, sent %q", err, doer.req.URL)
 	}
 }
 
@@ -293,8 +234,8 @@ func TestLookupAgyCLI(t *testing.T) {
 // sending anything, and its quota groups keep the keys of the history.
 func TestAntigravityUsageIsWithheld(t *testing.T) {
 	p := Lookup("agy-cli")
-	if p.Fetch != nil || p.Profile != nil || Lookup("claude").Fetch == nil || Lookup("codex").Fetch == nil {
-		t.Fatal("only Antigravity has no quota query")
+	if p.Fetch != nil || p.Kept || Lookup("codex").Fetch == nil {
+		t.Fatal("Antigravity has no quota query and no kept quota")
 	}
 	doer := &recordingDoer{body: "{}"}
 	if _, err := Fetch(context.Background(), p, doer, Credential{AccessToken: "tok"}, time.Now()); err == nil || doer.req.URL != "" {

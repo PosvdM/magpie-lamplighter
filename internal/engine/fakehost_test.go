@@ -13,6 +13,7 @@ import (
 
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/providers"
+	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 )
 
 // authEntry is an account the fake host lists. AuthIndex is its pin, and
@@ -116,4 +117,100 @@ func (h *logHost) text() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return strings.Join(h.lines, "\n")
+}
+
+// claudeKeptURL is where the fake host takes the kept card of a Claude
+// account from: KeptQuotas asks the http handler for it, as Magpie would
+// have read it with Claude Code's /usage, and records the reading, so a
+// test sets the reading and counts it with requestsTo. The body has the
+// shape {"plan":"max","five_hour":{"utilization":30,"resets_at":"…"},
+// "seven_day":{…},"seven_day_opus":{…}}, with "read_at" when the reading is
+// not taken now and "read_error" for a card whose last reading failed; a
+// status other than 200 is an account Magpie has no card of.
+const claudeKeptURL = "magpie-kept:claude"
+
+// claudeProfileURL stands for the profile request Lamplighter no longer
+// sends; the fake host never sees it.
+const claudeProfileURL = "https://vendor.invalid/claude-profile"
+
+// claudeKeptCards are the kept cards of the Claude accounts that f.kept
+// has none of, each read at now() after the handler answered.
+func (f *fakeHost) claudeKeptCards(now func() time.Time) []host.KeptQuota {
+	if f.keptOnly {
+		return nil
+	}
+	var out []host.KeptQuota
+	for _, entry := range f.auths {
+		if entry.Provider != "claude" || entry.Disabled || f.http == nil || f.hasKept(entry.AuthIndex) {
+			continue
+		}
+		r := httpRequest{Method: "GET", URL: claudeKeptURL, Headers: http.Header{"X-Pin": {entry.AuthIndex}}}
+		f.requests = append(f.requests, r)
+		f.mu.Unlock()
+		resp := f.http(r)
+		f.mu.Lock()
+		if resp.StatusCode != 200 {
+			continue
+		}
+		card, err := claudeKeptCard(entry.AuthIndex, resp.Body, now())
+		if err != nil {
+			panic(err)
+		}
+		out = append(out, card)
+	}
+	return out
+}
+
+func (f *fakeHost) hasKept(pin string) bool {
+	for _, k := range f.kept {
+		if k.Pin == pin {
+			return true
+		}
+	}
+	return false
+}
+
+func claudeKeptCard(pin string, body []byte, now time.Time) (host.KeptQuota, error) {
+	type window struct {
+		Utilization float64 `json:"utilization"`
+		ResetsAt    string  `json:"resets_at"`
+	}
+	var v struct {
+		Plan    string  `json:"plan"`
+		Five    *window `json:"five_hour"`
+		Seven   *window `json:"seven_day"`
+		Opus    *window `json:"seven_day_opus"`
+		ReadErr bool    `json:"read_error"`
+		// ReadAt replaces now as the time of the reading.
+		ReadAt string `json:"read_at"`
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
+		return host.KeptQuota{}, err
+	}
+	win := func(w *window, id, label string, period time.Duration) quota.Window {
+		out := quota.Window{ID: id, Label: label, Remaining: 100 - w.Utilization, Period: period}
+		if w.ResetsAt != "" {
+			out.Reset, _ = time.Parse(time.RFC3339, w.ResetsAt)
+		}
+		return out
+	}
+	main := quota.RawGroup{Key: "claude:main", SourceLabel: "Claude"}
+	if v.Five != nil {
+		main.Windows = append(main.Windows, win(v.Five, quota.WindowFiveHour, quota.LabelFiveHour, quota.FiveHours))
+	}
+	if v.Seven != nil {
+		main.Windows = append(main.Windows, win(v.Seven, quota.WindowSevenDay, quota.LabelSevenDay, quota.SevenDays))
+	}
+	if v.ReadAt != "" {
+		now, _ = time.Parse(time.RFC3339, v.ReadAt)
+	}
+	card := host.KeptQuota{Pin: pin, ReadAt: now, Plan: v.Plan, Unreadable: v.ReadErr}
+	if len(main.Windows) > 0 {
+		card.Groups = append(card.Groups, main)
+	}
+	if v.Opus != nil {
+		card.Groups = append(card.Groups, quota.RawGroup{Key: "claude:seven-day-opus", SourceLabel: "Claude",
+			Windows: []quota.Window{win(v.Opus, "seven-day-opus", "7 Day Opus", quota.SevenDays)}})
+	}
+	return card, nil
 }

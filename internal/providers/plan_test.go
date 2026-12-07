@@ -41,25 +41,34 @@ func TestParseCodexUsageReadsThePlan(t *testing.T) {
 	}
 }
 
-func TestClaudePlansFromTheProfile(t *testing.T) {
-	for body, want := range map[string]Plan{
-		// Measured on a Pro account on 2026-10-20.
-		`{"account":{"has_claude_pro":true,"has_claude_max":false},"organization":{"organization_type":"claude_pro","rate_limit_tier":"default_claude_ai","subscription_status":"active"}}`: {"Pro", 1},
-		`{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_5x"}}`:                                                                                     {"Max 5x", 5},
-		`{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"}}`:                                                                                    {"Max 20x", 20},
-		`{"organization":{"organization_type":"claude_team","rate_limit_tier":"default_claude_ai"}}`:                                                                                        {"Team", 1},
-		`{"account":{"has_claude_max":true},"organization":{}}`:                                                                                                                             {"Max", 5},
+func TestClaudePlansFromMagpie(t *testing.T) {
+	for raw, want := range map[string]Plan{
+		// The plans of Magpie's kept quota card (claudePlanShown).
+		"pro":        {"Pro", 1},
+		"max":        {"Max 5x", 5},
+		"ultra":      {"Max 20x", 20},
+		"team":       {"Team", 1},
+		"enterprise": {"Enterprise", 1},
+		" Ultra ":    {"Max 20x", 20},
+		"free":       {"free", 1},
+		// The OAuth profile values of state.json from 0.1.12 and earlier
+		// keep their names, so an upgrade is no plan change.
+		"claude_pro default_claude_ai":        {"Pro", 1},
+		"claude_max default_claude_max_5x":    {"Max 5x", 5},
+		"claude_max default_claude_max_20x":   {"Max 20x", 20},
+		"claude_max":                          {"Max", 5},
+		"claude_team default_claude_ai":       {"Team", 1},
+		"claude_enterprise default_claude_ai": {"Enterprise", 1},
+		"claude_free default":                 {"claude_free", 1},
 	} {
-		raw, err := ParseClaudeProfile(decode(t, body))
-		if err != nil {
-			t.Fatal(err)
-		}
 		if got := PlanOf("claude", raw); got != want {
-			t.Errorf("%s: got %+v, want %+v", body, got, want)
+			t.Errorf("%q: got %+v, want %+v", raw, got, want)
 		}
 	}
-	if _, err := ParseClaudeProfile(decode(t, `{"account":{}}`)); err == nil {
-		t.Error("a profile without a plan is an error")
+	if PlanOf("claude", "max").Name != PlanOf("claude", "claude_max default_claude_max_5x").Name ||
+		PlanOf("claude", "ultra").Name != PlanOf("claude", "claude_max default_claude_max_20x").Name ||
+		PlanOf("claude", "pro").Name != PlanOf("claude", "claude_pro default_claude_ai").Name {
+		t.Fatal("an upgrade from a profile value would read as a plan change")
 	}
 }
 

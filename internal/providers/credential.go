@@ -9,7 +9,7 @@ import (
 )
 
 // Credential is the credential of one account, read from Magpie by the
-// host. Fetch and Profile read the fields their provider needs.
+// host. Fetch reads the fields its provider needs.
 type Credential = host.Credential
 
 func scalarString(value any) string {

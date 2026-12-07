@@ -29,7 +29,13 @@ type fakeHost struct {
 	files   map[string]string
 	http    func(req httpRequest) httpResponse
 	execute func(req host.ModelRequest) (host.ModelResponse, error)
-	kept    []host.KeptQuota
+	// kept are Magpie's kept cards; a Claude account without one has
+	// its card served at claudeKeptURL (claudeKeptCards).
+	kept []host.KeptQuota
+	// keptOnly turns claudeKeptCards off: kept are all of Magpie's cards.
+	keptOnly bool
+	// now is the clock of the engine under test, set by newTestEngineIn.
+	now func() time.Time
 	// refreshed lists the pins RefreshQuota was asked for.
 	refreshed []string
 	// accountsHook may change the accounts Magpie lists, such as their
@@ -78,7 +84,11 @@ func (f *fakeHost) ConfirmIdentity(ctx context.Context, account host.Account) (s
 func (f *fakeHost) KeptQuotas(context.Context) ([]host.KeptQuota, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]host.KeptQuota(nil), f.kept...), nil
+	now := time.Now
+	if f.now != nil {
+		now = f.now
+	}
+	return append(append([]host.KeptQuota(nil), f.kept...), f.claudeKeptCards(now)...), nil
 }
 
 // RefreshQuota records the refresh.
@@ -161,6 +171,9 @@ func newTestEngineIn(t *testing.T, h *fakeHost, c *clock, dir string) (*Engine, 
 	cfg.Timezone = "Asia/Shanghai"
 	// The tests run with ignition on; a new installation has it off.
 	cfg.Ignition.Enabled = true
+	if h.now == nil {
+		h.now = c.now
+	}
 	e := New(Options{Host: h, Version: "test", DataDir: dir, Now: c.now, Doer: h})
 	e.Configure(cfg, nil)
 	if err := e.openStores(cfg); err != nil {
@@ -196,7 +209,7 @@ func standardHost(c *clock) *fakeHost {
 				body := `{"rate_limit":{"primary_window":{"used_percent":40,"limit_window_seconds":18000,"reset_at":` +
 					strconv.FormatInt(reset.Unix(), 10) + `},"secondary_window":{"used_percent":10,"limit_window_seconds":604800,"reset_after_seconds":86400}}}`
 				return httpResponse{StatusCode: 200, Body: []byte(body)}
-			case req.URL == providers.ClaudeUsageURL:
+			case req.URL == claudeKeptURL:
 				body := `{"five_hour":{"utilization":30,"resets_at":"` + reset.UTC().Format(time.RFC3339) + `"},"seven_day":{"utilization":20,"resets_at":"` +
 					reset.Add(48*time.Hour).UTC().Format(time.RFC3339) + `"}}`
 				return httpResponse{StatusCode: 200, Body: []byte(body)}
@@ -292,47 +305,83 @@ func TestPassiveDataSkipsActiveQueryNearTheSlot(t *testing.T) {
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
 	e.poll(ctx, e.config(), c.t, "", false)
-	before := h.requestsTo(providers.ClaudeUsageURL)
+	queries := func() int {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		n := 0
+		for _, req := range h.requests {
+			if req.URL == providers.CodexUsageURL && req.Headers.Get("Authorization") == "Bearer t1" {
+				n++
+			}
+		}
+		return n
+	}
+	window := func() WindowStatus {
+		for _, a := range e.Status().Accounts {
+			if a.AuthIndex == "1" {
+				return a.Groups[0].Windows[0]
+			}
+		}
+		return WindowStatus{}
+	}
+	before := queries()
 
-	// A Claude request 30 seconds before the next slot.
+	// A Codex request 30 seconds before the next slot.
 	c.add(4*time.Minute + 30*time.Second)
-	applyHeaders(e, ctx, "claude", "3", time.Time{}, http.Header{
-		"Anthropic-Ratelimit-Unified-5h-Utilization": {"0.35"},
-		"Anthropic-Ratelimit-Unified-5h-Reset":       {strconv.FormatInt(c.t.Add(3*time.Hour).Unix(), 10)},
+	applyHeaders(e, ctx, "codex", "1", time.Time{}, http.Header{
+		"X-Codex-Primary-Used-Percent":   {"35"},
+		"X-Codex-Primary-Window-Minutes": {"300"},
+		"X-Codex-Primary-Reset-At":       {strconv.FormatInt(c.t.Add(3*time.Hour).Unix(), 10)},
 	})
 	c.add(30 * time.Second)
 	e.poll(ctx, e.config(), c.t, "", false)
-	if got := h.requestsTo(providers.ClaudeUsageURL); got != before {
-		t.Fatalf("Claude query should be skipped, got %d requests", got-before)
+	if got := queries(); got != before {
+		t.Fatalf("Codex query should be skipped, got %d requests", got-before)
 	}
-	if got := e.Status().Accounts[2].Groups[0].Windows[0]; got.Source != "passive" || got.Remaining != 65 {
+	if got := window(); got.Source != "passive" || got.Remaining != 65 {
 		t.Fatalf("passive window %+v", got)
 	}
 
 	// Passive data two minutes before the slot is too old.
 	c.add(3 * time.Minute)
-	e.passiveAt["3"] = c.t
+	e.passiveAt["1"] = c.t
 	c.add(2 * time.Minute)
 	e.poll(ctx, e.config(), c.t, "", false)
-	if got := h.requestsTo(providers.ClaudeUsageURL); got != before+1 {
-		t.Fatalf("Claude query should run, got %d", got-before)
+	if got := queries(); got != before+1 {
+		t.Fatalf("Codex query should run, got %d", got-before)
 	}
 
 	// After 30 minutes without an active query, skipping stops.
-	e.activeAt["3"] = c.t.Add(-31 * time.Minute)
-	e.passiveAt["3"] = c.t.Add(-10 * time.Second)
-	if e.shouldSkipActive(e.config(), e.creds["3"], c.t, c.t) {
+	e.activeAt["1"] = c.t.Add(-31 * time.Minute)
+	e.passiveAt["1"] = c.t.Add(-10 * time.Second)
+	if e.shouldSkipActive(e.config(), e.creds["1"], c.t, c.t) {
 		t.Fatal("skipping must stop after passive_skip_max_minutes")
+	}
+	// A Claude account, whose quota comes only from Magpie, has no query
+	// to skip: its kept card is read in every round.
+	e.passiveAt["3"] = c.t
+	if e.shouldSkipActive(e.config(), e.creds["3"], c.t, c.t) {
+		t.Fatal("the Claude kept reading was skipped")
 	}
 }
 
+// claudeIgnitionHost is standardHost whose Claude account 3 has a 5-hour
+// window that expired a minute before c.t, and whose ignitions succeed
+// unless failFirst fails the first. After one succeeds, Magpie's kept card
+// has the window it started, read a second after it, as Magpie notes the
+// limits Claude Code reports as it answers. The response carries the
+// rate-limit headers Magpie's gateway writes, which Lamplighter ignores.
 func claudeIgnitionHost(c *clock, failFirst error) *fakeHost {
 	h := standardHost(c)
 	expired := c.t.Add(-time.Minute)
-	// The current Claude window expired a minute ago.
+	var started time.Time
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
-		if req.URL == providers.ClaudeUsageURL {
+		if req.URL == claudeKeptURL && !started.IsZero() {
+			return httpResponse{StatusCode: 200, Body: []byte(`{"read_at":"` + started.Add(time.Second).UTC().Format(time.RFC3339) +
+				`","five_hour":{"utilization":1,"resets_at":"` + started.Add(5*time.Hour).UTC().Format(time.RFC3339) + `"}}`)}
+		}
+		if req.URL == claudeKeptURL {
 			return httpResponse{StatusCode: 200, Body: []byte(`{"five_hour":{"utilization":0,"resets_at":"` + expired.UTC().Format(time.RFC3339) + `"}}`)}
 		}
 		return base(req)
@@ -343,6 +392,7 @@ func claudeIgnitionHost(c *clock, failFirst error) *fakeHost {
 		if calls == 1 && failFirst != nil {
 			return host.ModelResponse{}, failFirst
 		}
+		started = c.t
 		return host.ModelResponse{StatusCode: 200, Header: http.Header{
 			"Anthropic-Ratelimit-Unified-5h-Utilization": {"0.01"},
 			"Anthropic-Ratelimit-Unified-5h-Reset":       {strconv.FormatInt(c.t.Add(5*time.Hour).Unix(), 10)},
@@ -694,14 +744,15 @@ func TestHistoryRecordsActiveAndPassiveSamples(t *testing.T) {
 	ctx := context.Background()
 	e.poll(ctx, e.config(), c.t, "", false)
 	c.add(10 * time.Second)
-	header := func(util string) http.Header {
-		return http.Header{"Anthropic-Ratelimit-Unified-5h-Utilization": {util}, "Anthropic-Ratelimit-Unified-5h-Reset": {strconv.FormatInt(c.t.Add(3*time.Hour).Unix(), 10)}}
+	header := func(used string) http.Header {
+		return http.Header{"X-Codex-Primary-Used-Percent": {used}, "X-Codex-Primary-Window-Minutes": {"300"},
+			"X-Codex-Primary-Reset-At": {strconv.FormatInt(c.t.Add(3*time.Hour).Unix(), 10)}}
 	}
-	applyHeaders(e, ctx, "claude", "3", time.Time{}, header("0.40"))
+	applyHeaders(e, ctx, "codex", "1", time.Time{}, header("40"))
 	c.add(70 * time.Second)
-	applyHeaders(e, ctx, "claude", "3", time.Time{}, header("0.45"))
+	applyHeaders(e, ctx, "codex", "1", time.Time{}, header("45"))
 	c.add(10 * time.Second)
-	applyHeaders(e, ctx, "claude", "3", time.Time{}, header("0.50"))
+	applyHeaders(e, ctx, "codex", "1", time.Time{}, header("50"))
 	e.flushSamples(c.t, true)
 
 	resp, err := e.History(24*time.Hour, "")
@@ -709,8 +760,8 @@ func TestHistoryRecordsActiveAndPassiveSamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range resp.Series {
-		if s.Group == "claude:3:claude:main" && s.Window == quota.WindowFiveHour {
-			// Active 70%, passive 60% (within the minute of the active sample,
+		if s.Group == "codex:1:codex:main" && s.Window == quota.WindowFiveHour {
+			// Active, passive 60% (within the minute of the active sample,
 			// so held), passive 55% after a minute, passive 50% flushed.
 			last := s.Points[len(s.Points)-1]
 			if last[1] != 50 || last[2] != 1 {
@@ -719,7 +770,7 @@ func TestHistoryRecordsActiveAndPassiveSamples(t *testing.T) {
 			return
 		}
 	}
-	t.Fatalf("claude series missing: %+v", resp.Series)
+	t.Fatalf("codex series missing: %+v", resp.Series)
 }
 
 func TestHistoryFiltersWindowKindAndBucketsLongSpans(t *testing.T) {
@@ -886,7 +937,7 @@ func TestQueriesAroundResetRunOncePerReset(t *testing.T) {
 	if due, next := e.probes(c.t); len(due) != 0 || !next.Equal(reset.Add(-probeOffset)) {
 		t.Fatalf("next pre-reset query: %v %v", due, next)
 	}
-	before := h.requestsTo(providers.ClaudeUsageURL)
+	before := h.requestsTo(claudeKeptURL)
 	c.t = reset.Add(-20 * time.Second)
 	// Computing the next wake-up does not use up a due query.
 	if due, _ := e.probes(c.t); len(due) == 0 {
@@ -894,7 +945,7 @@ func TestQueriesAroundResetRunOncePerReset(t *testing.T) {
 	}
 	e.runProbes(ctx, cfg, c.t)
 	e.runProbes(ctx, cfg, c.t)
-	if got := h.requestsTo(providers.ClaudeUsageURL) - before; got != 1 {
+	if got := h.requestsTo(claudeKeptURL) - before; got != 1 {
 		t.Fatalf("want one pre-reset Claude query, got %d", got)
 	}
 
@@ -910,7 +961,7 @@ func TestQueriesAroundResetRunOncePerReset(t *testing.T) {
 	}
 	e.mu.Unlock()
 	e.runProbes(ctx, cfg, c.t)
-	if got := h.requestsTo(providers.ClaudeUsageURL) - before; got != 1 {
+	if got := h.requestsTo(claudeKeptURL) - before; got != 1 {
 		t.Fatalf("a jittered reset time must not repeat the query, got %d", got)
 	}
 
@@ -921,7 +972,7 @@ func TestQueriesAroundResetRunOncePerReset(t *testing.T) {
 	c.t = reset.Add(40 * time.Second)
 	e.runProbes(ctx, cfg, c.t)
 	e.runProbes(ctx, cfg, c.t)
-	if got := h.requestsTo(providers.ClaudeUsageURL) - before; got != 2 {
+	if got := h.requestsTo(claudeKeptURL) - before; got != 2 {
 		t.Fatalf("want one Claude query after the reset, got %d", got-1)
 	}
 	if due, next := e.probes(c.t); len(due) != 0 || next.Before(reset.Add(time.Hour)) {
@@ -1088,27 +1139,22 @@ func TestPassiveDataDoesNotAddWindowsTheUsageAPIOmits(t *testing.T) {
 	}
 }
 
-func TestPlansComeFromTheUsageResponseAndADailyProfile(t *testing.T) {
+func TestPlansComeFromTheUsageResponseAndMagpie(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 20, 10, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	usage := h.http
-	profileStatus := 500
+	claudePlan := ""
 	h.http = func(req httpRequest) httpResponse {
+		resp := usage(req)
 		switch req.URL {
 		case providers.CodexUsageURL:
-			resp := usage(req)
 			resp.Body = append([]byte(`{"plan_type":"pro",`), resp.Body[1:]...)
-			return resp
-		case providers.ClaudeProfileURL:
-			if req.Headers.Get("anthropic-beta") != "oauth-2025-04-20" || req.Headers.Get("Authorization") != "Bearer t3" {
-				t.Errorf("profile request headers %v", req.Headers)
+		case claudeKeptURL:
+			if claudePlan != "" {
+				resp.Body = append([]byte(`{"plan":"`+claudePlan+`",`), resp.Body[1:]...)
 			}
-			if profileStatus != 200 {
-				return httpResponse{StatusCode: profileStatus}
-			}
-			return httpResponse{StatusCode: 200, Body: []byte(`{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"}}`)}
 		}
-		return usage(req)
+		return resp
 	}
 	e, _ := newTestEngine(t, h, c)
 	accounts := func() map[string]AccountStatus {
@@ -1124,36 +1170,36 @@ func TestPlansComeFromTheUsageResponseAndADailyProfile(t *testing.T) {
 	if got["1"].Plan != "Pro $200" || got["1"].DefaultWeight != 10 {
 		t.Fatalf("codex plan %q weight %v", got["1"].Plan, got["1"].DefaultWeight)
 	}
-	// A failed profile request leaves the plan unknown and the quota read.
+	// A kept card without a plan leaves the plan unknown and the quota read.
 	if got["3"].Plan != "" || got["3"].DefaultWeight != 1 || got["3"].Error != "" || len(got["3"].Groups) == 0 {
-		t.Fatalf("claude account after a failed profile %+v", got["3"])
+		t.Fatalf("claude account without a plan %+v", got["3"])
 	}
-	if got["4"].Plan != "" || got["4"].DefaultWeight != 1 || h.requestsTo(providers.ClaudeProfileURL) != 1 {
-		t.Fatalf("the antigravity plan read fails; one Claude profile request, got %d", h.requestsTo(providers.ClaudeProfileURL))
-	}
-
-	profileStatus = 200
-	c.add(time.Hour)
-	e.poll(context.Background(), e.config(), c.t, "", false)
-	if n := h.requestsTo(providers.ClaudeProfileURL); n != 1 {
-		t.Fatalf("the profile is read at most once a day, got %d requests", n)
-	}
-	c.add(24 * time.Hour)
-	e.poll(context.Background(), e.config(), c.t, "", false)
-	got = accounts()
-	if n := h.requestsTo(providers.ClaudeProfileURL); n != 2 || got["3"].Plan != "Max 20x" || got["3"].DefaultWeight != 20 {
-		t.Fatalf("after a day: %d requests, plan %q weight %v", n, got["3"].Plan, got["3"].DefaultWeight)
-	}
-	if e.state.Plans["3"].Plan != "claude_max default_claude_max_20x" {
-		t.Fatalf("stored plan %+v", e.state.Plans["3"])
+	if got["4"].Plan != "" || got["4"].DefaultWeight != 1 {
+		t.Fatalf("antigravity %+v", got["4"])
 	}
 
-	// A later failure keeps the plan read before.
-	profileStatus = 500
-	c.add(25 * time.Hour)
+	// The plan Magpie names on the card, with its weight.
+	for _, c2 := range []struct {
+		raw, name string
+		weight    float64
+	}{{"ultra", "Max 20x", 20}, {"max", "Max 5x", 5}, {"pro", "Pro", 1}, {"team", "Team", 1}, {"enterprise", "Enterprise", 1}, {"student", "student", 1}} {
+		claudePlan = c2.raw
+		c.add(time.Minute)
+		e.poll(context.Background(), e.config(), c.t, "", false)
+		if got := accounts()["3"]; got.Plan != c2.name || got.DefaultWeight != c2.weight || e.state.Plans["3"].Plan != c2.raw {
+			t.Fatalf("%s: plan %q weight %v stored %+v", c2.raw, got.Plan, got.DefaultWeight, e.state.Plans["3"])
+		}
+	}
+
+	// A later card without a plan keeps the plan read before.
+	claudePlan = "ultra"
+	c.add(time.Minute)
 	e.poll(context.Background(), e.config(), c.t, "", false)
-	if n, plan := h.requestsTo(providers.ClaudeProfileURL), accounts()["3"].Plan; n != 3 || plan != "Max 20x" {
-		t.Fatalf("after a failed read: %d requests, plan %q", n, plan)
+	claudePlan = ""
+	c.add(time.Minute)
+	e.poll(context.Background(), e.config(), c.t, "", false)
+	if plan := accounts()["3"].Plan; plan != "Max 20x" {
+		t.Fatalf("after a card without a plan: %q", plan)
 	}
 
 	// The plans are read back from state.json after a restart.
@@ -1163,19 +1209,23 @@ func TestPlansComeFromTheUsageResponseAndADailyProfile(t *testing.T) {
 	if err := restarted.openStores(e.config()); err != nil {
 		t.Fatal(err)
 	}
-	if restarted.plans["3"] != "claude_max default_claude_max_20x" || restarted.plans["1"] != "pro" {
+	if restarted.plans["3"] != "ultra" || restarted.plans["1"] != "pro" {
 		t.Fatalf("plans after a restart %v", restarted.plans)
+	}
+	if n := h.requestsTo(claudeProfileURL); n != 0 {
+		t.Fatalf("%d Claude profile requests", n)
 	}
 }
 
 // planWorld is an account whose paid plan can expire: an Antigravity
 // account with Google AI Pro, whose plan Magpie's account list gives, or a
-// Claude account with Max 5x, whose plan the OAuth profile gives. The
+// Claude account with Max 5x, whose plan Magpie's kept card gives. The
 // expired Claude plan reports a fresh weekly quota and no 5-hour window;
 // Magpie reads no usage of the Antigravity account.
 type planWorld struct {
-	paid          bool
-	profileStatus int
+	paid bool
+	// noPlan leaves the plan off the Claude card.
+	noPlan bool
 }
 
 // planHost serves the Codex account and the Antigravity account "4" of
@@ -1193,31 +1243,27 @@ func planHost(c *clock, world *planWorld) *fakeHost {
 }
 
 // claudePlanHost serves the Codex account and the Claude account "3" of
-// world, whose plan the OAuth profile gives.
+// world, whose plan Magpie's kept card gives.
 func claudePlanHost(c *clock, world *planWorld) *fakeHost {
 	h := standardHost(c)
 	h.auths = []authEntry{h.auths[0], h.auths[3]}
 	weeklyReset := c.t.Add(40 * time.Hour)
 	usage := h.http
 	h.http = func(req httpRequest) httpResponse {
-		switch req.URL {
-		case providers.ClaudeProfileURL:
-			if world.profileStatus != 0 {
-				return httpResponse{StatusCode: world.profileStatus}
-			}
-			if world.paid {
-				return httpResponse{StatusCode: 200, Body: []byte(`{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_5x"}}`)}
-			}
-			return httpResponse{StatusCode: 200, Body: []byte(`{"organization":{"organization_type":"claude_pro"}}`)}
-		case providers.ClaudeUsageURL:
-			body := `{"five_hour":{"utilization":0,"resets_at":"` + c.t.Add(2*time.Hour).UTC().Format(time.RFC3339) + `"},` +
-				`"seven_day":{"utilization":60,"resets_at":"` + weeklyReset.UTC().Format(time.RFC3339) + `"}}`
-			if !world.paid {
-				body = `{"seven_day":{"utilization":0,"resets_at":"` + c.t.Add(7*24*time.Hour).UTC().Format(time.RFC3339) + `"}}`
-			}
-			return httpResponse{StatusCode: 200, Body: []byte(body)}
+		if req.URL != claudeKeptURL {
+			return usage(req)
 		}
-		return usage(req)
+		plan := `"plan":"max",`
+		body := `{"five_hour":{"utilization":0,"resets_at":"` + c.t.Add(2*time.Hour).UTC().Format(time.RFC3339) + `"},` +
+			`"seven_day":{"utilization":60,"resets_at":"` + weeklyReset.UTC().Format(time.RFC3339) + `"}}`
+		if !world.paid {
+			plan = `"plan":"pro",`
+			body = `{"seven_day":{"utilization":0,"resets_at":"` + c.t.Add(7*24*time.Hour).UTC().Format(time.RFC3339) + `"}}`
+		}
+		if world.noPlan {
+			plan = ""
+		}
+		return httpResponse{StatusCode: 200, Body: []byte("{" + plan + body[1:])}
 	}
 	return h
 }
@@ -1326,40 +1372,39 @@ func TestPlanChangeIsNotifiedInsteadOfQuotaAlerts(t *testing.T) {
 	}
 }
 
-func TestPlanIsRecheckedAfterARestartAndAFailedRead(t *testing.T) {
+// The Claude plan comes with the kept card that shows the quota of the new
+// plan, so the change is notified instead of a quota alert, after a
+// restart too.
+func TestClaudePlanChangeComesWithTheKeptCard(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 22, 15, 0, 0, 0, shanghai)}
 	world := &planWorld{paid: true}
 	h := claudePlanHost(c, world)
 	claudePlan := func(e *Engine) string { return planOf(e, "3") }
 	e, _ := newTestEngine(t, h, c)
 	e.poll(context.Background(), e.config(), c.t, "", false)
+	if claudePlan(e) != "Max 5x" {
+		t.Fatalf("plan %q", claudePlan(e))
+	}
 	e.dirty = true
 	e.saveState()
 
-	// The plan expires while the plugin is stopped, and the first plan read
-	// after the restart fails. The quota alerts wait for the plan.
+	// The plan expires while the plugin is stopped.
 	world.paid = false
-	world.profileStatus = 503
 	c.add(time.Hour)
 	e, _ = newTestEngineIn(t, h, c, e.defaultDataDir)
 	sender := &switchSender{}
 	e.alerts.Sender = sender
 	e.poll(context.Background(), e.config(), c.t, "", false)
-	if got := sender.titles(); claudePlan(e) != "Max 5x" || len(got) != 0 || h.requestsTo(providers.ClaudeProfileURL) != 2 {
+	if got := sender.titles(); claudePlan(e) != "Pro" || len(got) != 1 || got[0] != "🎫 Claude · 套餐 Max 5x → Pro" {
 		t.Fatalf("after the restart: plan %q, sent %v", claudePlan(e), got)
 	}
-
-	// The plan is read with every query until it changes.
-	world.profileStatus = 0
 	c.add(5 * time.Minute)
 	e.poll(context.Background(), e.config(), c.t, "", false)
-	if got := sender.titles(); claudePlan(e) != "Pro" || len(got) != 1 || got[0] != "🎫 Claude · 套餐 Max 5x → Pro" {
-		t.Fatalf("plan %q, sent %v", claudePlan(e), got)
+	if got := sender.titles(); len(got) != 0 {
+		t.Fatalf("sent %v", got)
 	}
-	c.add(5 * time.Minute)
-	e.poll(context.Background(), e.config(), c.t, "", false)
-	if n := h.requestsTo(providers.ClaudeProfileURL); n != 3 {
-		t.Fatalf("%d plan reads after the change was seen", n)
+	if n := h.requestsTo(claudeProfileURL); n != 0 {
+		t.Fatalf("%d Claude profile requests", n)
 	}
 }
 
@@ -1401,7 +1446,7 @@ func TestPlanNoticeIsCancelledByAChangeBackAndDroppedAfterAnHour(t *testing.T) {
 
 func TestQuotaAlertsResumeWhenThePlanCannotBeRead(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 22, 15, 0, 0, 0, shanghai)}
-	world := &planWorld{paid: true}
+	world := &planWorld{paid: true, noPlan: true}
 	h := claudePlanHost(c, world)
 	claudePlan := func(e *Engine) string { return planOf(e, "3") }
 	e, _ := newTestEngine(t, h, c)
@@ -1412,53 +1457,11 @@ func TestQuotaAlertsResumeWhenThePlanCannotBeRead(t *testing.T) {
 		e.poll(context.Background(), e.config(), c.t, "", false)
 	}
 
-	// Without a plan read before, a failed recheck does not hold the alerts.
-	world.profileStatus = 503
+	// Without a plan on the card, the quota alerts go as usual.
 	poll()
 	world.paid = false
 	poll()
 	if got := sender.titles(); claudePlan(e) != "" || len(got) != 1 || !strings.Contains(got[0], "已恢复") {
 		t.Fatalf("without a plan: plan %q, sent %v", claudePlan(e), got)
-	}
-}
-
-func TestPlanIsReadSoonAfterARecheckThatKeptFailing(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 22, 15, 0, 0, 0, shanghai)}
-	world := &planWorld{paid: true}
-	h := claudePlanHost(c, world)
-	claudePlan := func(e *Engine) string { return planOf(e, "3") }
-	e, _ := newTestEngine(t, h, c)
-	sender := &switchSender{}
-	e.alerts.Sender = sender
-	poll := func() {
-		c.add(5 * time.Minute)
-		e.poll(context.Background(), e.config(), c.t, "", false)
-	}
-	poll()
-
-	// The plan cannot be read for the whole recheck. The alerts wait for it
-	// until the recheck ends, and then compare with the old baselines.
-	world.paid = false
-	world.profileStatus = 503
-	end := c.t.Add(5*time.Minute + planRecheckPeriod)
-	for c.t.Add(5 * time.Minute).Before(end) {
-		poll()
-		if got := sender.titles(); len(got) != 0 {
-			t.Fatalf("during the recheck at %s: sent %v", c.t, got)
-		}
-	}
-	poll()
-	if got := sender.titles(); claudePlan(e) != "Max 5x" || len(got) != 1 || !strings.Contains(got[0], "已恢复") {
-		t.Fatalf("after the recheck: plan %q, sent %v", claudePlan(e), got)
-	}
-
-	// The plan is read again within planRetryPeriod of the last failure.
-	world.profileStatus = 0
-	reads := h.requestsTo(providers.ClaudeProfileURL)
-	for i := 0; i < 3 && claudePlan(e) == "Max 5x"; i++ {
-		poll()
-	}
-	if got := sender.titles(); claudePlan(e) != "Pro" || h.requestsTo(providers.ClaudeProfileURL) != reads+1 || len(got) != 1 || got[0] != "🎫 Claude · 套餐 Max 5x → Pro" {
-		t.Fatalf("after the retry: plan %q, sent %v", claudePlan(e), got)
 	}
 }

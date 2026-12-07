@@ -30,12 +30,15 @@ const (
 
 // keptQuota is one card of GET /v1/magpie/quotas (provider.Quota).
 type keptQuota struct {
-	Provider string       `json:"provider"`
-	Kind     string       `json:"kind"`
-	User     string       `json:"user"`
-	From     string       `json:"from"`
-	Windows  []keptWindow `json:"windows"`
-	ReadAt   *time.Time   `json:"readAt"`
+	Provider string `json:"provider"`
+	Kind     string `json:"kind"`
+	User     string `json:"user"`
+	From     string `json:"from"`
+	// Plan is the account's plan as Magpie names it, such as "max" for
+	// a Claude account (claudePlanShown).
+	Plan    string       `json:"plan"`
+	Windows []keptWindow `json:"windows"`
+	ReadAt  *time.Time   `json:"readAt"`
 	// AsOf is set on an earlier reading kept in place of one that failed,
 	// with ReadError or ReadDeferred; Error is why the reading failed
 	// when none is kept.
@@ -62,7 +65,7 @@ type keptWindow struct {
 }
 
 // KeptQuotas returns Magpie's last readings of the Codex and Claude
-// accounts that are switched on. A card that does not decode or convert is
+// accounts that are switched on, with the plan each card names. A card that does not decode or convert is
 // logged and left out; the other cards are returned. The call, with the
 // account list it reads, ends within keptTimeout.
 func (h *Host) KeptQuotas(ctx context.Context) ([]host.KeptQuota, error) {
@@ -229,19 +232,34 @@ func (h *Host) noteCardError(pin string, err error) {
 }
 
 // keptOf converts the card q of the account pin into a KeptQuota; ok is
-// false for a card without a reading time or windows Lamplighter reads,
-// and for a card of a provider other than Codex and Claude: Magpie reads
+// false for a card of a provider other than Codex and Claude: Magpie reads
 // no usage of the Antigravity providers (providers.UsageWithheld), and a
 // card an older Magpie still gives is not read either. A window that
 // tells its reset only in seconds (ResetSecs) is placed from at, the time
-// of the answer.
+// of the answer. The KeptQuota carries the card's plan, and is Unreadable
+// with the card's reason when the card says that Magpie's last attempt to
+// read the account failed (readError, error).
+//
+// A card without a reading time or windows Lamplighter reads is no
+// KeptQuota (ok false), unless it is Unreadable: then it is one without
+// groups, which tells that Magpie has no reading it stands by. Magpie
+// gives such a card for an account it never read, and for one whose
+// sign-in Claude refused, whose earlier reading it no longer shows. A
+// Claude card with a reading time, no failure and no window Lamplighter
+// reads, such as one with only a weekly window of a model Lamplighter
+// does not know, is a KeptQuota without groups: a reading that the
+// account has none of its windows.
 func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, err error) {
+	if q.Provider != "codex" && q.Provider != "claude" {
+		return host.KeptQuota{}, false, nil
+	}
+	unreadable := host.KeptQuota{Pin: pin, Plan: strings.TrimSpace(q.Plan), Unreadable: true, Reason: cardReason(q)}
 	readAt := q.ReadAt
 	if readAt == nil {
 		readAt = q.AsOf
 	}
 	if readAt == nil || readAt.IsZero() {
-		return host.KeptQuota{}, false, nil
+		return unreadable, unreadable.Reason != "", nil
 	}
 	ws := make([]keptWindow, len(q.Windows))
 	for i, w := range q.Windows {
@@ -252,32 +270,59 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 		ws[i] = w
 	}
 	var groups []quota.RawGroup
-	switch q.Provider {
-	case "codex":
+	if q.Provider == "codex" {
 		groups, err = keptCodex(ws)
-	case "claude":
+	} else {
 		groups, err = keptClaude(ws)
-	default:
-		return host.KeptQuota{}, false, nil
 	}
-	if err != nil || len(groups) == 0 {
+	if err != nil {
 		return host.KeptQuota{}, false, err
 	}
-	return host.KeptQuota{Pin: pin, Groups: groups, ReadAt: readAt.UTC()}, true, nil
+	reason := cardReason(q)
+	if len(groups) == 0 && (q.Provider != "claude" || reason != "") {
+		return unreadable, unreadable.Reason != "", nil
+	}
+	return host.KeptQuota{Pin: pin, Groups: groups, ReadAt: readAt.UTC(), Plan: strings.TrimSpace(q.Plan),
+		Unreadable: reason != "", Reason: reason}, true, nil
+}
+
+// cardReason is why Magpie's last attempt to read the account of q failed,
+// fit to show (shortReason); "" when it did not fail. A reading put off
+// is no failure: readDeferred, or an error that starts with "not read
+// yet", as Magpie words a reading it has not made (readDeferred in its
+// internal/provider/quota_last.go), such as that of a saved Claude account
+// before its card is refreshed.
+func cardReason(q keptQuota) string {
+	switch {
+	case q.ReadError != "" && !q.ReadDeferred && !notReadYet(q.ReadError):
+		return shortReason(q.ReadError)
+	case q.Error != "" && !notReadYet(q.Error):
+		return shortReason(q.Error)
+	}
+	return ""
+}
+
+// notReadYet reports whether err is Magpie's word for a reading it has not
+// made.
+func notReadYet(err string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(err)), "not read yet")
 }
 
 // counted is whether w is a reading of a share used: not a text row, an
-// unlimited allowance, another lane or a wallet, and not the 5-hour
-// window Magpie shows for a Claude account that has not started one (no
-// reset, nothing used), which the usage API leaves out.
-func counted(w keptWindow) (bool, error) {
+// unlimited allowance, another lane or a wallet. A window with no reset
+// and nothing used counts only with idle: for Claude it is a window that
+// has not started, or whose cycle Magpie found renewed since its reading
+// (elapsed in Magpie's internal/provider/subscription_usage.go), and
+// tells that the whole quota is there; for Codex, whose usage API always
+// gives a reset, it is left out.
+func counted(w keptWindow, idle bool) (bool, error) {
 	if w.Text || w.Unlimited || w.Lane != "" || w.Balance != nil {
 		return false, nil
 	}
 	if w.Used == nil {
 		return false, fmt.Errorf("%w: %s has no used", host.ErrFormat, windowName(w.Name))
 	}
-	return w.ResetsAt != nil || *w.Used != 0, nil
+	return idle || w.ResetsAt != nil || *w.Used != 0, nil
 }
 
 // windowName names the window called name in an error: by its name when
@@ -316,7 +361,7 @@ var codexSpan = regexp.MustCompile(`^(\d+) (hours|days)$`)
 func keptCodex(ws []keptWindow) ([]quota.RawGroup, error) {
 	group := quota.RawGroup{Key: "codex:main", SourceLabel: providers.Title("codex")}
 	for _, w := range ws {
-		ok, err := counted(w)
+		ok, err := counted(w, false)
 		if err != nil {
 			return nil, err
 		}
@@ -343,8 +388,8 @@ func keptCodex(ws []keptWindow) ([]quota.RawGroup, error) {
 }
 
 // claudeKept maps the window names Magpie gives a Claude account
-// (claudeKinds in internal/provider/claude_limits.go) to the groups and
-// windows of the Claude Fetch.
+// (claudeKinds in internal/provider/claude_limits.go) to Lamplighter's
+// groups and windows.
 var claudeKept = map[string]struct {
 	group, source, id, label string
 	period                   time.Duration
@@ -356,13 +401,15 @@ var claudeKept = map[string]struct {
 	"7 days · fable":  {providers.FableGroupKey, "Fable", quota.WindowFable, quota.LabelFable, quota.SevenDays},
 }
 
-// keptClaude converts a Claude card into the groups of the Claude Fetch.
-// Windows of other names, such as "Extra usage", are left out.
+// keptClaude converts a Claude card into its groups. Windows of other
+// names, such as "Extra usage", are left out. A window with no reset and
+// nothing used, such as the 5-hour window Magpie shows for an account that
+// has not started one, is full: its remaining is 100 with no reset.
 func keptClaude(ws []keptWindow) ([]quota.RawGroup, error) {
 	var groups []quota.RawGroup
 	index := map[string]int{}
 	for _, w := range ws {
-		ok, err := counted(w)
+		ok, err := counted(w, true)
 		if err != nil {
 			return nil, err
 		}
@@ -382,7 +429,7 @@ func keptClaude(ws []keptWindow) ([]quota.RawGroup, error) {
 }
 
 // Minimum time between two quota refreshes of one account. A Claude
-// refresh runs Claude Code's /usage; the others ask the vendor once.
+// refresh can run Claude Code's /usage; the others ask the vendor once.
 const (
 	claudeRefreshGap = 10 * time.Minute
 	refreshGap       = time.Minute
@@ -417,6 +464,7 @@ type cardState struct {
 	Kind     string     `json:"kind"`
 	User     string     `json:"user"`
 	From     string     `json:"from"`
+	Plan     string     `json:"plan"`
 	ReadAt   *time.Time `json:"readAt"`
 	// AsOf is when a reading kept in place of one that failed was read.
 	AsOf *time.Time `json:"asOf"`
@@ -438,6 +486,14 @@ func (c cardState) at() *time.Time {
 		return c.AsOf
 	}
 	return nil
+}
+
+// stillFresh reports whether the card is a reading younger than age with
+// no failure of the last reading (cardReason).
+func (c cardState) stillFresh(age time.Duration) bool {
+	at := c.at()
+	failed := cardReason(keptQuota{ReadDeferred: c.ReadDeferred, ReadError: c.ReadError, Error: c.Error}) != ""
+	return at != nil && !failed && now().Sub(*at) < age
 }
 
 // cardIndex is the index of the subscription card of a among cards, -1
@@ -545,10 +601,25 @@ func (h *Host) RefreshQuota(caller context.Context, pin string) error {
 // before it does not shorten the refresh. Both also end with caller.
 //
 // It refuses within claudeRefreshGap (Claude) or refreshGap (others) of
-// the last refresh sent for the same account, whatever its result. A call
-// that fails or whose caller has ended before the refresh is sent does
-// not count.
-func (h *Host) RefreshKept(caller context.Context, pin string) (host.KeptQuota, bool, error) {
+// the last refresh sent for the same account, whatever its result,
+// counted from right before the refresh is sent, after the caller's
+// host.BeforeSend if it has one. A call that fails before the refresh is
+// sent does not count, and its error wraps host.ErrRefreshUnsent: also
+// when host.BeforeSend returns an error, or the caller with it has ended
+// by then.
+//
+// A caller with host.WithStaleAge, the engine's scheduled refresh, has no
+// refresh sent when the account's kept card read before it is a reading
+// younger than that age without an error (stillFresh): Magpie has read
+// the account since the caller decided to refresh it. The call then fails
+// with host.ErrRefreshNotDue before host.BeforeSend.
+func (h *Host) RefreshKept(caller context.Context, pin string) (_ host.KeptQuota, _ bool, err error) {
+	sent := false
+	defer func() {
+		if err != nil && !sent {
+			err = unsentError{err}
+		}
+	}()
 	look, cancelLook := context.WithTimeout(caller, refreshLookTimeout)
 	defer cancelLook()
 	route := http.MethodPost + " " + refreshPath
@@ -576,7 +647,7 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (host.KeptQuota, 
 	case providers.UsageWithheld(a.Provider):
 		return host.KeptQuota{}, false, &host.Error{Method: route, Code: codeUsageWithheld, Message: "Magpie 不读取这个账号的额度"}
 	}
-	if err := h.refreshAllowed(a, false); err != nil {
+	if _, err := h.refreshAllowed(a, false); err != nil {
 		return host.KeptQuota{}, false, err
 	}
 	var kept struct {
@@ -593,19 +664,40 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (host.KeptQuota, 
 	keptCards, bad := decodeCards[cardState](*kept.Data)
 	h.noteBadCards(listed, bad)
 	var before *time.Time
-	if i := cardIndex(keptCards, a); i >= 0 {
-		before = keptCards[i].at()
+	ki := cardIndex(keptCards, a)
+	if ki >= 0 {
+		before = keptCards[ki].at()
 	}
 	cancelLook()
+	if age := host.StaleAge(caller); age > 0 && ki >= 0 && keptCards[ki].stillFresh(age) {
+		return host.KeptQuota{}, false, fmt.Errorf("%s: %w", route, host.ErrRefreshNotDue)
+	}
 	// A caller that has ended sends no refresh, which would start the
 	// account's gap for nothing.
 	if caller.Err() != nil {
 		return host.KeptQuota{}, false, fmt.Errorf("%s: %w", route, ended(caller))
 	}
 	// Checked again: another call may have sent a refresh meanwhile.
-	if err := h.refreshAllowed(a, true); err != nil {
+	last, err := h.refreshAllowed(a, true)
+	if err != nil {
 		return host.KeptQuota{}, false, err
 	}
+	// A caller with host.BeforeSend records the refresh as sent now,
+	// before the answer, which can take as long as Claude Code's /usage.
+	// A caller without it, such as for a Codex account, sends the refresh
+	// at once, as refreshAllowed recorded it.
+	if host.HasBeforeSend(caller) {
+		if err := host.BeforeSend(caller); err != nil {
+			h.unsend(a.Pin, last)
+			return host.KeptQuota{}, false, err
+		}
+		if caller.Err() != nil {
+			h.unsend(a.Pin, last)
+			return host.KeptQuota{}, false, fmt.Errorf("%s: %w", route, ended(caller))
+		}
+		h.markSent(a.Pin)
+	}
+	sent = true
 	ctx, cancel := context.WithTimeout(caller, refreshTimeout)
 	defer cancel()
 	query := url.Values{"provider": {a.Provider}, "user": {a.User}}
@@ -650,13 +742,21 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (host.KeptQuota, 
 		return k, usable, &host.Error{Method: route, Code: codeRefreshStale, Message: stale}
 	case !usable:
 		// Magpie read the account again, but its card has no window
-		// Lamplighter reads, such as a Claude account none of whose
-		// windows has started. Its kept quota has
-		// no newer reading either, so the refresh brought none to apply.
+		// Lamplighter reads, such as a card whose windows are all text
+		// rows or another lane. Its kept quota has no newer reading
+		// either, so the refresh brought none to apply.
 		return host.KeptQuota{}, false, fmt.Errorf("%s: %s: %w: %s", route, a.Pin, host.ErrFormat, errNoWindows)
 	}
 	return k, true, nil
 }
+
+// unsentError is the error of a RefreshKept that failed before it sent the
+// refresh: its text is err's, and it wraps both err and
+// host.ErrRefreshUnsent.
+type unsentError struct{ err error }
+
+func (u unsentError) Error() string   { return u.err.Error() }
+func (u unsentError) Unwrap() []error { return []error{u.err, host.ErrRefreshUnsent} }
 
 // errNoWindows is why a new card that converts to no KeptQuota is no
 // refresh: it has no window Lamplighter reads.
@@ -723,33 +823,55 @@ type refreshedCard struct {
 // kept converts c, the card of the account pin, as keptOf does with at
 // the time of the answer.
 func (c refreshedCard) kept(pin string, at time.Time) (host.KeptQuota, bool, error) {
-	return keptOf(keptQuota{Provider: c.Provider, Kind: "subscription", User: c.User, Windows: c.Windows, ReadAt: c.ReadAt,
+	return keptOf(keptQuota{Provider: c.Provider, Kind: "subscription", User: c.User, Plan: c.Plan, Windows: c.Windows, ReadAt: c.ReadAt,
 		AsOf: c.AsOf, ReadDeferred: c.ReadDeferred, ReadError: c.ReadError, Error: c.Error}, pin, at)
 }
 
 // refreshAllowed returns ErrRefreshLimited when a refresh of a was sent
 // within its gap (claudeRefreshGap or refreshGap). With send, an allowed
-// refresh is recorded as sent now.
-func (h *Host) refreshAllowed(a listedAccount, send bool) error {
+// refresh is recorded as sent now, until markSent records it again right
+// before it is sent, or unsend takes it back; last is the refresh recorded
+// before, zero for none.
+func (h *Host) refreshAllowed(a listedAccount, send bool) (last time.Time, err error) {
 	gap := refreshGap
 	if a.Provider == "claude" {
 		gap = claudeRefreshGap
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	last := h.refreshed[a.Pin]
+	last = h.refreshed[a.Pin]
 	at := now()
 	if !last.IsZero() && at.Sub(last) < gap {
-		return fmt.Errorf("%w：%s 在 %s 后才能再次刷新", ErrRefreshLimited, a.Pin, (gap - at.Sub(last)).Round(time.Second))
+		return last, fmt.Errorf("%w：%s 在 %s 后才能再次刷新", ErrRefreshLimited, a.Pin, (gap - at.Sub(last)).Round(time.Second))
 	}
 	if !send {
-		return nil
+		return last, nil
 	}
 	if h.refreshed == nil {
 		h.refreshed = map[string]time.Time{}
 	}
 	h.refreshed[a.Pin] = at
-	return nil
+	return last, nil
+}
+
+// markSent records the refresh of the account pin as sent now.
+func (h *Host) markSent(pin string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.refreshed[pin] = now()
+}
+
+// unsend takes back the refresh of the account pin that refreshAllowed
+// recorded, which was not sent: last, the refresh recorded before it,
+// counts again.
+func (h *Host) unsend(pin string, last time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if last.IsZero() {
+		delete(h.refreshed, pin)
+	} else {
+		h.refreshed[pin] = last
+	}
 }
 
 // refreshError is err of a RefreshQuota request, as codeGatewayUnavailable

@@ -56,7 +56,7 @@ npm 上的 Trusted Publisher 设置要写仓库 `PosvdM/magpie-lamplighter` 和�
 ## 修改约定
 
 - 读取 Magpie 的内部文件（如 `logins.json`）时，格式与预期不符要返回包装 `host.ErrFormat` 的错误，不猜测字段；对照 Magpie 最新源码中的 `internal/provider` 编写。
-- 不刷新 Claude 和 Codex 的 token，原因见[与 Magpie 的接口](./architecture.md#与-magpie-的接口)。
+- 不刷新 Codex 的 token，原因见[与 Magpie 的接口](./architecture.md#与-magpie-的接口)。不读取 Claude 的凭证，也不向 Anthropic 发请求：Claude 的额度和套餐只从 Magpie 读取，见[额度记录](./architecture.md#额度记录)。`no_anthropic_test.go` 检查发布的源码和文档中没有 Anthropic 的地址、OAuth 接口和请求头、Claude Code 的 User-Agent 和 Claude 凭证的文件名，新增这类文字会让测试失败。
 - 增加、删除 MCP 工具或修改工具参数时，同步修改 `npm/tools.js`；修改 `main.go` 中 `-listen` 的默认端口时，同步修改 `npm/lamplighter.js`、`npm/page/open.js` 和 `package.json` 的 `magpie` 字段。`npm/test/` 中的测试会检查这两处是否一致。
 - 修改数据目录的取值规则（`internal/config/store.go` 的 `DataDir`）或令牌文件名（`main.go` 的 `tokenFile`）时，同步修改 `npm/lamplighter.js` 的 `dataDir` 和 `TOKEN_FILE`：外壳按同样的规则找到 `api-token`，见[插件外壳](./architecture.md#插件外壳)。
 - Bun 入口传给程序的环境变量（`MAGPIE_CONFIG_DIR`，以及从 `MAGPIE_*_PROXY` 映射回来的代理）及其原因见[插件外壳](./architecture.md#插件外壳)；修改前对照 Magpie 源码 `internal/plugin/host.go` 的 `hostEnv` 和 `host.js` 的 `proxied`。

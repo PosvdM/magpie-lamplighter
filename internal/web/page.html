@@ -270,7 +270,7 @@
             <label><span data-i18n="passive_skip">被动数据跳过窗口（秒）</span><input name="passive_skip_seconds" type="number" min="0" step="10"></label>
             <label><span data-i18n="passive_skip_max">最多连续跳过（分钟）</span><input name="passive_skip_max_minutes" type="number" min="0" step="5"></label>
           </div>
-          <p class="hint" data-i18n="passive_skip_hint">整点前这段时间内已有被动数据的账号跳过本轮主动查询；设为 0 则每轮都主动查询。</p>
+          <p class="hint" data-i18n="passive_skip_hint">整点前这段时间内已有被动数据的 Codex 账号跳过本轮主动查询；设为 0 则每轮都主动查询。Claude 的额度只从 Magpie 读取，读数超过 6 小时没有更新时请 Magpie 重新读取。</p>
         </fieldset>
         <fieldset>
           <legend><span>Did Codex Reset</span></legend>

@@ -15,7 +15,6 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/failure"
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/ignite"
-	"github.com/PosvdM/magpie-lamplighter/internal/providers"
 )
 
 // ledgerHost is a gateway that keeps track of the streams it opened and
@@ -132,7 +131,7 @@ func newLedgerEngine(t *testing.T) (*Engine, *ledgerHost, target, *int) {
 	queried := new(int)
 	query := base.http
 	base.http = func(req httpRequest) httpResponse {
-		if req.URL == providers.ClaudeUsageURL {
+		if req.URL == claudeKeptURL {
 			*queried++
 			if n := h.openStreams(); n != 0 {
 				t.Errorf("confirmation queried with %d streams open", n)
@@ -274,7 +273,7 @@ func TestExitDoesNotCountAsIgnitionFailure(t *testing.T) {
 				h.onClose = func() { sent.Store(true) }
 				query := h.fakeHost.http
 				h.fakeHost.http = func(req httpRequest) httpResponse {
-					if sent.Load() && req.URL == providers.ClaudeUsageURL {
+					if sent.Load() && req.URL == claudeKeptURL {
 						e.Cancel()
 						return httpResponse{StatusCode: http.StatusBadGateway}
 					}

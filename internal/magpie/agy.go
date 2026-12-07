@@ -292,15 +292,15 @@ func agyFingerprint(s agyStored) string {
 // agy-cli account's requests with whichever Google account its agy is
 // signed in to; the sign-in is read from local files alone and must be
 // the account's (agyFile.belongs). Codex and Claude requests use the
-// account's own credential, which needs no check: they return "" and nil.
-// Any error means the account is not confirmed.
+// account's own sign-in, which needs no check: they return "" and nil
+// without reading any file. Any error means the account is not confirmed.
 func (h *Host) ConfirmIdentity(_ context.Context, account host.Account) (string, error) {
-	provider, l, err := h.accountLogin(account)
+	if accountProvider(account) != agyCLI {
+		return "", nil
+	}
+	_, l, err := h.accountLogin(account)
 	if err != nil {
 		return "", err
-	}
-	if provider != agyCLI {
-		return "", nil
 	}
 	s, err := h.agySignIn(l)
 	if err != nil {

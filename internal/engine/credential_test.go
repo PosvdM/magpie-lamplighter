@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +60,49 @@ func messagesOf(sender *fakeSender, kind string) []notify.Message {
 	return out
 }
 
+func codexTarget(t *testing.T, e *Engine) target {
+	t.Helper()
+	for _, candidate := range e.collectTargets(e.config()) {
+		if candidate.group.Provider == "codex" {
+			return candidate
+		}
+	}
+	t.Fatal("missing Codex target")
+	return target{}
+}
+
+// codexHost is standardHost with only the Codex account "1": the tests of
+// credential problems use it, as Lamplighter reads no Claude credential
+// and queries no Claude vendor.
+func codexHost(c *clock) *fakeHost {
+	h := standardHost(c)
+	h.auths = h.auths[:1]
+	return h
+}
+
+// codexIgnitionHost is codexHost with the 5-hour window of account "1"
+// ended a minute ago; an ignition answers the headers of a new window.
+func codexIgnitionHost(c *clock) *fakeHost {
+	h := codexHost(c)
+	ended := c.t.Add(-time.Minute).Unix()
+	base := h.http
+	h.http = func(req httpRequest) httpResponse {
+		if req.URL == providers.CodexUsageURL {
+			return httpResponse{StatusCode: 200, Body: []byte(`{"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":` +
+				strconv.FormatInt(ended, 10) + `}}}`)}
+		}
+		return base(req)
+	}
+	h.execute = func(req host.ModelRequest) (host.ModelResponse, error) {
+		return host.ModelResponse{StatusCode: 200, Header: http.Header{
+			"X-Codex-Primary-Used-Percent":        {"1"},
+			"X-Codex-Primary-Window-Minutes":      {"300"},
+			"X-Codex-Primary-Reset-After-Seconds": {"18000"},
+		}}, nil
+	}
+	return h
+}
+
 func claudeTarget(t *testing.T, e *Engine) target {
 	t.Helper()
 	for _, candidate := range e.collectTargets(e.config()) {
@@ -71,8 +116,8 @@ func claudeTarget(t *testing.T, e *Engine) target {
 
 func TestSuspendedAccountPausesIgnitionUntilTheCredentialChanges(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 7, 0, 0, 0, shanghai)}
-	h := claudeIgnitionHost(c, nil)
-	h.files["3"] = `{"access_token":"t3","refresh_token":"r3"}`
+	h := codexIgnitionHost(c)
+	h.files["1"] = `{"access_token":"t1","refresh_token":"r1"}`
 	fail := true
 	success := h.execute
 	h.execute = func(req host.ModelRequest) (host.ModelResponse, error) {
@@ -84,7 +129,7 @@ func TestSuspendedAccountPausesIgnitionUntilTheCredentialChanges(t *testing.T) {
 	e, sender := newTestEngine(t, h, c)
 	ctx := context.Background()
 	cfg := e.config()
-	cfg.Providers["codex"] = config.Provider{}
+	cfg.Providers["claude"] = config.Provider{}
 	e.Configure(cfg, nil)
 	e.poll(ctx, cfg, c.t, "", false)
 	e.performDue(ctx, cfg)
@@ -96,7 +141,7 @@ func TestSuspendedAccountPausesIgnitionUntilTheCredentialChanges(t *testing.T) {
 		t.Fatalf("want one suspension notification, got %+v", sender.sent)
 	}
 	msg := suspended[0]
-	if msg.Title != "⛔ Claude 账号已停用" || !strings.HasPrefix(msg.Body, "403 · TOS_VIOLATION · 账号已被停用，需要申诉\n") ||
+	if msg.Title != "⛔ GPT 账号已停用" || !strings.HasPrefix(msg.Body, "403 · TOS_VIOLATION · 账号已被停用，需要申诉\n") ||
 		!strings.Contains(msg.Body, "申诉：https://forms.gle/hGzM9MEUv2azZsrb9") || strings.Contains(msg.Body, "{") {
 		t.Fatalf("message %+v", msg)
 	}
@@ -124,7 +169,7 @@ func TestSuspendedAccountPausesIgnitionUntilTheCredentialChanges(t *testing.T) {
 	// new login.
 	for day := 1; day <= 2; day++ {
 		c.t = time.Date(2026, 11, 16+day, 7, 0, 0, 0, shanghai)
-		h.files["3"] = `{"access_token":"t3-` + c.t.Format("0102") + `","refresh_token":"r3","tos_appeal_url":"x"}`
+		h.files["1"] = `{"access_token":"t1-` + c.t.Format("0102") + `","refresh_token":"r1","tos_appeal_url":"x"}`
 		e.poll(ctx, cfg, c.t, "", false)
 		e.performDue(ctx, cfg)
 	}
@@ -133,14 +178,14 @@ func TestSuspendedAccountPausesIgnitionUntilTheCredentialChanges(t *testing.T) {
 	}
 	e.refreshTargets(cfg)
 	for _, view := range e.Status().Targets {
-		if view.Provider == "claude" && !view.NextDue.IsZero() {
+		if view.Provider == "codex" && !view.NextDue.IsZero() {
 			t.Fatalf("a blocked target has no next ignition: %+v", view)
 		}
 	}
 
 	// A new login lets ignition try again; the same problem is not
 	// notified twice.
-	h.files["3"] = `{"access_token":"t3-new","refresh_token":"r3-new"}`
+	h.files["1"] = `{"access_token":"t1-new","refresh_token":"r1-new"}`
 	e.poll(ctx, cfg, c.t, "", false)
 	e.performDue(ctx, cfg)
 	if len(h.executed) != 2 || len(sender.sent) != 1 || len(eventsOf(e, "credential_invalid")) != 1 {
@@ -153,28 +198,28 @@ func TestSuspendedAccountPausesIgnitionUntilTheCredentialChanges(t *testing.T) {
 
 	// After the appeal, a manual ignition succeeds and ends the pause.
 	fail = false
-	if err := e.igniteTarget(ctx, cfg, claudeTarget(t, e), true); err != nil {
+	if err := e.igniteTarget(ctx, cfg, codexTarget(t, e), true); err != nil {
 		t.Fatal(err)
 	}
 	restored := messagesOf(sender, notify.KindCredentialOK)
-	if len(restored) != 1 || restored[0].Title != "✅ Claude 凭证已恢复" || e.credentialBlocked("3") {
+	if len(restored) != 1 || restored[0].Title != "✅ GPT 凭证已恢复" || e.credentialBlocked("1") {
 		t.Fatalf("restored %+v", sender.sent)
 	}
 	if ev := eventsOf(e, "credential_restored"); len(ev) != 1 || ev[0].Params["source"] != "ignite" || ev[0].Level != "info" {
 		t.Fatalf("restored events %+v", ev)
 	}
-	if _, ok := e.state.Credentials["3"]; ok {
-		t.Fatalf("state kept after recovery: %+v", e.state.Credentials["3"])
+	if _, ok := e.state.Credentials["1"]; ok {
+		t.Fatalf("state kept after recovery: %+v", e.state.Credentials["1"])
 	}
 }
 
 func TestRejectedQueryNotifiesOnceAfterItLasts(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 7, 0, 0, 0, shanghai)}
-	h := standardHost(c)
+	h := codexHost(c)
 	rejected := true
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
-		if req.URL == providers.ClaudeUsageURL && rejected {
+		if req.URL == providers.CodexUsageURL && rejected {
 			return httpResponse{StatusCode: 401, Body: []byte(`{"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}`)}
 		}
 		return base(req)
@@ -183,7 +228,7 @@ func TestRejectedQueryNotifiesOnceAfterItLasts(t *testing.T) {
 	e, sender := newTestEngineIn(t, h, c, dir)
 	ctx := context.Background()
 	cfg := e.config()
-	cfg.Providers["codex"] = config.Provider{}
+	cfg.Providers["claude"] = config.Provider{}
 	e.Configure(cfg, nil)
 	// An expired access token is refreshed by its owner within minutes.
 	for i := 0; i < 7; i++ {
@@ -194,7 +239,7 @@ func TestRejectedQueryNotifiesOnceAfterItLasts(t *testing.T) {
 		c.add(5 * time.Minute)
 	}
 	credential := messagesOf(sender, notify.KindCredential)
-	if len(sender.sent) != 1 || len(credential) != 1 || credential[0].Title != "🔑 Claude 凭证失效" ||
+	if len(sender.sent) != 1 || len(credential) != 1 || credential[0].Title != "🔑 GPT 凭证失效" ||
 		!strings.Contains(credential[0].Body, "来源：额度查询") || !strings.Contains(credential[0].Body, "401") {
 		t.Fatalf("want one credential notification, got %+v", sender.sent)
 	}
@@ -224,11 +269,11 @@ func TestRejectedQueryNotifiesOnceAfterItLasts(t *testing.T) {
 
 func TestShortQueryRejectionIsNoProblem(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 7, 0, 0, 0, shanghai)}
-	h := standardHost(c)
+	h := codexHost(c)
 	calls := 0
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
-		if req.URL == providers.ClaudeUsageURL {
+		if req.URL == providers.CodexUsageURL {
 			calls++
 			if calls <= 2 {
 				return httpResponse{StatusCode: 401}
@@ -238,13 +283,13 @@ func TestShortQueryRejectionIsNoProblem(t *testing.T) {
 	}
 	e, sender := newTestEngine(t, h, c)
 	cfg := e.config()
-	cfg.Providers["codex"] = config.Provider{}
+	cfg.Providers["claude"] = config.Provider{}
 	e.Configure(cfg, nil)
 	for i := 0; i < 4; i++ {
 		e.poll(context.Background(), cfg, c.t, "", true)
 		c.add(20 * time.Minute)
 	}
-	if len(sender.sent) != 0 || len(eventsOf(e, "credential_invalid")) != 0 || len(e.state.Credentials) != 0 {
+	if len(messagesOf(sender, notify.KindCredential))+len(messagesOf(sender, notify.KindSuspended)) != 0 || len(eventsOf(e, "credential_invalid")) != 0 || len(e.state.Credentials) != 0 {
 		t.Fatalf("a short rejection must leave no trace: %+v %+v", sender.sent, e.state.Credentials)
 	}
 }
@@ -359,10 +404,10 @@ func mcpText(t *testing.T, e *Engine, tool string, args map[string]string) strin
 // MCP still reports its event, also after a restart.
 func TestDeactivatedAccountQueryWithoutGroups(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 7, 0, 0, 0, shanghai)}
-	h := standardHost(c)
+	h := codexHost(c)
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
-		if req.URL == providers.ClaudeUsageURL {
+		if req.URL == providers.CodexUsageURL {
 			return httpResponse{StatusCode: 401, Body: []byte(`{"error":{"message":"Your account has been deactivated.","type":"invalid_request_error","code":"account_deactivated"}}`)}
 		}
 		return base(req)
@@ -371,7 +416,7 @@ func TestDeactivatedAccountQueryWithoutGroups(t *testing.T) {
 	e, sender := newTestEngineIn(t, h, c, dir)
 	ctx := context.Background()
 	cfg := e.config()
-	cfg.Providers["codex"] = config.Provider{}
+	cfg.Providers["claude"] = config.Provider{}
 	e.Configure(cfg, nil)
 	e.poll(ctx, cfg, c.t, "", true)
 	suspended := messagesOf(sender, notify.KindSuspended)
@@ -379,7 +424,7 @@ func TestDeactivatedAccountQueryWithoutGroups(t *testing.T) {
 		t.Fatalf("want one suspension notification, got %+v", sender.sent)
 	}
 	invalid := eventsOf(e, "credential_invalid")
-	if len(invalid) != 1 || invalid[0].Params["reason"] != "suspended" || invalid[0].Params["source"] != "query" || invalid[0].Group != "" || invalid[0].Account != "3" {
+	if len(invalid) != 1 || invalid[0].Params["reason"] != "suspended" || invalid[0].Params["source"] != "query" || invalid[0].Group != "" || invalid[0].Account != "1" {
 		t.Fatalf("events %+v", invalid)
 	}
 	if n := eventsOf(e, "notify"); len(n) != 1 || n[0].Group != invalid[0].Group {
@@ -387,7 +432,7 @@ func TestDeactivatedAccountQueryWithoutGroups(t *testing.T) {
 	}
 	var label string
 	for i, a := range e.Status().Accounts {
-		if a.AuthIndex == "3" {
+		if a.AuthIndex == "1" {
 			label = accountLabels(e.Status().Accounts)[i]
 		}
 	}
@@ -396,7 +441,7 @@ func TestDeactivatedAccountQueryWithoutGroups(t *testing.T) {
 		!strings.Contains(text, `"reason":"suspended"`) || strings.Contains(text, "deactivated.") {
 		t.Fatalf("events %s", text)
 	}
-	if text := mcpText(t, e, "list_quotas", map[string]string{"provider": "claude"}); !strings.Contains(text, `"account_suspended":true`) {
+	if text := mcpText(t, e, "list_quotas", map[string]string{"provider": "codex"}); !strings.Contains(text, `"account_suspended":true`) {
 		t.Fatalf("list %s", text)
 	}
 	e.saveState()
@@ -417,8 +462,8 @@ func TestDeactivatedAccountQueryWithoutGroups(t *testing.T) {
 // try again; the fingerprint is then taken before the request.
 func TestUnknownFingerprintIsSampledAgain(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 7, 0, 0, 0, shanghai)}
-	h := claudeIgnitionHost(c, nil)
-	h.files["3"] = `{"access_token":"t3","refresh_token":"r3"}`
+	h := codexIgnitionHost(c)
+	h.files["1"] = `{"access_token":"t1","refresh_token":"r1"}`
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{}, tosError
 	}
@@ -426,37 +471,37 @@ func TestUnknownFingerprintIsSampledAgain(t *testing.T) {
 	e, sender := newTestEngineIn(t, h, c, dir)
 	ctx := context.Background()
 	cfg := e.config()
-	cfg.Providers["codex"] = config.Provider{}
+	cfg.Providers["claude"] = config.Provider{}
 	e.Configure(cfg, nil)
 	e.poll(ctx, cfg, c.t, "", false)
-	delete(h.files, "3")
+	delete(h.files, "1")
 	e.performDue(ctx, cfg)
-	if st := e.state.Credentials["3"]; len(h.executed) != 1 || st == nil || st.Fingerprint != "" || !e.credentialBlocked("3") || len(sender.sent) != 1 {
+	if st := e.state.Credentials["1"]; len(h.executed) != 1 || st == nil || st.Fingerprint != "" || !e.credentialBlocked("1") || len(sender.sent) != 1 {
 		t.Fatalf("problem with an unknown fingerprint: %d ignitions, %+v", len(h.executed), st)
 	}
 	e.saveState()
 
 	c.t = time.Date(2026, 11, 17, 7, 0, 0, 0, shanghai)
-	newLogin := `{"access_token":"t3-new","refresh_token":"r3-new"}`
-	h.files["3"] = newLogin
+	newLogin := `{"access_token":"t1-new","refresh_token":"r1-new"}`
+	h.files["1"] = newLogin
 	e2, sender2 := newTestEngineIn(t, h, c, dir)
 	e2.Configure(cfg, nil)
 	e2.poll(ctx, cfg, c.t, "", false)
-	if e2.credentialBlocked("3") {
+	if e2.credentialBlocked("1") {
 		t.Fatal("a readable credential after an unknown one must let ignition try again")
 	}
 	// The file disappears while the request is out; the fingerprint read
 	// before it is kept.
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
-		delete(h.files, "3")
+		delete(h.files, "1")
 		return host.ModelResponse{}, tosError
 	}
 	e2.performDue(ctx, cfg)
-	st := e2.state.Credentials["3"]
-	if len(h.executed) != 2 || st == nil || st.Fingerprint != fingerprintOf(json.RawMessage(newLogin)) || !e2.credentialBlocked("3") || len(sender2.sent) != 0 {
+	st := e2.state.Credentials["1"]
+	if len(h.executed) != 2 || st == nil || st.Fingerprint != fingerprintOf(json.RawMessage(newLogin)) || !e2.credentialBlocked("1") || len(sender2.sent) != 0 {
 		t.Fatalf("retry: %d ignitions, state %+v, sent %+v", len(h.executed), st, sender2.sent)
 	}
-	h.files["3"] = newLogin
+	h.files["1"] = newLogin
 	e2.poll(ctx, cfg, c.t, "", false)
 	e2.performDue(ctx, cfg)
 	if len(h.executed) != 2 {
@@ -468,12 +513,12 @@ func TestUnknownFingerprintIsSampledAgain(t *testing.T) {
 // only with a successful ignition, not with the next working query.
 func TestIgnitionConfirmsAQueryProblem(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 7, 0, 0, 0, shanghai)}
-	h := claudeIgnitionHost(c, nil)
-	h.files["3"] = `{"access_token":"t3","refresh_token":"r3"}`
+	h := codexIgnitionHost(c)
+	h.files["1"] = `{"access_token":"t1","refresh_token":"r1"}`
 	rejected := false
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
-		if req.URL == providers.ClaudeUsageURL && rejected {
+		if req.URL == providers.CodexUsageURL && rejected {
 			return httpResponse{StatusCode: 403, Body: []byte(tosBody)}
 		}
 		return base(req)
@@ -484,25 +529,25 @@ func TestIgnitionConfirmsAQueryProblem(t *testing.T) {
 	e, sender := newTestEngine(t, h, c)
 	ctx := context.Background()
 	cfg := e.config()
-	cfg.Providers["codex"] = config.Provider{}
+	cfg.Providers["claude"] = config.Provider{}
 	e.Configure(cfg, nil)
 	e.poll(ctx, cfg, c.t, "", false)
 	rejected = true
 	e.poll(ctx, cfg, c.t, "", false)
 	e.performDue(ctx, cfg)
-	if len(h.executed) != 0 || len(messagesOf(sender, notify.KindSuspended)) != 1 || e.state.Credentials["3"].Source != sourceQuery {
+	if len(h.executed) != 0 || len(messagesOf(sender, notify.KindSuspended)) != 1 || e.state.Credentials["1"].Source != sourceQuery {
 		t.Fatalf("query problem: %d ignitions, %+v", len(h.executed), sender.sent)
 	}
-	h.files["3"] = `{"access_token":"t3-new","refresh_token":"r3-new"}`
+	h.files["1"] = `{"access_token":"t1-new","refresh_token":"r1-new"}`
 	e.poll(ctx, cfg, c.t, "", false)
 	e.performDue(ctx, cfg)
-	if st := e.state.Credentials["3"]; len(h.executed) != 1 || st.Source != sourceQuery || !st.Ignited || !e.credentialBlocked("3") || len(sender.sent) != 1 {
+	if st := e.state.Credentials["1"]; len(h.executed) != 1 || st.Source != sourceQuery || !st.Ignited || !e.credentialBlocked("1") || len(sender.sent) != 1 {
 		t.Fatalf("ignition after a new login: %d ignitions, state %+v, sent %+v", len(h.executed), st, sender.sent)
 	}
 	rejected = false
 	e.poll(ctx, cfg, c.t, "", false)
 	e.performDue(ctx, cfg)
-	if len(h.executed) != 1 || !e.credentialBlocked("3") || len(eventsOf(e, "credential_restored")) != 0 || len(sender.sent) != 1 {
+	if len(h.executed) != 1 || !e.credentialBlocked("1") || len(eventsOf(e, "credential_restored")) != 0 || len(sender.sent) != 1 {
 		t.Fatalf("a working query ended a problem ignition confirmed: %d ignitions, %+v", len(h.executed), sender.sent)
 	}
 }
@@ -514,11 +559,11 @@ func TestManualConfirmationLeavesCredentialState(t *testing.T) {
 	confirmDelays = []time.Duration{time.Millisecond}
 	defer func() { confirmDelays = old }()
 	c := &clock{t: time.Date(2026, 11, 16, 7, 0, 0, 0, shanghai)}
-	h := claudeIgnitionHost(c, nil)
+	h := codexIgnitionHost(c)
 	rejected := false
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
-		if req.URL == providers.ClaudeUsageURL && rejected {
+		if req.URL == providers.CodexUsageURL && rejected {
 			return httpResponse{StatusCode: 403, Body: []byte(tosBody)}
 		}
 		return base(req)
@@ -530,23 +575,23 @@ func TestManualConfirmationLeavesCredentialState(t *testing.T) {
 	e, sender := newTestEngine(t, h, c)
 	ctx := context.Background()
 	cfg := e.config()
-	cfg.Providers["codex"] = config.Provider{}
+	cfg.Providers["claude"] = config.Provider{}
 	e.Configure(cfg, nil)
 	e.poll(ctx, cfg, c.t, "", false)
 	rejected = true
-	err := e.igniteTarget(ctx, cfg, claudeTarget(t, e), true)
+	err := e.igniteTarget(ctx, cfg, codexTarget(t, e), true)
 	if err == nil || len(h.executed) != 1 {
 		t.Fatalf("manual ignition: err=%v ignitions=%d", err, len(h.executed))
 	}
-	if _, ok := e.state.Credentials["3"]; ok || e.credentialBlocked("3") || len(eventsOf(e, "credential_invalid")) != 0 || len(sender.sent) != 0 {
-		t.Fatalf("manual confirmation changed the credential state: %+v %+v", e.state.Credentials["3"], sender.sent)
+	if _, ok := e.state.Credentials["1"]; ok || e.credentialBlocked("1") || len(eventsOf(e, "credential_invalid")) != 0 || len(sender.sent) != 0 {
+		t.Fatalf("manual confirmation changed the credential state: %+v %+v", e.state.Credentials["1"], sender.sent)
 	}
 	if failed := eventsOf(e, "ignite_failed"); len(failed) != 1 || failed[0].Params["manual"] != "1" {
 		t.Fatalf("ignite_failed %+v", failed)
 	}
 	// The next poll finds the suspension.
 	e.poll(ctx, cfg, c.t, "", false)
-	if !e.credentialBlocked("3") || len(messagesOf(sender, notify.KindSuspended)) != 1 {
+	if !e.credentialBlocked("1") || len(messagesOf(sender, notify.KindSuspended)) != 1 {
 		t.Fatalf("poll after the manual ignition: %+v", sender.sent)
 	}
 }
@@ -591,10 +636,10 @@ func (f *failingSender) Send(_ context.Context, msg notify.Message) error {
 // finds the problem does not retry it at its end, the next polls do.
 func TestFailedCredentialNotificationIsTriedOncePerPoll(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 7, 0, 0, 0, shanghai)}
-	h := standardHost(c)
+	h := codexHost(c)
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
-		if req.URL == providers.ClaudeUsageURL {
+		if req.URL == providers.CodexUsageURL {
 			return httpResponse{StatusCode: 403, Body: []byte(tosBody)}
 		}
 		return base(req)
@@ -604,7 +649,7 @@ func TestFailedCredentialNotificationIsTriedOncePerPoll(t *testing.T) {
 	e.alerts.Sender = sender
 	ctx := context.Background()
 	cfg := e.config()
-	cfg.Providers["codex"] = config.Provider{}
+	cfg.Providers["claude"] = config.Provider{}
 	e.Configure(cfg, nil)
 	e.poll(ctx, cfg, c.t, "", true)
 	if len(sender.sent) != 1 || len(eventsOf(e, "notify_failed")) != 1 {
@@ -619,8 +664,8 @@ func TestFailedCredentialNotificationIsTriedOncePerPoll(t *testing.T) {
 	c.add(5 * time.Minute)
 	e.poll(ctx, cfg, c.t, "", true)
 	e.poll(ctx, cfg, c.t, "", true)
-	if len(sender.sent) != 3 || len(eventsOf(e, "notify")) != 1 || !e.state.Credentials["3"].Notified {
-		t.Fatalf("delivered: %d sends, %+v", len(sender.sent), e.state.Credentials["3"])
+	if len(sender.sent) != 3 || len(eventsOf(e, "notify")) != 1 || !e.state.Credentials["1"].Notified {
+		t.Fatalf("delivered: %d sends, %+v", len(sender.sent), e.state.Credentials["1"])
 	}
 }
 
@@ -629,15 +674,15 @@ func TestFailedCredentialNotificationIsTriedOncePerPoll(t *testing.T) {
 // query does not end it.
 func TestReasonChangeKeepsIgnitionConfirmation(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 7, 0, 0, 0, shanghai)}
-	h := claudeIgnitionHost(c, nil)
-	h.files["3"] = `{"access_token":"t3","refresh_token":"r3"}`
+	h := codexIgnitionHost(c)
+	h.files["1"] = `{"access_token":"t1","refresh_token":"r1"}`
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{}, tosError
 	}
 	rejected := false
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
-		if req.URL == providers.ClaudeUsageURL && rejected {
+		if req.URL == providers.CodexUsageURL && rejected {
 			return httpResponse{StatusCode: 401, Body: []byte(`{"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token."}}`)}
 		}
 		return base(req)
@@ -646,11 +691,11 @@ func TestReasonChangeKeepsIgnitionConfirmation(t *testing.T) {
 	e, sender := newTestEngineIn(t, h, c, dir)
 	ctx := context.Background()
 	cfg := e.config()
-	cfg.Providers["codex"] = config.Provider{}
+	cfg.Providers["claude"] = config.Provider{}
 	e.Configure(cfg, nil)
 	e.poll(ctx, cfg, c.t, "", false)
 	e.performDue(ctx, cfg)
-	if st := e.state.Credentials["3"]; st == nil || st.Reason != "suspended" || !st.Ignited {
+	if st := e.state.Credentials["1"]; st == nil || st.Reason != "suspended" || !st.Ignited {
 		t.Fatalf("ignition problem %+v", st)
 	}
 	// Queries are rejected long enough to report a rejected credential.
@@ -659,8 +704,8 @@ func TestReasonChangeKeepsIgnitionConfirmation(t *testing.T) {
 		e.poll(ctx, cfg, c.t, "", true)
 		c.add(5 * time.Minute)
 	}
-	st := e.state.Credentials["3"]
-	if st == nil || st.Reason != "auth" || st.Source != sourceQuery || !st.Ignited || !e.credentialBlocked("3") {
+	st := e.state.Credentials["1"]
+	if st == nil || st.Reason != "auth" || st.Source != sourceQuery || !st.Ignited || !e.credentialBlocked("1") {
 		t.Fatalf("replaced problem %+v", st)
 	}
 	if ev := eventsOf(e, "credential_invalid"); len(ev) != 2 || ev[1].Params["reason"] != "auth" || ev[1].Params["source"] != "query" ||
@@ -674,30 +719,30 @@ func TestReasonChangeKeepsIgnitionConfirmation(t *testing.T) {
 	rejected = false
 	e2.poll(ctx, cfg, c.t, "", true)
 	e2.performDue(ctx, cfg)
-	if !e2.credentialBlocked("3") || len(eventsOf(e2, "credential_restored")) != 0 || len(sender2.sent) != 0 || len(h.executed) != 1 {
-		t.Fatalf("a working query ended an ignition-confirmed problem: %+v, sent %+v", e2.state.Credentials["3"], sender2.sent)
+	if !e2.credentialBlocked("1") || len(eventsOf(e2, "credential_restored")) != 0 || len(sender2.sent) != 0 || len(h.executed) != 1 {
+		t.Fatalf("a working query ended an ignition-confirmed problem: %+v, sent %+v", e2.state.Credentials["1"], sender2.sent)
 	}
 
 	// A new credential drops the confirmation: a problem of another
 	// reason that a query finds with it ends with a working query.
-	h.files["3"] = `{"access_token":"t3-new","refresh_token":"r3-new"}`
+	h.files["1"] = `{"access_token":"t1-new","refresh_token":"r1-new"}`
 	suspendedQuery := true
 	h.http = func(req httpRequest) httpResponse {
-		if req.URL == providers.ClaudeUsageURL && suspendedQuery {
+		if req.URL == providers.CodexUsageURL && suspendedQuery {
 			return httpResponse{StatusCode: 403, Body: []byte(tosBody)}
 		}
 		return base(req)
 	}
 	c.add(5 * time.Minute)
 	e2.poll(ctx, cfg, c.t, "", true)
-	if st := e2.state.Credentials["3"]; st == nil || st.Reason != "suspended" || st.Ignited {
+	if st := e2.state.Credentials["1"]; st == nil || st.Reason != "suspended" || st.Ignited {
 		t.Fatalf("problem of the new credential %+v", st)
 	}
 	suspendedQuery = false
 	c.add(5 * time.Minute)
 	e2.poll(ctx, cfg, c.t, "", true)
-	if e2.credentialBlocked("3") || len(eventsOf(e2, "credential_restored")) != 1 {
-		t.Fatalf("query problem of the new credential: %+v", e2.state.Credentials["3"])
+	if e2.credentialBlocked("1") || len(eventsOf(e2, "credential_restored")) != 1 {
+		t.Fatalf("query problem of the new credential: %+v", e2.state.Credentials["1"])
 	}
 }
 
@@ -706,23 +751,23 @@ func TestReasonChangeKeepsIgnitionConfirmation(t *testing.T) {
 // that replaced it while the request was out still gets its ignition.
 func TestLoginDuringTheRequestIsNotBlocked(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 7, 0, 0, 0, shanghai)}
-	h := claudeIgnitionHost(c, nil)
-	h.files["3"] = `{"access_token":"t3","refresh_token":"r3"}`
-	newLogin := `{"access_token":"t3-new","refresh_token":"r3-new"}`
+	h := codexIgnitionHost(c)
+	h.files["1"] = `{"access_token":"t1","refresh_token":"r1"}`
+	newLogin := `{"access_token":"t1-new","refresh_token":"r1-new"}`
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
-		h.files["3"] = newLogin
+		h.files["1"] = newLogin
 		return host.ModelResponse{}, tosError
 	}
 	dir := t.TempDir()
 	e, _ := newTestEngineIn(t, h, c, dir)
 	ctx := context.Background()
 	cfg := e.config()
-	cfg.Providers["codex"] = config.Provider{}
+	cfg.Providers["claude"] = config.Provider{}
 	e.Configure(cfg, nil)
 	e.poll(ctx, cfg, c.t, "", false)
-	delete(h.files, "3")
+	delete(h.files, "1")
 	e.performDue(ctx, cfg)
-	if st := e.state.Credentials["3"]; len(h.executed) != 1 || st == nil || st.Fingerprint != "" {
+	if st := e.state.Credentials["1"]; len(h.executed) != 1 || st == nil || st.Fingerprint != "" {
 		t.Fatalf("the login read after the request was taken for the rejected one: %+v", st)
 	}
 	e.saveState()
@@ -731,7 +776,7 @@ func TestLoginDuringTheRequestIsNotBlocked(t *testing.T) {
 	e2.Configure(cfg, nil)
 	e2.poll(ctx, cfg, c.t, "", false)
 	e2.performDue(ctx, cfg)
-	if st := e2.state.Credentials["3"]; len(h.executed) != 2 || st == nil || st.Fingerprint != fingerprintOf(json.RawMessage(newLogin)) {
+	if st := e2.state.Credentials["1"]; len(h.executed) != 2 || st == nil || st.Fingerprint != fingerprintOf(json.RawMessage(newLogin)) {
 		t.Fatalf("the new login was not tried: %d ignitions, %+v", len(h.executed), st)
 	}
 }

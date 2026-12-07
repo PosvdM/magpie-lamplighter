@@ -47,7 +47,7 @@ func TestManualRefreshReportsWhyMagpieCannotRefresh(t *testing.T) {
 		{"gateway_unavailable", "Magpie 网关不可用"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
-			e, h, renew, _ := newRenewEngine(t)
+			e, h, renew, c := newRenewEngine(t)
 			h.kept = nil
 			renew.refresh = func(context.Context, string) error {
 				return &host.Error{Method: "RefreshQuota", Code: tc.code, Message: "secret me@example.com"}
@@ -57,6 +57,8 @@ func TestManualRefreshReportsWhyMagpieCannotRefresh(t *testing.T) {
 			if !errors.As(err, &failure) || failure.reason != tc.reason || !strings.Contains(err.Error(), tc.reason) || strings.Contains(err.Error(), "secret") {
 				t.Fatalf("POST /api/refresh error %v", err)
 			}
+			// A gateway that did not answer may have run the refresh.
+			c.add(keptSendGap)
 			result := mcpRefresh(t, e, "3")
 			if result["ok"] != false || result["error"] != "Magpie 刷新额度失败："+tc.reason {
 				t.Fatalf("refresh_quotas %#v", result)

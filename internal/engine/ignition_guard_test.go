@@ -202,7 +202,7 @@ func TestKeptRollingPlaceholderDoesNotConfirm(t *testing.T) {
 	h := claudeIgnitionHost(c, nil)
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
-		if req.URL == providers.ClaudeUsageURL {
+		if req.URL == claudeKeptURL {
 			return httpResponse{StatusCode: 200, Body: []byte(`{"five_hour":{"utilization":0,"resets_at":"` + c.t.Add(5*time.Hour).UTC().Format(time.RFC3339) + `"}}`)}
 		}
 		return base(req)

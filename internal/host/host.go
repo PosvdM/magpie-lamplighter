@@ -2,10 +2,11 @@
 //
 // The engine sees Magpie only through Host. Package magpie implements it
 // against a running Magpie: the account list and quotas from the gateway at
-// MAGPIE_ADDR, the Codex and Claude credentials from Magpie's configuration
+// MAGPIE_ADDR, the Codex credentials from Magpie's configuration
 // directory, the agy-cli sign-ins that ignition confirms from local files,
-// and ignition requests through the gateway with X-Magpie-Account. Tests
-// use a fake Host.
+// and ignition requests through the gateway with X-Magpie-Account. Claude
+// accounts have no credential: their quota comes from the gateway alone.
+// Tests use a fake Host.
 package host
 
 import (
@@ -86,11 +87,11 @@ type Account struct {
 	On bool `json:"on"`
 }
 
-// Credential is what a provider needs to read the quota of a Codex or
-// Claude account. Implementations read it from Magpie's files and never
-// refresh a token; see docs/architecture.md. Antigravity has none: its
-// quota is read only from Magpie's quota cards, and its sign-in is only
-// confirmed (IdentityChecker).
+// Credential is what a provider needs to read the quota of a Codex
+// account. Implementations read it from Magpie's files and never refresh a
+// token; see docs/architecture.md. Claude has none: its quota is read only
+// from Magpie (KeptQuotas, RefreshQuota). Antigravity has none either: its
+// quota is not read, and its sign-in is only confirmed (IdentityChecker).
 type Credential struct {
 	// Provider is Magpie's provider id; ID and Name are the account pin.
 	Provider    string
@@ -111,22 +112,36 @@ type Credential struct {
 	// kept quota for the account instead of asking the vendor.
 	Expired bool
 	// RenewedByRefresh is set with Expired when Magpie renews the token
-	// as it refreshes the account's quota (RefreshQuota): a Claude
-	// sign-in, whose refresh runs Claude Code, and a Codex sign-in. A
-	// Claude setup-token is not.
+	// as it refreshes the account's quota (RefreshQuota), as it does for
+	// a Codex sign-in.
 	RenewedByRefresh bool
 }
 
 // KeptQuota is Magpie's last reading of one account's quota, converted to
 // Lamplighter groups. Magpie sends no request to read it. The groups and
-// windows use the keys and IDs of the provider's own Fetch, such as
+// windows use the keys and IDs of the provider's own readings, such as
 // "claude:main" and quota.WindowFiveHour, so that they update the same
-// windows; a window the active query has not reported is ignored.
+// windows.
 type KeptQuota struct {
 	Pin    string
 	Groups []quota.RawGroup
 	// ReadAt is when Magpie took the reading.
 	ReadAt time.Time
+	// Plan is the plan Magpie's card names, such as "max" for a Claude
+	// account; "" when it names none.
+	Plan string
+	// Unreadable is set when the card says that Magpie's last attempt to
+	// read the account failed (readError, error): the windows, if any,
+	// are an earlier reading. A reading Magpie put off (readDeferred),
+	// such as that of a saved Claude account it reads only when asked,
+	// is no failure. Reason is the cause the card gives, short and
+	// without emails or keys. A card that is Unreadable may have no
+	// groups and no ReadAt: Magpie has no reading of the account.
+	//
+	// A Claude card with a ReadAt but no groups, and not Unreadable, is
+	// a reading without any window Lamplighter reads.
+	Unreadable bool
+	Reason     string
 }
 
 // ModelRequest is one ignition request through the Magpie gateway.
@@ -169,11 +184,12 @@ type Host interface {
 	Accounts(ctx context.Context) ([]Account, error)
 	// Credential reads the credential of one account.
 	Credential(ctx context.Context, account Account) (Credential, error)
-	// KeptQuotas returns Magpie's last quota readings: the passive data,
-	// and the fallback for an account whose token has expired.
+	// KeptQuotas returns Magpie's last quota readings: the only quota of
+	// a Claude account, the passive data of a Codex account, and its
+	// fallback when its token has expired.
 	KeptQuotas(ctx context.Context) ([]KeptQuota, error)
 	// RefreshQuota asks Magpie to read one account's quota again. For
-	// Claude this runs Claude Code's /usage, so callers limit it.
+	// Claude this can run Claude Code's /usage, so callers limit it.
 	RefreshQuota(ctx context.Context, pin string) error
 	// Models lists the model ids the gateway serves.
 	Models(ctx context.Context) ([]string, error)
@@ -222,3 +238,62 @@ type KeptRefresher interface {
 // host refused without sending the refresh, because the account's quota
 // was refreshed too recently.
 var ErrRefreshLimited = errors.New("额度刷新过于频繁")
+
+// ErrRefreshUnsent is wrapped by the error of a RefreshKept that failed
+// before it sent the refresh, so that Magpie read nothing for it, such as
+// one the host refused (ErrRefreshLimited, an account switched off) or one
+// whose account list could not be read. errors.Is tells it; the error's
+// text is that of the failure.
+var ErrRefreshUnsent = errors.New("刷新请求没有发出")
+
+// ErrRefreshNotDue is wrapped by the error of a RefreshKept called with
+// WithStaleAge that sent no refresh, because the account's kept card,
+// read right before, is a reading younger than the age without an error.
+// That error wraps ErrRefreshUnsent too.
+var ErrRefreshNotDue = errors.New("Magpie 的读数还不旧，没有发出刷新请求")
+
+type staleAgeKey struct{}
+
+// WithStaleAge returns ctx with age, for a refresh that is due only while
+// the account's reading is old: a RefreshKept called with it reads the
+// account's kept card before the refresh, as it does anyway, and sends no
+// refresh when the card's reading is younger than age and has no error
+// (ErrRefreshNotDue). A refresh the user asks for has no age.
+func WithStaleAge(ctx context.Context, age time.Duration) context.Context {
+	return context.WithValue(ctx, staleAgeKey{}, age)
+}
+
+// StaleAge is the age of WithStaleAge in ctx, 0 for none.
+func StaleAge(ctx context.Context) time.Duration {
+	age, _ := ctx.Value(staleAgeKey{}).(time.Duration)
+	return age
+}
+
+type beforeSendKey struct{}
+
+// WithBeforeSend returns ctx with f, which a RefreshQuota or RefreshKept
+// called with it runs right before it sends the refresh, after its
+// readings before the refresh: the caller can record the refresh as sent
+// at the moment it is, before the host waits for the answer. When f
+// returns an error, the host sends no refresh, and the call fails with
+// that error, as one not sent (ErrRefreshUnsent). f runs at most once, in
+// the goroutine of the call.
+func WithBeforeSend(ctx context.Context, f func() error) context.Context {
+	return context.WithValue(ctx, beforeSendKey{}, f)
+}
+
+// HasBeforeSend reports whether ctx has a function of WithBeforeSend.
+func HasBeforeSend(ctx context.Context) bool {
+	f, ok := ctx.Value(beforeSendKey{}).(func() error)
+	return ok && f != nil
+}
+
+// BeforeSend runs the function WithBeforeSend put in ctx, if any, and
+// returns its error. A host calls it right before it sends a refresh, and
+// sends none when it returns an error.
+func BeforeSend(ctx context.Context) error {
+	if f, ok := ctx.Value(beforeSendKey{}).(func() error); ok && f != nil {
+		return f()
+	}
+	return nil
+}

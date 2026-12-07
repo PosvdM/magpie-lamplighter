@@ -24,9 +24,9 @@
 | `reset_reminder_hours` | 5 小时 `[1]`，7 天 `[24]` | 重置前提醒提前多少小时，见同上 |
 | `timezone` | 空 | 显示时间和点火时段使用的时区，IANA 名称，如 `Asia/Shanghai`；为空时点火和通知使用程序所在系统的时区（Magpie 的 Docker 镜像为 UTC），页面按浏览器的时区显示时间。要跟随系统的时区时留空，`Local` 视为无效的名称。保存时校验，无效的名称不保存；手动写入无效的名称时，插件启动时记一条警告，按留空处理 |
 | `timezone_offset_hours` | 空 | 固定的 UTC 偏移，例如 `8`；只在 `timezone` 为空时使用 |
-| `poll_interval_seconds` | `300` | 主动查询间隔，最小 60 |
+| `poll_interval_seconds` | `300` | 定时查询的间隔，最小 60。Codex 账号每轮主动查询；Claude 账号每轮读取 Magpie 的读数，读数超过 6 小时没有更新时请 Magpie 重新读取，见[额度记录](./architecture.md#额度记录)的“Claude 的读取” |
 | `request_timeout_seconds` | `20` | 额度查询、通知等 HTTP 请求的超时，5～120；不限制点火 |
-| `passive_skip_seconds` | `60` | 整点前多少秒内有 Magpie 的新读数时跳过主动查询；`0` 表示不跳过 |
+| `passive_skip_seconds` | `60` | 整点前多少秒内有 Magpie 的新读数时跳过 Codex 账号的主动查询；`0` 表示不跳过 |
 | `passive_skip_max_minutes` | `30` | 同一账号最多连续跳过多少分钟 |
 | `history_retention_days` | `40` | 额度历史保留天数 |
 | `remember_chart_filters` | `false` | 记住“额度变化”上次选择的额度窗口、时间范围和排序，存在 `chart_view` 中，各设备共用 |

@@ -3949,3 +3949,26 @@ test("a target of an account whose usage Magpie withholds shows how it is schedu
   assert.equal(rows.children[0].children[2].textContent, "—");
   assert.equal(rows.children[1].children[5].textContent, "normal");
 });
+
+test("saving an account name refreshes it only to update the page", async () => {
+  const calls = [];
+  const ctx = context(["saveAccountName", "rereadConfig"], {
+    rawConfig: {}, status: { accounts: [{ auth_index: "claude/a" }] }, API: "api",
+    patchConfig: async () => "token", loadConfig: async () => {},
+    api: async (method, path, body) => { calls.push([method, path, plain(body)]); return {}; },
+    renderStatus: () => {}, loadHistory: () => {},
+  });
+  await ctx.saveAccountName({ auth_index: "claude/a" }, "A");
+  // view: the refresh has Magpie refresh no account, so a Claude account
+  // does not start Claude Code.
+  assert.deepEqual(calls, [["POST", "api/refresh", { auth_index: "claude/a", view: true }]]);
+});
+
+test("a target whose ignition waits for Magpie says why", () => {
+  const ctx = context(["targetStatus"], { translate: (key) => key, parseTime: () => null, fmtDateTime: String });
+  assert.deepEqual(plain(ctx.targetStatus({ held: "unread", consecutive_failures: 0 })),
+    { kind: "muted", text: "held_unread", title: "held_unread_note" });
+  assert.deepEqual(plain(ctx.targetStatus({ held: "reset_unknown", consecutive_failures: 0 })),
+    { kind: "muted", text: "held_reset_unknown", title: "held_reset_unknown_note" });
+  assert.equal(ctx.targetStatus({ consecutive_failures: 0 }).text, "normal");
+});

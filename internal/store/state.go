@@ -241,6 +241,44 @@ type State struct {
 	// Credentials maps an auth index to the credential problem of the
 	// account, see CredentialState.
 	Credentials map[string]*CredentialState `json:"credentials,omitempty"`
+	// KeptRefresh maps the auth index of an account whose quota comes
+	// only from Magpie (Claude) to the refreshes Lamplighter asked Magpie
+	// for, so that their limits hold across restarts. A state without it
+	// has none.
+	KeptRefresh map[string]*KeptRefreshState `json:"kept_refresh,omitempty"`
+}
+
+// KeptRefreshState is what limits Lamplighter's refreshes of one account
+// whose quota comes only from Magpie: each refresh of a Claude account may
+// start Claude Code. See runKeptRefresh and markKeptSent in
+// internal/engine/poll.go.
+type KeptRefreshState struct {
+	// Sent is when a refresh of the account was last sent, by hand or by a
+	// scheduled round, in Unix seconds rounded up: never before the moment
+	// it was sent (see markKeptSent).
+	Sent int64 `json:"sent,omitempty"`
+	// Tried is when a scheduled round last asked for one, in Unix seconds.
+	Tried int64 `json:"tried,omitempty"`
+	// Failures counts the scheduled refreshes in a row that brought no new
+	// reading.
+	Failures int `json:"failures,omitempty"`
+	// Unreadable is set while Magpie's card of the account says that its
+	// last attempt to read the account failed.
+	Unreadable bool `json:"unreadable,omitempty"`
+}
+
+// KeptRefreshFor returns the refresh state of authIndex, creating it when
+// missing.
+func (s *State) KeptRefreshFor(authIndex string) *KeptRefreshState {
+	if s.KeptRefresh == nil {
+		s.KeptRefresh = map[string]*KeptRefreshState{}
+	}
+	k, ok := s.KeptRefresh[authIndex]
+	if !ok || k == nil {
+		k = &KeptRefreshState{}
+		s.KeptRefresh[authIndex] = k
+	}
+	return k
 }
 
 // CredentialState is a credential problem of one account: the provider
@@ -302,16 +340,8 @@ func (s *State) Credential(authIndex string) *CredentialState {
 // PlanState is the raw plan value of one account, see providers.PlanOf.
 type PlanState struct {
 	Plan string `json:"plan,omitempty"`
-	// Checked is when the plan was last requested on its own, in Unix
-	// seconds, for providers whose usage response does not state it. A
-	// failed recheck is kept earlier than it was sent, so that the next
-	// request follows sooner than a day later.
-	Checked int64 `json:"checked,omitempty"`
 	// Windows lists the quota windows of the last active query.
 	Windows string `json:"windows,omitempty"`
-	// RecheckUntil is when the plan stops being requested with every active
-	// query after the windows changed, in Unix seconds.
-	RecheckUntil int64 `json:"recheck_until,omitempty"`
 	// Notice is a plan change notification not delivered yet.
 	Notice *PlanNotice `json:"notice,omitempty"`
 }

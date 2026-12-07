@@ -264,7 +264,7 @@
       quota_queries: "额度查询",
       poll_interval: "查询间隔（秒）", request_timeout: "请求超时（秒）", history_retention: "历史保留（天）",
       passive_skip: "被动数据跳过窗口（秒）", passive_skip_max: "最多连续跳过（分钟）",
-      passive_skip_hint: "整点前这段时间内已有被动数据的账号跳过本轮主动查询；设为 0 则每轮都主动查询。",
+      passive_skip_hint: "整点前这段时间内已有被动数据的 Codex 账号跳过本轮主动查询；设为 0 则每轮都主动查询。Claude 的额度只从 Magpie 读取，读数超过 6 小时没有更新时请 Magpie 重新读取。",
       ignition_enabled: "启用自动点火",
       ignition_enable_hint: "开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。",
       timezone: "时区", timezone_name: "IANA 时区名称", timezone_save: "保存",
@@ -297,7 +297,7 @@
       notify_error: "Webhook 设置无效，未启用：{0}",
       remaining_aria: "{0} {1} 剩余",
       source_passive: "被动", source_active: "主动", updated: "更新于 {0}",
-      no_accounts: "没有可监控的 {0} 凭证。",
+      no_accounts: "没有可监控的 {0} 账号。",
       first_query: "启动约 5 秒后开始第一次查询。",
       refresh: "刷新", refreshed: "已刷新 {0}",
       usage_withheld: "Magpie 不读取 Antigravity 的额度",
@@ -312,6 +312,8 @@
       blocked_until: "{0} 重置后恢复点火", blocked_wait: "额度恢复后恢复点火",
       paused_until: "暂停至 {0}", failures: "失败 {0} 次", rolling: "窗口未开始", normal: "正常",
       withheld_due: "没有额度读数，上次点火成功 5 小时再加宽限秒数后再点火",
+      held_unread: "等待 Magpie 读到额度", held_unread_note: "Magpie 上次没有读到这个账号的额度，读到之前不自动点火，可以手动点火",
+      held_reset_unknown: "重置时间未知", held_reset_unknown_note: "读数没有重置时间，5 小时窗口可能仍在使用。读到重置时间或上次读到的重置时间过去之前不自动点火，可以手动点火",
       ignition_note: "每天 {0}:00 开始，之后在每次重置后 {1} 秒点火，最晚到 {2}。",
       no_targets: "没有启用点火的额度组。",
       ignite_now: "立即点火",
@@ -458,7 +460,7 @@
       quota_queries: "Quota queries",
       poll_interval: "Query interval (s)", request_timeout: "Request timeout (s)", history_retention: "History retention (days)",
       passive_skip: "Passive data window (s)", passive_skip_max: "Longest skip (min)",
-      passive_skip_hint: "Accounts with passive data within this time before a slot skip that active query; 0 queries every time.",
+      passive_skip_hint: "Codex accounts with passive data within this time before a slot skip that active query; 0 queries every time. Claude quota is read only from Magpie, which is asked to read an account again when its reading is 6 hours old.",
       ignition_enabled: "Enable ignition",
       ignition_enable_hint: "Before turning it on, set the time zone and turn off warm-up in Magpie, so that windows are not ignited twice.",
       timezone: "Time zone", timezone_name: "IANA time zone name", timezone_save: "Save",
@@ -491,7 +493,7 @@
       notify_error: "The webhook settings are invalid, so the webhook is off: {0}",
       remaining_aria: "{0} {1} remaining",
       source_passive: "passive", source_active: "active", updated: "updated {0}",
-      no_accounts: "No {0} credentials to monitor.",
+      no_accounts: "No {0} accounts to monitor.",
       first_query: "The first query runs about 5 seconds after the start.",
       refresh: "Refresh", refreshed: "Refreshed {0}",
       usage_withheld: "Magpie doesn't read Antigravity quota",
@@ -506,6 +508,8 @@
       blocked_until: "Ignition resumes after the reset at {0}", blocked_wait: "Ignition resumes when the quota recovers",
       paused_until: "Paused until {0}", failures: "{0} failures", rolling: "Window not started", normal: "Normal",
       withheld_due: "No quota reading; ignites again 5 hours plus the grace seconds after the last success",
+      held_unread: "Waiting for Magpie to read the quota", held_unread_note: "Magpie could not read this account's quota last time. No automatic ignition until it does; you can still ignite manually.",
+      held_reset_unknown: "Reset time unknown", held_reset_unknown_note: "The reading has no reset time, and the 5-hour window may still be in use. No automatic ignition until a reading has one or the last reset read has passed; you can still ignite manually.",
       ignition_note: "Starts at {0}:00 every day, then ignites {1} seconds after each reset, until {2}.",
       no_targets: "No quota group has ignition enabled.",
       ignite_now: "Ignite now",
@@ -1615,6 +1619,7 @@
     var circuit = parseTime(t.circuit_until);
     if (circuit) return { kind: "failure", text: tr("paused_until", fmtDateTime(circuit)), title: t.circuit_reason };
     if (t.consecutive_failures > 0) return { kind: "warning", text: tr("failures", t.consecutive_failures), title: t.last_error };
+    if (t.held === "unread" || t.held === "reset_unknown") return { kind: "muted", text: tr("held_" + t.held), title: tr("held_" + t.held + "_note") };
     if (t.rolling) return { kind: "muted", text: tr("rolling") };
     if (t.usage_withheld) return { kind: "success", text: tr("normal"), title: tr("withheld_due") };
     return { kind: "success", text: tr("normal") };
@@ -2284,15 +2289,17 @@
   // account's pin (auth_index), since Magpie has no API for plugins to rename
   // an account. An empty name removes the entry, and the account shows its
   // Magpie label again. The account is then refreshed so that the status
-  // shows the new name at once. The quota query of the refresh can fail for
-  // reasons unrelated to the name, so its result only updates the page.
+  // shows the new name at once, with view set: the refresh has Magpie
+  // refresh no Claude account, since that can start Claude Code; other
+  // accounts are refreshed as by the refresh button. The quota query of the refresh can fail for reasons unrelated
+  // to the name, so its result only updates the page.
   function saveAccountName(account, name) {
     var latest = rawConfig.account_names;
     var names = latest && typeof latest === "object" ? JSON.parse(JSON.stringify(latest)) : {};
     if (name) names[account.auth_index] = name; else delete names[account.auth_index];
     return patchConfig({ account_names: Object.keys(names).length ? names : null }).then(rereadConfig).then(function () {
       (status.accounts || []).forEach(function (a) { if (a.auth_index === account.auth_index) a.note = name; });
-      return api("POST", API + "/refresh", { auth_index: account.auth_index }).then(function (data) {
+      return api("POST", API + "/refresh", { auth_index: account.auth_index, view: true }).then(function (data) {
         if (data.status) { status = data.status; renderStatus(); }
       }, function () { /* the name shows after the next poll */ }).then(function () { loadHistory(true); });
     });

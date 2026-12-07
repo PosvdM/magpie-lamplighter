@@ -192,6 +192,14 @@ func (e *Engine) Refresh(ctx context.Context, authIndex string) error {
 	return e.send(ctx, "refresh", authIndex)
 }
 
+// RefreshView is Refresh only to update what the page shows, such as an
+// account's new name: Magpie refreshes no account whose quota comes only
+// from Magpie, which only reads Magpie's kept reading; the other accounts
+// are refreshed as by Refresh (queryView).
+func (e *Engine) RefreshView(ctx context.Context, authIndex string) error {
+	return e.send(ctx, "refresh_view", authIndex)
+}
+
 // Ignite ignites one target now.
 func (e *Engine) Ignite(ctx context.Context, key string) error { return e.send(ctx, "ignite", key) }
 
@@ -230,8 +238,8 @@ func (e *Engine) runCommand(ctx context.Context, cmd command) {
 	var err error
 	var results []ChannelResult
 	switch cmd.kind {
-	case "refresh":
-		err = e.manualPoll(ctx, cfg, cmd.arg, cmd.deadline)
+	case "refresh", "refresh_view":
+		err = e.manualPoll(ctx, cfg, cmd.arg, cmd.deadline, cmd.kind == "refresh_view")
 	case "ignite":
 		err = errNoTarget
 		for _, t := range e.collectTargets(cfg) {

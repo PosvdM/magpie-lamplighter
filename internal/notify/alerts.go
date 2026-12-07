@@ -62,6 +62,21 @@ type Group struct {
 	// marked sent without being sent. A reminder due before HiddenSince
 	// and not sent yet waits until the group shows again.
 	HiddenSince, Shown time.Time
+	// ReadAt is when each window was read, by window ID, for readings taken
+	// before they are processed, such as Magpie's kept readings, which the
+	// same reading can be processed again and again. A window not in it,
+	// or read after now, was read at now. The baseline records a window as
+	// seen when it was read (store.WindowState LastSeen, CycleSeen), so
+	// that an old reading does not pass for one taken just before a reset.
+	ReadAt map[string]time.Time
+}
+
+// readAt is when the window id of g was read, as processed at now.
+func (g Group) readAt(id string, now time.Time) time.Time {
+	if at, ok := g.ReadAt[id]; ok && !at.IsZero() && at.Before(now) {
+		return at
+	}
+	return now
 }
 
 // Alerts turns quota changes into notifications.
@@ -356,11 +371,12 @@ func bounceAccepted(ws *store.WindowState, now time.Time) bool {
 	return ws.BounceReadings >= bounceAcceptReadings && now.Sub(time.Unix(ws.BounceSince, 0)) >= bounceAcceptAge
 }
 
-// newBaseline returns the baseline for a window seen for the first time.
+// newBaseline returns the baseline for a window seen for the first time,
+// processed at now and read at seen (Group.ReadAt).
 // keep is the earlier state of the window or nil; a new baseline after a
 // plan change keeps the reminders already sent for a reset, and the cycle
 // that already ended.
-func (a *Alerts) newBaseline(w quota.Window, keep *store.WindowState, now time.Time) *store.WindowState {
+func (a *Alerts) newBaseline(w quota.Window, keep *store.WindowState, now, seen time.Time) *store.WindowState {
 	current := a.Severity(w.Remaining)
 	long := !w.Reset.IsZero() && w.Reset.Sub(now) > 24*time.Hour
 	ws := &store.WindowState{
@@ -368,16 +384,16 @@ func (a *Alerts) newBaseline(w quota.Window, keep *store.WindowState, now time.T
 		NotifiedSeverity: current,
 		Remaining:        w.Remaining,
 		Reset:            formatReset(w.Reset),
-		LastSeen:         now.Unix(),
+		LastSeen:         seen.Unix(),
 		Long:             long,
 	}
-	lowerTo(ws, w, now)
+	lowerTo(ws, w, seen)
 	if keep != nil {
 		ws.ResetNotices = maps.Clone(keep.ResetNotices)
 		ws.EndedReset, ws.Long = keep.EndedReset, keep.Long || long
 	}
-	if !w.Reset.IsZero() && now.Before(w.Reset) {
-		ws.CycleReset, ws.CycleRemaining, ws.CycleSeen = ws.Reset, w.Remaining, now.Unix()
+	if !w.Reset.IsZero() && seen.Before(w.Reset) {
+		ws.CycleReset, ws.CycleRemaining, ws.CycleSeen = ws.Reset, w.Remaining, seen.Unix()
 	}
 	return ws
 }
@@ -557,9 +573,10 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 	for _, w := range g.Windows {
 		current := a.Severity(w.Remaining)
 		long := !w.Reset.IsZero() && w.Reset.Sub(now) > 24*time.Hour
+		readAt := g.readAt(w.ID, now)
 		old, seen := groupState.Windows[w.ID]
 		if !seen || old == nil || old.Rebase {
-			groupState.Windows[w.ID] = a.newBaseline(w, old, now)
+			groupState.Windows[w.ID] = a.newBaseline(w, old, now, readAt)
 			continue
 		}
 		if staleReading(old, w, now) {
@@ -569,7 +586,7 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 			if bounceAccepted(old, now) {
 				// The cycle did not end: start over from its reading without
 				// a notification, as after a plan change.
-				ws := a.newBaseline(w, old, now)
+				ws := a.newBaseline(w, old, now, readAt)
 				ws.EndedReset = ""
 				groupState.Windows[w.ID] = ws
 			}
@@ -603,7 +620,7 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 			}
 			old.Lowest = nil
 		}
-		lowerTo(old, w, now)
+		lowerTo(old, w, readAt)
 		if p := old.PendingRecovery; p != nil {
 			mode := a.Cfg.RecoveryNotify.For(sevenDay)
 			switch {
@@ -632,9 +649,9 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 		old.Severity = current
 		old.Remaining = w.Remaining
 		old.Reset = resetValue
-		old.LastSeen = now.Unix()
-		if !w.Reset.IsZero() && now.Before(w.Reset) {
-			old.CycleReset, old.CycleRemaining, old.CycleSeen = resetValue, w.Remaining, now.Unix()
+		old.LastSeen = readAt.Unix()
+		if !w.Reset.IsZero() && readAt.Before(w.Reset) {
+			old.CycleReset, old.CycleRemaining, old.CycleSeen = resetValue, w.Remaining, readAt.Unix()
 		}
 	}
 

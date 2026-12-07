@@ -511,3 +511,30 @@ func TestOpenTreatsLocalTimezoneAsInvalid(t *testing.T) {
 		}
 	}
 }
+
+// Keys that an older Lamplighter or a hand edit left in config.json and
+// that no longer apply, such as those of a Claude quota read with the
+// account's token, are ignored: the other settings still load, and a patch
+// keeps the file's other keys.
+func TestOpenIgnoresKeysThatNoLongerApply(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := `{"timezone":"Asia/Shanghai","claude_profile_hours":24,"claude_proxy":"http://127.0.0.1:7890",` +
+		`"providers":{"claude":{"monitor":true,"ignite":false,"setup_token":"x","proxy":"direct"}}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, cfg, err := Open(path)
+	if err != nil || store == nil {
+		t.Fatal(err)
+	}
+	if cfg.Timezone != "Asia/Shanghai" || !cfg.Provider("claude").Monitor || cfg.Provider("claude").Ignite {
+		t.Fatalf("cfg %+v", cfg)
+	}
+	if _, err := store.Patch(map[string]json.RawMessage{"timezone": json.RawMessage(`"Asia/Tokyo"`)}); err != nil {
+		t.Fatal(err)
+	}
+	_, cfg, err = Open(path)
+	if err != nil || cfg.Timezone != "Asia/Tokyo" || cfg.Provider("claude").Ignite {
+		t.Fatalf("after a patch: %+v, %v", cfg, err)
+	}
+}
