@@ -16,9 +16,9 @@ node --test internal/web/page_test.cjs
 node --test 'npm/test/*.test.mjs'
 ```
 
-测试使用假的 `host.Host` 和 HTTP 服务器，不会发送真实请求。`npm/test/program.test.mjs` 会编译 Go 程序（没有 Go 时跳过），由外壳启动它，用它写入 `api-token` 的令牌调用 tool，再重新启动它，确认外壳读到新令牌后调用仍然成功；程序没有版本号，不会向 GitHub 查询新版本，`MAGPIE_ADDR` 指向回环地址上一个关闭的端口。
+测试使用假的 `host.Host` 和 HTTP 服务器，不会发送真实请求。`-race` 需要 cgo 和 C 编译器（如 gcc），本机没有时可以跳过，由 CI 运行。`npm/test/program.test.mjs` 会编译 Go 程序（没有 Go 时跳过），由外壳启动它，用它写入 `api-token` 的令牌调用 tool，再重新启动它，确认外壳读到新令牌后调用仍然成功；程序没有版本号，不会向 GitHub 查询新版本，`MAGPIE_ADDR` 指向回环地址上一个关闭的端口。
 
-推送到 `main`、`dev` 和 PR 时，GitHub Actions（`.github/workflows/ci.yml`）在 Linux 上检查 `gofmt -l .` 的输出为空，并运行 vet、测试、Node.js 语法检查和 npm 外壳的测试；race 检查和页面测试用于本地验证，发布时也会运行。只改动 Markdown、`docs/` 或 `assets/` 的提交不触发。同一分支的新提交会取消仍在运行的旧任务。
+推送到 `main`、`dev` 和 PR 时，GitHub Actions（`.github/workflows/ci.yml`）在 Linux 上检查 `gofmt -l .` 的输出为空，并运行 vet、带 race 检查的测试（`go test -race ./...`）、Node.js 语法检查、页面测试和 npm 外壳的测试。只改动 Markdown、`docs/` 或 `assets/` 的提交不触发。同一分支的新提交会取消仍在运行的旧任务。
 
 ## 本地运行
 

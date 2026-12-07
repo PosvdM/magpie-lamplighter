@@ -1,9 +1,11 @@
 // Package engine runs Lamplighter's background loop: quota polling, passive
 // quota updates, ignition, notifications and history.
 //
-// One goroutine owns the state and performs all network work in order. The
+// One goroutine owns the state and performs the network work in order. The
 // HTTP API talks to it through channels, so a request never waits on an
-// upstream request it did not ask for.
+// upstream request it did not ask for. Only the scheduled refresh of
+// Magpie waits for Magpie's answer in a goroutine of its own, and hands
+// the result to the loop the same way (keptJob).
 package engine
 
 import (
@@ -30,9 +32,11 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
+// startupDelay gives Magpie's gateway time to start with the host. Tests
+// that run the loop shorten it.
+var startupDelay = 5 * time.Second
+
 const (
-	// startupDelay gives Magpie's gateway time to start with the host.
-	startupDelay = 5 * time.Second
 	// keptInterval is how often Magpie's kept quotas are read as passive
 	// data. The read sends no request to a vendor.
 	keptInterval  = time.Minute
@@ -173,14 +177,16 @@ type Engine struct {
 	// roundRenewed is set once a round has had Magpie refresh one account
 	// whose token had expired (renewDue); keptRoundRefreshed once a
 	// scheduled round, with the probes after it, has had Magpie refresh one
-	// account whose quota comes only from Magpie (runKeptRefresh).
+	// account whose quota comes only from Magpie (startKeptRefresh).
 	// keptRefreshWanted is set when a scheduled round or a probe read
-	// Magpie's kept quota of such an account, which lets runKeptRefresh
-	// refresh one at the end of the pass; it stays set while other work
-	// coming due holds the refresh back.
+	// Magpie's kept quota of such an account, which lets startKeptRefresh
+	// start a refresh at the end of the pass; it stays set while a refresh
+	// is in progress.
 	roundRenewed       bool
 	keptRoundRefreshed bool
 	keptRefreshWanted  bool
+	// keptJob is the scheduled refresh in progress, nil for none.
+	keptJob *keptJob
 	// alertedAt is when the alerts last processed each quota group, for
 	// keptAlerts.
 	alertedAt map[string]time.Time
@@ -649,6 +655,9 @@ func (e *Engine) run() {
 	e.applyRuntimeConfig(cfg)
 	e.confirmRuntimeConfig(revision, cfg.ConfigToken)
 	e.logf("info", "Lamplighter %s 已启动，数据目录 %s", e.version, e.dataDir)
+	// A refresh left by a run that panicked ends with that run's context;
+	// its record was reloaded with the state.
+	e.keptJob = nil
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -701,17 +710,12 @@ func (e *Engine) run() {
 		if release.Comparable(e.version) && !now.Before(nextRelease) {
 			nextRelease = e.checkRelease(ctx, cfg)
 		}
+		// After the queries of the pass, which tell whether a refresh is
+		// wanted. The refresh waits for Magpie in its own goroutine.
+		e.startKeptRefresh(ctx)
 		e.flushSamples(e.now(), false)
 		e.refreshTargets(cfg)
 		e.saveState()
-		// After everything else of the pass: a refresh of Magpie can wait
-		// for Claude Code's /usage, and is not run when work of an exact
-		// time comes due meanwhile. The scheduled round can wait for it.
-		if e.runKeptRefresh(ctx, cfg, e.keptRefreshUntil(cfg, nextFeed, nextRelease)) {
-			e.flushSamples(e.now(), false)
-			e.refreshTargets(cfg)
-			e.saveState()
-		}
 		e.mu.Lock()
 		e.nextPoll = nextPoll
 		e.mu.Unlock()
@@ -743,9 +747,21 @@ func (e *Engine) run() {
 		case cmd := <-e.cmdCh:
 			timer.Stop()
 			e.runCommand(ctx, cmd)
+		case ask := <-e.keptAsks():
+			timer.Stop()
+			e.answerKeptAsk(e.keptJob, ask)
+		case r := <-e.keptResult():
+			timer.Stop()
+			e.finishKeptJob(ctx, cfg, r)
+			e.flushSamples(e.now(), false)
+			e.refreshTargets(cfg)
+			e.saveState()
 		case <-timer.C:
 		}
 	}
+	// The refresh in progress ends before the last save, which then
+	// holds what the loop made of it.
+	e.stopKeptRefresh(cfg)
 	e.flushSamples(e.now(), true)
 	e.saveState()
 }
@@ -754,8 +770,7 @@ func (e *Engine) run() {
 // reading of Did Codex Reset (nextFeed), a release check (nextRelease), an
 // ignition or a query around a reset (probes) due, as far as each is on;
 // now when a query around a reset is due already, as one that came due
-// while the pass ran; zero for none. A zero nextPoll leaves the scheduled
-// round out (keptRefreshUntil). The readings of Magpie's kept
+// while the pass ran; zero for none. The readings of Magpie's kept
 // quotas and the pruning of the history are left out: they can wait.
 func (e *Engine) nextTimedWork(cfg config.Config, nextPoll, nextFeed, nextRelease time.Time) time.Time {
 	next := nextPoll
@@ -780,12 +795,6 @@ func (e *Engine) nextTimedWork(cfg config.Config, nextPoll, nextFeed, nextReleas
 	}
 	earlier(probe)
 	return next
-}
-
-// keptRefreshUntil is the until of runKeptRefresh: nextTimedWork without
-// the scheduled round, which may wait for the refresh.
-func (e *Engine) keptRefreshUntil(cfg config.Config, nextFeed, nextRelease time.Time) time.Time {
-	return e.nextTimedWork(cfg, time.Time{}, nextFeed, nextRelease)
 }
 
 // checkRelease reads the latest release and returns when to read it again.
@@ -869,6 +878,13 @@ func sameRuntimeConfig(a, b config.Config) bool {
 }
 
 // waitWithUsage sleeps for d while applying passive updates as they arrive.
+// It also saves state.json for the scheduled refresh about to be sent
+// (answerKeptAsk), which would otherwise wait for the loop until
+// keptAskWait runs out, and takes the scheduled refresh's result
+// (finishKeptJob), which unlocks its account (keptLocked): the
+// confirmation of an ignition that waits here reads the account's cards
+// again once the refresh has returned. The pass that waits saves
+// state.json at its end.
 func (e *Engine) waitWithUsage(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -878,6 +894,10 @@ func (e *Engine) waitWithUsage(ctx context.Context, d time.Duration) bool {
 			return false
 		case ev := <-e.usageCh:
 			e.applyUsage(ctx, ev)
+		case ask := <-e.keptAsks():
+			e.answerKeptAsk(e.keptJob, ask)
+		case r := <-e.keptResult():
+			e.finishKeptJob(ctx, e.config(), r)
 		case <-timer.C:
 			return true
 		}

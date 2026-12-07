@@ -174,7 +174,7 @@ func TestOldClaudeReadingIsRefreshed(t *testing.T) {
 	poll := func(d time.Duration) {
 		c.add(d)
 		e.poll(ctx, cfg, c.t, "", false)
-		e.runKeptRefresh(ctx, cfg, time.Time{})
+		e.runKeptRefresh(ctx, cfg)
 	}
 	poll(0)
 	if strings.Join(renew.refreshed, ",") != "3" {
