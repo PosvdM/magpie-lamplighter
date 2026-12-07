@@ -20,57 +20,53 @@ import (
 // refresh is not sent when the loop does not answer in time.
 var keptAskWait = keptSaveLimit
 
-// keptJobTimeout bounds a scheduled refresh from its start to the
-// reading after it: scheduledRenewTimeout for the refresh, plus the wait
+// keptJobTimeout bounds the goroutine of a scheduled refresh, which ends
+// with the refresh: scheduledRenewTimeout for the refresh, plus the wait
 // for the save before it is sent (keptAskWait), which would otherwise take
 // the time of the refresh.
 func keptJobTimeout() time.Duration { return scheduledRenewTimeout + keptAskWait }
 
 // keptJob is the scheduled refresh in progress of an account whose quota
-// comes only from Magpie (startKeptRefresh). Its goroutines only wait for
-// Magpie: one reads Magpie's kept quotas before the account is picked,
-// the next has Magpie refresh the account and reads the kept quotas again
-// when needed (fetchRefresh). All else is done by the loop: applying the
-// cards, picking the account, the refresh record and saving state.json.
-// The loop takes what each goroutine brings from results, and the request
-// to save state.json right before the refresh is sent from asks, as it
-// takes commands from cmdCh. The fields other than the channels belong to
-// the loop.
+// comes only from Magpie (startKeptRefresh). Its goroutine only waits for
+// Magpie's answer to the refresh (sendKeptRefresh), and reads nothing the
+// loop applies: the loop reads Magpie's kept quotas itself before it
+// picks the account and after the refresh (finishKeptJob), so that every
+// reading is applied in the order it was read. All else is done by the
+// loop too: picking the account, the refresh record and saving
+// state.json. The loop takes the request to save state.json right before
+// the refresh is sent from asks, and the refresh's result from result, as
+// it takes commands from cmdCh. The fields other than the channels belong
+// to the loop.
+//
+// The job is the loop's from the moment its goroutine starts until the
+// loop takes the result, which is the last thing the goroutine does: so
+// the loop can always wait for a job it has to end.
 type keptJob struct {
-	// ctx ends when the loop stops, and once the job has ended.
+	// stop is the loop's context, which ends when the loop stops; ctx
+	// ends with it, and once the job has ended.
+	stop   context.Context
 	ctx    context.Context
 	cancel context.CancelFunc
-	// results gets one keptStep from each goroutine of the job: first the
-	// reading before the pick, then the refresh. Its room for one lets
-	// the goroutine end without waiting for the loop.
-	results chan keptStep
+	// result gets the refresh's result. Its room for one lets the
+	// goroutine end without waiting for the loop.
+	result chan refreshResult
 	// asks gets the request to save state.json right before the refresh
 	// is sent (host.BeforeSend).
 	asks chan keptAsk
-	// cred is the account refreshed, nil until it is picked.
-	cred *Cred
-	// record is the account's refresh record; tried and previous are its
-	// times of trying and of sending before the job, and at the time of
-	// trying the job records once the refresh is sent, or turns out no
-	// longer due (takeKeptStep). before is the time of the account's
-	// reading applied before the refresh.
+	// cred is the account refreshed. record is its refresh record; tried
+	// and previous are its times of trying and of sending before the job,
+	// and at the time of trying the job records once the refresh is sent,
+	// or turns out no longer due (finishKeptJob). before is the time of
+	// the account's reading applied before the refresh.
+	cred            *Cred
 	record          *store.KeptRefreshState
 	tried, previous int64
 	at              int64
 	before          time.Time
 	// noted is set once the loop has recorded the refresh as sent and
-	// saved state.json (markKeptSent).
-	noted bool
-}
-
-// keptStep is what a goroutine of a keptJob brought.
-type keptStep struct {
-	// refreshed is false for the reading before the pick, which is kept
-	// and err, and true for the refresh, which is result.
-	refreshed bool
-	kept      []host.KeptQuota
-	err       error
-	result    refreshResult
+	// saved state.json (answerKeptAsk); stopped once the loop is stopping
+	// (stopKeptRefresh).
+	noted, stopped bool
 }
 
 // keptAsk is the request of a keptJob's goroutine to save state.json
@@ -78,17 +74,22 @@ type keptStep struct {
 // waits for the answer, which goes to reply, with room for one.
 type keptAsk struct {
 	ctx   context.Context
-	reply chan error
+	reply chan keptAnswer
 }
 
-// keptOutcome is what the loop made of a keptStep (takeKeptStep).
+// keptAnswer is the loop's answer to a keptAsk: err when the refresh is
+// not to be sent; otherwise sendBy, the time on the clock of time.Now
+// after which the refresh is no longer sent, as it would then be sent
+// after the time of sending state.json has (answerKeptAsk).
+type keptAnswer struct {
+	err    error
+	sendBy time.Time
+}
+
+// keptOutcome is what the loop made of the result of a scheduled refresh
+// (finishKeptJob): pin is the account refreshed, sent whether the refresh
+// was sent, and err the refresh's error as refreshKept gives it.
 type keptOutcome struct {
-	// read tells that the kept quotas read before the pick were applied.
-	read bool
-	// done tells that the job has ended; pin is then the account
-	// refreshed, "" for none, sent whether the refresh was sent, and err
-	// the refresh's error as refreshKept gives it.
-	done bool
 	pin  string
 	sent bool
 	err  error
@@ -97,6 +98,10 @@ type keptOutcome struct {
 // errKeptLoopBusy is the cause of a scheduled refresh not sent because the
 // loop did not save state.json within keptAskWait.
 var errKeptLoopBusy = errors.New("后台循环繁忙，没有发出刷新请求")
+
+// errKeptSendLate is the error of a scheduled refresh not sent because its
+// goroutine went on only after the time of sending the loop saved.
+var errKeptSendLate = errors.New("保存 state.json 后等待过久，没有发出刷新请求")
 
 // errKeptRefreshPending is the error of a manual refresh whose time ran
 // out while it waited for the scheduled refresh of the same account.
@@ -110,21 +115,22 @@ func (e *Engine) keptAsks() chan keptAsk {
 	return e.keptJob.asks
 }
 
-// keptResults is the results channel of the refresh in progress, nil for
+// keptResult is the result channel of the refresh in progress, nil for
 // none.
-func (e *Engine) keptResults() chan keptStep {
+func (e *Engine) keptResult() chan refreshResult {
 	if e.keptJob == nil {
 		return nil
 	}
-	return e.keptJob.results
+	return e.keptJob.result
 }
 
 // startKeptRefresh starts having Magpie refresh the quota of one account
 // whose quota comes only from Magpie and whose kept reading has grown old,
-// and reports whether it started. The loop runs it at the end of each
-// pass. A Claude refresh can wait for Claude Code's /usage, so the job
-// waits for Magpie in goroutines of its own (keptJob), and the loop goes
-// on with its other work meanwhile. One refresh runs at a time.
+// and reports whether it read and applied Magpie's kept quotas for it. The
+// loop runs it once each pass, after the queries. A Claude refresh can
+// wait for Claude Code's /usage, so the refresh waits for Magpie in a
+// goroutine of its own (keptJob), and the loop goes on with its other work
+// meanwhile. One refresh runs at a time.
 //
 // It runs only when a scheduled round or a probe read Magpie's kept quota
 // of such an account since the last refresh started (keptRefreshWanted),
@@ -132,13 +138,13 @@ func (e *Engine) keptResults() chan keptStep {
 // the next one included (keptRoundRefreshed); none of the accounts whose
 // token has expired (renewDue) counts against it. A refresh that ends
 // after the next scheduled round has started takes that round's turn.
-// First the job reads Magpie's kept quotas again, and the loop applies the
-// cards of these accounts (takeKeptOnly), so that the account it refreshes
-// is still due by Magpie's latest cards: an account Magpie has read again
-// meanwhile, or whose card no longer has an error, takes no turn. The
-// account is the one keptRefreshPick then ranks first: so that every
-// account has its turn, and no turn is lost to an account that comes later
-// in the round. See takeKeptStep for the refresh.
+// First the loop reads Magpie's kept quotas again within keptRereadWait,
+// and applies the cards of these accounts (takeKeptOnly), so that the
+// account it refreshes is still due by Magpie's latest cards: an account
+// Magpie has read again meanwhile, or whose card no longer has an error,
+// takes no turn. The account is the one keptRefreshPick then ranks first:
+// so that every account has its turn, and no turn is lost to an account
+// that comes later in the round. See finishKeptJob for the result.
 func (e *Engine) startKeptRefresh(ctx context.Context) bool {
 	if e.keptJob != nil {
 		return false
@@ -151,115 +157,150 @@ func (e *Engine) startKeptRefresh(ctx context.Context) bool {
 	if e.keptRefreshPick(e.now()) == nil {
 		return false
 	}
+	read, cancelRead := context.WithTimeout(ctx, keptRereadWait)
+	kept, err := e.host.KeptQuotas(read)
+	cancelRead()
+	if err != nil {
+		e.logf("debug", "读取 Magpie 额度记录失败，本轮不刷新：%v", err)
+		return false
+	}
+	e.takeKeptOnly(ctx, kept)
+	now := e.now()
+	cred := e.keptRefreshPick(now)
+	if cred == nil {
+		return true
+	}
+	record := e.keptRecord(cred.AuthIndex)
 	jobCtx, cancel := context.WithCancel(ctx)
-	job := &keptJob{ctx: jobCtx, cancel: cancel, results: make(chan keptStep, 1), asks: make(chan keptAsk)}
+	job := &keptJob{stop: ctx, ctx: jobCtx, cancel: cancel,
+		result: make(chan refreshResult, 1), asks: make(chan keptAsk),
+		cred: cred, record: record, tried: record.Tried, previous: record.Sent, at: now.Unix(),
+		before: e.keptAt[cred.AuthIndex]}
 	e.keptJob = job
-	e.goKept(job, false, func() keptStep {
-		read, cancelRead := context.WithTimeout(jobCtx, keptRereadWait)
-		defer cancelRead()
-		kept, err := e.host.KeptQuotas(read)
-		return keptStep{kept: kept, err: err}
-	})
+	go e.sendKeptRefresh(job, cred.AuthIndex)
 	return true
 }
 
-// goKept runs f, a goroutine of job, and hands its keptStep to the loop.
-// A panic is logged and handed over as the step's error, so that the loop
-// is not left waiting; refreshed tells which step f is.
-func (e *Engine) goKept(job *keptJob, refreshed bool, f func() keptStep) {
-	go func() {
-		var step keptStep
-		defer func() {
-			if r := recover(); r != nil {
-				e.logf("error", "后台额度刷新异常：%v\n%s", r, debug.Stack())
-				err := fmt.Errorf("内部错误：%v", r)
-				step = keptStep{refreshed: refreshed, err: err, result: refreshResult{err: err}}
-			}
-			job.results <- step
-		}()
-		step = f()
+// sendKeptRefresh, the goroutine of job, has Magpie refresh the account
+// pin within keptJobTimeout, and hands the result to the loop. The
+// context it gives the host asks for no refresh unless the account's card,
+// which the host reads once more right before, is still keptRefreshAge old
+// (host.WithStaleAge), and has the loop save state.json right before the
+// refresh is sent (askSave). It reads nothing else: the loop reads
+// Magpie's kept quotas after the refresh itself.
+//
+// A panic is logged and handed over as the refresh's error, so that the
+// loop is not left waiting. Whether the refresh was sent is then unknown,
+// so it counts as sent: its time of sending stays.
+func (e *Engine) sendKeptRefresh(job *keptJob, pin string) {
+	var r refreshResult
+	defer func() {
+		if p := recover(); p != nil {
+			e.logf("error", "后台额度刷新异常：%v\n%s", p, debug.Stack())
+			r = refreshResult{err: fmt.Errorf("内部错误：%v", p), sent: true}
+		}
+		job.result <- r
 	}()
-}
-
-// sendKeptRefresh, run by the goroutine of job, has Magpie refresh the
-// account pin. The context it gives the host asks for no refresh unless
-// the account's card, which the host reads once more right before, is
-// still keptRefreshAge old (host.WithStaleAge), and has the loop save
-// state.json right before the refresh is sent (askSave).
-func (e *Engine) sendKeptRefresh(job *keptJob, pin string) refreshResult {
 	refresh, cancel := context.WithTimeout(job.ctx, keptJobTimeout())
 	defer cancel()
 	sending := host.WithBeforeSend(host.WithStaleAge(refresh, keptRefreshAge), func() error {
 		return job.askSave(refresh)
 	})
-	return e.fetchRefresh(job.ctx, sending, pin)
+	r = e.requestRefresh(sending, pin)
 }
 
 // askSave asks the loop to record the refresh as sent and save state.json
 // (answerKeptAsk), and waits for the answer within ctx and keptAskWait.
-// It fails with errKeptLoopBusy when the loop does not answer in time; the
-// refresh is then not sent.
+// It fails with errKeptLoopBusy when the loop does not answer in time, and
+// with errKeptSendLate when the answer's sendBy has passed; the refresh is
+// then not sent.
 func (j *keptJob) askSave(ctx context.Context) error {
 	wait, cancel := context.WithTimeoutCause(ctx, keptAskWait, errKeptLoopBusy)
 	defer cancel()
-	ask := keptAsk{ctx: wait, reply: make(chan error, 1)}
+	ask := keptAsk{ctx: wait, reply: make(chan keptAnswer, 1)}
 	select {
 	case j.asks <- ask:
 	case <-wait.Done():
 		return context.Cause(wait)
 	}
+	var a keptAnswer
 	select {
-	case err := <-ask.reply:
-		return err
+	case a = <-ask.reply:
 	case <-wait.Done():
 		// An answer that came at the same time wins, so that the loop and
 		// the host agree on whether the refresh was recorded.
 		select {
-		case err := <-ask.reply:
-			return err
+		case a = <-ask.reply:
 		default:
 			return context.Cause(wait)
 		}
 	}
+	if a.err == nil && time.Now().After(a.sendBy) {
+		return errKeptSendLate
+	}
+	return a.err
 }
 
 // answerKeptAsk records the refresh of job as tried and as sent, and saves
-// state.json (markKeptSent), unless its goroutine no longer waits for the
-// answer. The time of trying is recorded only now, so that no other save
-// of the loop writes it for a refresh that is not sent. The answer is the
-// last thing it does: the goroutine goes on at once.
+// state.json (prewriteKeptSent), unless its goroutine no longer waits for
+// the answer, or the account is no longer one whose quota comes only from
+// Magpie, as when it was switched off meanwhile. The time of trying is
+// recorded only now, so that no other save of the loop writes it for a
+// refresh that is not sent. The time of sending stays the one written
+// ahead to state.json until the refresh has returned (finishKeptJob), so
+// that no save of the loop writes a time before the refresh is sent; the
+// answer's sendBy keeps the goroutine from sending after that time. The
+// answer is the last thing it does: the goroutine goes on at once.
 func (e *Engine) answerKeptAsk(job *keptJob, ask keptAsk) {
 	if ask.ctx.Err() != nil {
-		ask.reply <- context.Cause(ask.ctx)
+		ask.reply <- keptAnswer{err: context.Cause(ask.ctx)}
+		return
+	}
+	if !e.keptOnlyLoaded(job.cred.AuthIndex) {
+		ask.reply <- keptAnswer{err: errRefreshAccountGone}
 		return
 	}
 	job.record.Tried = job.at
-	err := e.markKeptSent(ask.ctx, job.record, job.previous, job.untry)
+	limit, _, err := e.prewriteKeptSent(ask.ctx, job.record, job.previous, job.untry)
 	if err != nil {
 		job.untry()
+		ask.reply <- keptAnswer{err: err}
+		return
 	}
-	job.noted = err == nil
-	ask.reply <- err
+	job.noted = true
+	ask.reply <- keptAnswer{sendBy: time.Now().Add(time.Unix(limit, 0).Sub(e.now()))}
+}
+
+// keptOnlyLoaded reports whether the account pin is loaded and its quota
+// comes only from Magpie.
+func (e *Engine) keptOnlyLoaded(pin string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cred := e.creds[pin]
+	return cred != nil && cred.keptOnly()
 }
 
 // untry takes back the time of trying the job recorded.
-func (j *keptJob) untry() {
-	if j.record != nil {
-		j.record.Tried = j.tried
-	}
-}
+func (j *keptJob) untry() { j.record.Tried = j.tried }
 
-// takeKeptStep applies step, what a goroutine of the refresh in progress
-// brought, and returns what the loop made of it.
+// finishKeptJob ends the refresh in progress with r, its result, and
+// returns what the loop made of it. ctx is for what it reads and applies:
+// the loop's own, or that of the manual refresh waiting for the job
+// (awaitKeptJob), which then ends no later than the manual refresh.
 //
-// After the reading before the pick, it applies the cards (takeKeptOnly),
-// picks the account (keptRefreshPick) and starts the refresh. The job ends with nothing refreshed when the reading failed or
-// no account is due.
+// The loop reads Magpie's kept quotas again within keptRereadWait and
+// applies the account's card (settleRefresh); the card the refresh
+// answered is not applied, as the loop may have applied a newer reading
+// since Magpie gave it. A host.KeptRefresher's refresh counts by whether
+// it answered a card, which is newer than the reading before it.
 //
-// After the refresh: a refresh that is sent is recorded as tried
-// (store.KeptRefreshState Tried), with whether it brought a new reading
-// (noteKeptRefresh), and takes the round's turn. The host sends none when
-// the account's card it reads right before is a reading younger than
+// A refresh that is sent is recorded as tried (store.KeptRefreshState
+// Tried), with whether it brought a new reading (noteKeptRefresh), and
+// takes the round's turn, also when the account is no longer loaded. Its
+// time of sending, written ahead to state.json before it was sent
+// (answerKeptAsk), becomes the time the refresh returned when that is
+// sooner: never before it was sent. The host sends none when the
+// account's card it reads right before is a reading younger than
 // keptRefreshAge without an error (host.ErrRefreshNotDue), as when Magpie
 // read the account meanwhile, or the card is one takeKeptOnly could not
 // apply: the refresh then counts as not sent, and the account shows no
@@ -270,48 +311,28 @@ func (j *keptJob) untry() {
 // not save state.json in time (errKeptLoopBusy) is not recorded as tried,
 // shows no error either, and asks for another refresh. One not sent for
 // another reason, as when state.json cannot be saved before it
-// (markKeptSent) or the host refuses it (host.ErrRefreshUnsent), counts
-// for none of them. The time of trying goes into state.json with the save
-// right before the refresh is sent (answerKeptAsk); for a refresh not
-// sent after that save, it is taken back before state.json takes back the
-// time of sending, so that state.json keeps neither. Its
-// error becomes the account's error on the page in either case, unless
-// the refresh was no longer due.
+// (prewriteKeptSent) or the host refuses it (host.ErrRefreshUnsent), counts
+// for none of them. For a refresh not sent after the save before it, the
+// time of trying is taken back before state.json takes back the time of
+// sending, so that state.json keeps neither. Its error becomes the
+// account's error on the page in either case, unless the refresh was no
+// longer due.
 //
 // When the loop is stopping, the times of a refresh not sent are taken
 // back, and nothing else is applied.
-func (e *Engine) takeKeptStep(cfg config.Config, step keptStep) keptOutcome {
+func (e *Engine) finishKeptJob(ctx context.Context, cfg config.Config, r refreshResult) keptOutcome {
 	job := e.keptJob
-	ctx := job.ctx
-	stopping := ctx.Err() != nil
-	if !step.refreshed {
-		if stopping || step.err != nil {
-			if !stopping {
-				e.logf("debug", "读取 Magpie 额度记录失败，本轮不刷新：%v", step.err)
-			}
-			e.endKeptJob()
-			return keptOutcome{done: true}
-		}
-		e.takeKeptOnly(ctx, step.kept)
-		now := e.now()
-		cred := e.keptRefreshPick(now)
-		if cred == nil {
-			e.endKeptJob()
-			return keptOutcome{read: true, done: true}
-		}
-		record := e.keptRecord(cred.AuthIndex)
-		job.cred, job.record = cred, record
-		job.tried, job.previous, job.at = record.Tried, record.Sent, now.Unix()
-		job.before = e.keptAt[cred.AuthIndex]
-		pin := cred.AuthIndex
-		e.goKept(job, true, func() keptStep {
-			return keptStep{refreshed: true, result: e.sendKeptRefresh(job, pin)}
-		})
-		return keptOutcome{read: true}
-	}
-	defer e.endKeptJob()
-	r := step.result
+	stopping := job.stopped || job.stop.Err() != nil
+	// The job ends first, so that it ends even when what follows fails.
+	e.keptJob = nil
+	job.cancel()
 	pin := job.cred.AuthIndex
+	if r.sent && job.noted {
+		if at := ceilUnix(e.now()); at < job.record.Sent {
+			job.record.Sent = at
+			e.dirty = true
+		}
+	}
 	e.settleSent(job.record, r.sent, job.noted, job.previous, job.untry)
 	if !r.sent {
 		job.untry()
@@ -319,19 +340,29 @@ func (e *Engine) takeKeptStep(cfg config.Config, step keptStep) keptOutcome {
 		job.record.Tried = job.at
 		e.dirty = true
 	}
-	out := keptOutcome{done: true, pin: pin, sent: r.sent}
+	out := keptOutcome{pin: pin, sent: r.sent}
 	if stopping {
-		out.err = context.Cause(ctx)
+		out.err = context.Cause(job.ctx)
 		return out
+	}
+	if r.sent {
+		e.keptRoundRefreshed = true
 	}
 	e.mu.Lock()
 	cred := e.creds[pin]
 	e.mu.Unlock()
-	if cred == nil {
-		// The account is no longer loaded: its card is not applied.
+	if cred == nil || !cred.keptOnly() {
+		// The account is no longer loaded: no card of it is applied.
+		if r.sent {
+			e.noteKeptRefresh(pin, r.err == nil)
+		}
 		out.err = errRefreshAccountGone
 		return out
 	}
+	r.answered = false
+	reread, cancel := context.WithTimeout(ctx, keptRereadWait)
+	r.kept, r.keptErr = e.host.KeptQuotas(reread)
+	cancel()
 	label := labelFor(providers.Title(cred.Provider), cred)
 	err := e.settleRefresh(ctx, cred, job.before, r)
 	out.err = err
@@ -348,7 +379,6 @@ func (e *Engine) takeKeptStep(cfg config.Config, step keptStep) keptOutcome {
 		return out
 	}
 	if r.sent {
-		e.keptRoundRefreshed = true
 		e.noteKeptRefresh(pin, err == nil)
 	}
 	e.renewElapsed(ctx, cfg, cred)
@@ -367,37 +397,28 @@ func (e *Engine) takeKeptStep(cfg config.Config, step keptStep) keptOutcome {
 	return out
 }
 
-// endKeptJob ends the refresh in progress.
-func (e *Engine) endKeptJob() {
-	if job := e.keptJob; job != nil {
-		job.cancel()
-		e.keptJob = nil
-	}
-}
-
 // awaitKeptJob makes a manual refresh of cred, an account whose quota
-// comes only from Magpie, wait for the scheduled refresh in progress when
-// it refreshes cred, or has not picked its account yet. Meanwhile the
-// loop answers the job's request to save state.json and applies what its
-// goroutines bring, as it would when idle. answered tells that the manual
-// refresh is answered with err: the error of the scheduled refresh when it was sent;
-// errKeptRefreshPending, with Magpie's last reading applied, when renew
-// ends first at the end of the manual refresh; the cause of renew when the
-// loop stops. Otherwise, as when no such refresh is in progress or it was
-// not sent, the manual refresh goes on by itself.
+// comes only from Magpie, wait for the scheduled refresh of cred in
+// progress, if any. Meanwhile the loop answers the job's request to save
+// state.json, as it would when idle. answered tells that the manual
+// refresh is answered with err: the error of the scheduled refresh when it
+// was sent, which the loop settles within ctx, as the manual refresh would
+// its own; errKeptRefreshPending, with Magpie's last reading applied, when
+// renew ends first at the end of the manual refresh; the cause of renew
+// when the loop stops. Otherwise, as when no such refresh is in progress
+// or it was not sent, the manual refresh goes on by itself.
 func (e *Engine) awaitKeptJob(ctx, renew context.Context, cfg config.Config, cred *Cred) (answered bool, err error) {
+	job := e.keptJob
+	if job == nil || job.cred.AuthIndex != cred.AuthIndex {
+		return false, nil
+	}
 	for {
-		job := e.keptJob
-		if job == nil || (job.cred != nil && job.cred.AuthIndex != cred.AuthIndex) {
-			return false, nil
-		}
 		select {
 		case ask := <-job.asks:
 			e.answerKeptAsk(job, ask)
-		case step := <-job.results:
-			if out := e.takeKeptStep(cfg, step); out.done && out.pin == cred.AuthIndex && out.sent {
-				return true, out.err
-			}
+		case r := <-job.result:
+			out := e.finishKeptJob(ctx, cfg, r)
+			return out.sent, out.err
 		case <-renew.Done():
 			if !timeUp(renew) {
 				return true, context.Cause(renew)
@@ -410,16 +431,20 @@ func (e *Engine) awaitKeptJob(ctx, renew context.Context, cfg config.Config, cre
 
 // stopKeptRefresh cancels the refresh in progress, and waits for its
 // goroutine to end, so that the loop's last save holds what it made of it
-// (takeKeptStep).
+// (finishKeptJob).
 func (e *Engine) stopKeptRefresh(cfg config.Config) {
-	for e.keptJob != nil {
-		job := e.keptJob
-		job.cancel()
+	job := e.keptJob
+	if job == nil {
+		return
+	}
+	job.stopped = true
+	job.cancel()
+	for e.keptJob == job {
 		select {
 		case ask := <-job.asks:
 			e.answerKeptAsk(job, ask)
-		case step := <-job.results:
-			e.takeKeptStep(cfg, step)
+		case r := <-job.result:
+			e.finishKeptJob(job.stop, cfg, r)
 		}
 	}
 }

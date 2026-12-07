@@ -15,31 +15,29 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
-// runKeptRefresh starts the scheduled refresh as the loop does at the end
-// of a pass (startKeptRefresh), and serves it in the loop's place until it
+// runKeptRefresh starts the scheduled refresh as the loop does once a
+// pass (startKeptRefresh), and serves it in the loop's place until it
 // ends. It reports whether Magpie's kept quotas were read and applied for
 // it.
 func (e *Engine) runKeptRefresh(ctx context.Context, cfg config.Config) bool {
-	if !e.startKeptRefresh(ctx) {
-		return false
-	}
-	read := false
+	read := e.startKeptRefresh(ctx)
 	for e.keptJob != nil {
-		read = e.serveKeptJob(cfg).read || read
+		e.serveKeptJob(ctx, cfg)
 	}
 	return read
 }
 
-// serveKeptJob serves the refresh in progress in the loop's place until a
-// goroutine of it hands over a step, and returns what the loop made of it.
-func (e *Engine) serveKeptJob(cfg config.Config) keptOutcome {
+// serveKeptJob serves the refresh in progress in the loop's place until
+// its goroutine hands over the result, and returns what the loop made of
+// it.
+func (e *Engine) serveKeptJob(ctx context.Context, cfg config.Config) keptOutcome {
+	job := e.keptJob
 	for {
-		job := e.keptJob
 		select {
 		case ask := <-job.asks:
 			e.answerKeptAsk(job, ask)
-		case step := <-job.results:
-			return e.takeKeptStep(cfg, step)
+		case r := <-job.result:
+			return e.finishKeptJob(ctx, cfg, r)
 		}
 	}
 }
@@ -230,15 +228,12 @@ func TestKeptRefreshNotSentWhenTheLoopIsBusy(t *testing.T) {
 	cfg := e.config()
 	sh := &sendHost{renewHost: renew, c: c, dir: e.dataDir}
 	e.host = sh
-	if !e.startKeptRefresh(context.Background()) {
+	if !e.startKeptRefresh(context.Background()) || e.keptJob == nil {
 		t.Fatal("not started")
 	}
-	if out := e.serveKeptJob(cfg); !out.read || e.keptJob == nil {
-		t.Fatalf("outcome %+v", out)
-	}
 	// The loop is busy: the request to save is not taken.
-	out := e.takeKeptStep(cfg, <-e.keptJob.results)
-	if !out.done || out.sent || !errors.Is(out.err, errKeptLoopBusy) {
+	out := e.finishKeptJob(context.Background(), cfg, <-e.keptJob.result)
+	if out.sent || !errors.Is(out.err, errKeptLoopBusy) {
 		t.Fatalf("outcome %+v", out)
 	}
 	if len(sh.sentAts) != 0 || e.keptJob != nil {
@@ -269,7 +264,6 @@ func TestManualRefreshWaitsForTheKeptRefreshWithinItsTime(t *testing.T) {
 	if !e.startKeptRefresh(context.Background()) {
 		t.Fatal("not started")
 	}
-	e.serveKeptJob(cfg)
 	waitClosed(t, bh.entered, "scheduled refresh")
 	err := manualRefresh(e, "3")
 	if err == nil || !strings.Contains(err.Error(), errKeptRefreshPending.reason) {
@@ -279,7 +273,7 @@ func TestManualRefreshWaitsForTheKeptRefreshWithinItsTime(t *testing.T) {
 		t.Fatalf("job %v, refreshes %v", e.keptJob, bh.refreshes())
 	}
 	close(bh.release)
-	if out := e.serveKeptJob(cfg); !out.done || !out.sent || out.err != nil {
+	if out := e.serveKeptJob(context.Background(), cfg); !out.sent || out.err != nil {
 		t.Fatalf("outcome %+v", out)
 	}
 	if r := e.state.KeptRefreshFor("3"); r.Sent == 0 || r.Tried == 0 || !e.keptRoundRefreshed {

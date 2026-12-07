@@ -4,8 +4,8 @@
 // One goroutine owns the state and performs the network work in order. The
 // HTTP API talks to it through channels, so a request never waits on an
 // upstream request it did not ask for. Only the scheduled refresh of
-// Magpie waits for Magpie in a goroutine of its own, and hands what it
-// reads to the loop the same way (keptJob).
+// Magpie waits for Magpie's answer in a goroutine of its own, and hands
+// the result to the loop the same way (keptJob).
 package engine
 
 import (
@@ -710,12 +710,12 @@ func (e *Engine) run() {
 		if release.Comparable(e.version) && !now.Before(nextRelease) {
 			nextRelease = e.checkRelease(ctx, cfg)
 		}
-		e.flushSamples(e.now(), false)
-		e.refreshTargets(cfg)
-		e.saveState()
 		// After the queries of the pass, which tell whether a refresh is
 		// wanted. The refresh waits for Magpie in its own goroutine.
 		e.startKeptRefresh(ctx)
+		e.flushSamples(e.now(), false)
+		e.refreshTargets(cfg)
+		e.saveState()
 		e.mu.Lock()
 		e.nextPoll = nextPoll
 		e.mu.Unlock()
@@ -750,9 +750,9 @@ func (e *Engine) run() {
 		case ask := <-e.keptAsks():
 			timer.Stop()
 			e.answerKeptAsk(e.keptJob, ask)
-		case step := <-e.keptResults():
+		case r := <-e.keptResult():
 			timer.Stop()
-			e.takeKeptStep(cfg, step)
+			e.finishKeptJob(ctx, cfg, r)
 			e.flushSamples(e.now(), false)
 			e.refreshTargets(cfg)
 			e.saveState()

@@ -1361,9 +1361,9 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 // taken back. A host that does not tell when it sends is recorded after
 // the refresh, as sent when it answered.
 //
-// While a scheduled refresh of the account is in progress, or one whose
-// account is not picked yet, the refresh waits for it within renew
-// (awaitKeptJob): a scheduled refresh that is sent answers in its place.
+// While a scheduled refresh of the account is in progress, the refresh
+// waits for it within renew (awaitKeptJob): a scheduled refresh that is
+// sent answers in its place.
 func (e *Engine) refreshKept(ctx, renew context.Context, cfg config.Config, cred *Cred) error {
 	if !cred.keptOnly() {
 		before := e.keptAt[cred.AuthIndex]
@@ -1432,16 +1432,27 @@ func (e *Engine) settleSent(record *store.KeptRefreshState, sent, noted bool, pr
 // be sent. unsent, when not nil, runs before the save that takes the
 // refresh back (settleSent).
 func (e *Engine) markKeptSent(renew context.Context, record *store.KeptRefreshState, previous int64, unsent func()) error {
-	limit := ceilUnix(e.now().Add(keptSaveLimit))
+	_, at, err := e.prewriteKeptSent(renew, record, previous, unsent)
+	if err == nil {
+		record.Sent = ceilUnix(at)
+		e.dirty = true
+	}
+	return err
+}
+
+// prewriteKeptSent is markKeptSent up to the save: it returns limit, the
+// time of sending state.json now has, which record has too, and at, when
+// the save ended. The caller records when the refresh was sent.
+func (e *Engine) prewriteKeptSent(renew context.Context, record *store.KeptRefreshState, previous int64, unsent func()) (limit int64, at time.Time, err error) {
+	limit = ceilUnix(e.now().Add(keptSaveLimit))
 	record.Sent = limit
 	e.dirty = true
 	if err := e.saveStateErr(); err != nil {
 		record.Sent = previous
 		e.logf("warn", "保存 state.json 失败，没有发出 Magpie 额度刷新：%v", err)
-		return &refreshFailure{reason: errSaveBeforeSendReason, err: err}
+		return 0, time.Time{}, &refreshFailure{reason: errSaveBeforeSendReason, err: err}
 	}
-	at := e.now()
-	var err error
+	at = e.now()
 	switch {
 	case renew.Err() != nil:
 		err = fmt.Errorf("保存 state.json 后已到期限，没有发出刷新：%w", context.Cause(renew))
@@ -1449,9 +1460,7 @@ func (e *Engine) markKeptSent(renew context.Context, record *store.KeptRefreshSt
 		e.logf("warn", "保存 state.json 用时超过 %s，没有发出 Magpie 额度刷新", keptSaveLimit)
 		err = &refreshFailure{reason: "保存 state.json 用时过长，没有发出刷新请求，详见日志", err: errors.New("保存 state.json 用时过长")}
 	default:
-		record.Sent = ceilUnix(at)
-		e.dirty = true
-		return nil
+		return limit, at, nil
 	}
 	if unsent != nil {
 		unsent()
@@ -1459,7 +1468,7 @@ func (e *Engine) markKeptSent(renew context.Context, record *store.KeptRefreshSt
 	record.Sent = previous
 	e.dirty = true
 	e.saveState()
-	return err
+	return 0, time.Time{}, err
 }
 
 // errSaveBeforeSendReason is the reason of a refresh not sent because
@@ -1504,15 +1513,29 @@ type refreshResult struct {
 	// reads no usage of it.
 	sent bool
 	// kept and keptErr are Magpie's kept quotas, read again when the
-	// refresh answered no card.
+	// refresh answered no card, and after every scheduled refresh in
+	// place of its card (finishKeptJob).
 	kept    []host.KeptQuota
 	keptErr error
 }
 
 // fetchRefresh has Magpie refresh the quota of the account pin within
-// renew, and reads the kept quota again within keptRereadWait of ctx when
-// the refresh answered no card. It touches no state of the engine.
+// renew (requestRefresh), and reads the kept quota again within
+// keptRereadWait of ctx when the refresh answered no card.
 func (e *Engine) fetchRefresh(ctx, renew context.Context, pin string) refreshResult {
+	r := e.requestRefresh(renew, pin)
+	if !r.answered {
+		reread, cancel := context.WithTimeout(ctx, keptRereadWait)
+		r.kept, r.keptErr = e.host.KeptQuotas(reread)
+		cancel()
+	}
+	return r
+}
+
+// requestRefresh has Magpie refresh the quota of the account pin within
+// renew, and reads nothing more. It touches no state of the engine, so
+// that the goroutine of a scheduled refresh can run it (sendKeptRefresh).
+func (e *Engine) requestRefresh(renew context.Context, pin string) refreshResult {
 	var r refreshResult
 	var refresher host.KeptRefresher
 	refresher, r.cards = e.host.(host.KeptRefresher)
@@ -1537,11 +1560,6 @@ func (e *Engine) fetchRefresh(ctx, renew context.Context, pin string) refreshRes
 		r.err = &refreshFailure{reason: errRefreshLimitedReason, err: r.err}
 	case r.err != nil && timeUp(renew):
 		r.err = fmt.Errorf("超过手动刷新的时限，未完成：%w", r.err)
-	}
-	if !r.answered {
-		reread, cancel := context.WithTimeout(ctx, keptRereadWait)
-		r.kept, r.keptErr = e.host.KeptQuotas(reread)
-		cancel()
 	}
 	return r
 }
