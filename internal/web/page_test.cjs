@@ -1857,9 +1857,9 @@ test("a quota group of an account with several names its service apart from the 
     group_order: ["GPT", "Claude", "Gemini", "Claude / GPT"],
   };
   const providerTitle = (id) => titles[id] || id;
-  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "fitName", "graphemes", "chartRows", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime"], {
+  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "fitName", "graphemes", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime"], {
     status, providerTitle, rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5,
-    gapLimit: () => 900, pooled: () => [], graphemeSegmenter: undefined,
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], graphemeSegmenter: undefined,
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
   assert.deepEqual(plain(ctx.sharedGroups(status.accounts)), { "antigravity:4:gemini": "antigravity", "antigravity:4:cg": "antigravity" });
@@ -2207,10 +2207,10 @@ test("a Claude account with several groups never shows Claude · Claude", () => 
     ],
     group_order: ["Claude", "Fable"],
   };
-  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor",
+  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "isReset",
     "accountWeight", "pooledRow", "parseTime", "renderChartTable"], {
     status, providerTitle: (id) => titles[id] || id, rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5,
-    gapLimit: () => 900, pooled: () => [],
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [],
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
   const now = 1795280000;
@@ -2312,10 +2312,10 @@ test("masking blurs the suffix of an account and leaves its service readable", (
   };
   const element = (tag, attrs = {}, children = []) => ({ tag, ...attrs, children });
   const ctx = context(["accountSecrets", "hasSecret", "maskedNodes", "sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName",
-    "chartRows", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime", "renderChartTable"], {
+    "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "renderChartTable"], {
     status, SENSITIVE: "account-sensitive", el: element, document: { createTextNode: (text) => ({ text }) },
     providerList: () => [{ id: "claude", title: "Claude" }, { id: "codex", title: "GPT" }], providerTitle: (id) => ({ claude: "Claude" })[id] || id,
-    rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5, gapLimit: () => 900, pooled: () => [],
+    rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5, gapLimit: () => 900, sampleStep: () => 300, pooled: () => [],
     clear: () => {}, pct: String, fmtCountdown: String, translate: (k) => k,
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
@@ -2383,78 +2383,626 @@ test("a redraw reads the font once and sets the canvas font only when it changes
   assert.doesNotMatch(overview, /getComputedStyle/);
 });
 
-function pooledContext() {
-  return context(["valueAt", "pooled", "resetAsOf", "gapValue", "estimatedRuns"], { RESET_JUMP: 5 });
+// The functions of an account's line (estimateLine) and of the totals,
+// tooltips and rates that read it.
+const LINE_FUNCTIONS = ["valueAt", "estimateLine", "resetTimes", "isReset", "lineAt", "pooled", "pooledAt", "pooledSamples", "rowAt",
+  "readingsOf", "cycleFloor", "lineParts", "drawnRuns", "declining", "curvePoints", "straightPath", "monotonePath", "estimatedRuns", "lineEnd",
+  "estimatedSpan", "runs"];
+function lineContext(names = [], globals = {}) {
+  return context(LINE_FUNCTIONS.concat(names), { RESET_JUMP: 5, ...globals });
+}
+const E_STEP = 300, E_LIMIT = 1050, E0 = 1000200;
+// An account's row as chartRows builds it, and a total of such rows.
+function lineRow(ctx, samples, resets = [], end = null, weight = 1, step = E_STEP, limit = E_LIMIT) {
+  const points = ctx.estimateLine(samples, resets, limit, step, 0, end);
+  return { weight, resets, samples, points, floor: ctx.cycleFloor(points), sampleFloor: ctx.cycleFloor(samples) };
+}
+function totalRow(ctx, kids, limit = E_LIMIT) {
+  return { children: kids, points: ctx.pooled(kids, limit, "points"), floor: ctx.pooled(kids, limit, "floor"), sampleFloor: ctx.pooledSamples(kids) };
+}
+// The parts the detail chart draws a row's line in, as renderDetail
+// splits one stretch of it.
+function lineSplit(ctx, row, keys = [1], limit = E_LIMIT) {
+  return ctx.lineParts(row.points, (t) => ctx.rowAt(row, t, limit, "points", true), keys);
 }
 
-test("a pooled total estimates an account missing data rather than leaving it out", () => {
-  const ctx = pooledContext();
-  const now = Math.floor(Date.now() / 1000), H = 3600, limit = 900;
-  const t0 = now - 4 * H;
-  const every = (from, to, value) => { const out = []; for (let t = from; t <= to; t += 300) out.push([t, value, 0]); return out; };
-  // a stays full; b reads 51% until a two-hour gap, then a passive 52%
-  // (a header reads a point above the usage API) and 51% again.
-  const a = { weight: 1, resets: [[t0, now + 5 * 86400]], points: every(t0, now, 100) };
-  const b = { weight: 1, resets: [[t0, now + 2 * 86400]],
-    points: every(t0, t0 + H, 51).concat([[t0 + 3 * H, 52, 1]], every(t0 + 3 * H + 300, now, 51)) };
-  a.floor = a.points; b.floor = b.points;
-  const out = ctx.pooled([a, b], limit, "points");
-  const gap = out.filter((p) => p[0] > t0 + H + limit && p[0] < t0 + 3 * H);
-  assert.ok(gap.length > 10);
-  // Never the 100% of a alone; b holds 51% and the total stays at 75.5%.
-  gap.forEach((p) => { assert.equal(p[1], 75.5); assert.equal(p[5], 1); });
-  const measured = out.filter((p) => p[0] <= t0 + H + limit || p[0] >= t0 + 3 * H);
-  measured.forEach((p) => assert.equal(p[5], 0));
-  // With no account fresh there is no point: a gap of the total.
-  const both = ctx.pooled([{ weight: 1, resets: [], points: [[t0, 50, 0], [t0 + 2 * H, 40, 0]] },
-    { weight: 1, resets: [], points: [[t0, 70, 0], [t0 + 2 * H, 60, 0]] }], limit, "points");
-  assert.deepEqual(JSON.parse(JSON.stringify(both.map((p) => p[0]))), [t0, t0 + 2 * H]);
+test("an account's line runs straight across a gap, never above the first sample, and holds after the last", () => {
+  const ctx = lineContext();
+  // 62% at E0 and 57% 108 minutes later, with nothing in between.
+  const samples = [[E0, 62, 0], [E0 + 6480, 57, 1]];
+  const out = ctx.estimateLine(samples, [], E_LIMIT, E_STEP, 0, null);
+  assert.equal(out[0], samples[0]);
+  assert.equal(out.at(-1), samples[1]);
+  const added = out.slice(1, -1);
+  assert.deepEqual(plain(added.map((p) => p[0])), Array.from({ length: 21 }, (_, i) => E0 + 300 * (i + 1)));
+  const straight = (t) => 62 - 5 * (t - E0) / 6480;
+  added.forEach((p) => {
+    assert.equal(p[5], 2);
+    assert.ok(Math.abs(p[1] - straight(p[0])) < 1e-9);
+    assert.deepEqual(plain(p.slice(2, 5)), [0, p[1], p[1]]);
+  });
+  for (let i = 1; i < out.length; i++) {
+    assert.ok(out[i][1] <= out[i - 1][1]);
+    assert.ok(out[i][0] - out[i - 1][0] <= E_LIMIT);
+  }
+  // The line is read off between its points too, also near the sample.
+  assert.equal(ctx.lineAt(out, E0, E_LIMIT), samples[0]);
+  const near = ctx.lineAt(out, E0 + 100, E_LIMIT);
+  assert.equal(near[5], 2);
+  assert.ok(Math.abs(near[1] - straight(E0 + 100)) < 1e-9);
+  assert.equal(ctx.lineAt(out, E0 - 1, E_LIMIT), null);
 
-  // A reset within the gap shows at the next sample of a fresh account;
-  // the total gets no point of its own there, so a stretch without any
-  // fresh account stays a gap.
-  const resetB = { weight: 1, resets: [[t0, t0 + H + 1800]], points: [[t0, 20, 0], [t0 + 3 * H, 100, 0]] };
-  const fresh = { weight: 1, resets: [], points: every(t0, t0 + 3 * H, 50) };
-  const total = ctx.pooled([resetB, fresh], limit, "points");
-  assert.deepEqual(JSON.parse(JSON.stringify(total.filter((p) => p[0] === t0 + H + 1800).map((p) => p[1]))), [75]);
-  assert.deepEqual(JSON.parse(JSON.stringify(total.filter((p) => p[0] === t0 + H + 1500).map((p) => p[1]))), [35]);
-  const lone = ctx.pooled([resetB, { weight: 1, resets: [], points: [[t0, 50, 0], [t0 + 3 * H, 50, 0]] }], limit, "points");
-  assert.deepEqual(JSON.parse(JSON.stringify(lone.map((p) => p[0]))), [t0, t0 + 3 * H]);
+  // A header's point above the usage API is no rise: the line stays level.
+  const rising = ctx.estimateLine([[E0, 51, 0], [E0 + 4000, 53, 1]], [], E_LIMIT, E_STEP, 0, null);
+  assert.ok(rising.slice(1, -1).every((p) => p[1] === 51));
+  assert.equal(ctx.isReset(rising.at(-1)), false);
+  // A rise of RESET_JUMP or more is a reset at an unknown time: the value
+  // holds up to the sample, which starts a cycle.
+  const jump = ctx.estimateLine([[E0, 10, 0], [E0 + 4000, 80, 0]], [], E_LIMIT, E_STEP, 0, null);
+  assert.ok(jump.slice(1, -1).every((p) => p[1] === 10));
+  assert.deepEqual(plain(jump.at(-1)), [E0 + 4000, 80, 0, 80, 80, 0, E0 + 4000]);
+
+  // Samples closer than the limit get nothing between them.
+  const dense = [[E0, 62, 0], [E0 + 900, 61, 0]];
+  assert.deepEqual(plain(ctx.estimateLine(dense, [], E_LIMIT, E_STEP, 0, null)), plain(dense));
+  assert.deepEqual(plain(ctx.estimateLine([], [], E_LIMIT, E_STEP, 0, E0)), []);
+  // After the last sample: its value up to end, the last point.
+  const tail = ctx.estimateLine([[E0, 30, 0]], [], E_LIMIT, E_STEP, 0, E0 + 3000);
+  assert.deepEqual(plain(tail.at(-1)), [E0 + 3000, 30, 0, 30, 30, 2]);
+  assert.ok(tail.slice(1).every((p) => p[1] === 30 && p[5] === 2));
+  // A recent last sample is held as measured; without end, as for an
+  // inactive window, nothing comes after the last sample.
+  assert.equal(ctx.estimateLine([[E0, 30, 0]], [], E_LIMIT, E_STEP, 0, E0 + E_LIMIT).length, 1);
+  assert.equal(ctx.estimateLine([[E0, 30, 0]], [], E_LIMIT, E_STEP, 0, null).length, 1);
+  assert.deepEqual(plain(ctx.lineAt([[E0, 30, 0]], E0 + E_LIMIT, E_LIMIT)), [E0, 30, 0]);
+  assert.equal(ctx.lineAt([[E0, 30, 0]], E0 + E_LIMIT + 1, E_LIMIT), null);
+
+  // The sample before the range lies days before it: the estimates start
+  // at from, still on the line from that sample.
+  const before = [[E0 - 5 * 86400, 60, 0], [E0 + 600, 50, 0]];
+  const late = ctx.estimateLine(before, [], E_LIMIT, E_STEP, E0 - E_STEP, null);
+  assert.ok(late.length < 10, String(late.length));
+  late.slice(1, -1).forEach((p) => {
+    assert.ok(p[0] >= E0 - E_STEP);
+    assert.ok(Math.abs(p[1] - (60 - 10 * (p[0] - before[0][0]) / (before[1][0] - before[0][0]))) < 1e-9);
+  });
 });
 
-test("an estimate falls between the samples around a gap and returns to full at a reset", () => {
-  const ctx = pooledContext();
-  const limit = 900, t0 = 1000000;
-  const plain = (v) => JSON.parse(JSON.stringify(v));
-  // The same cycle: straight from one sample to the next, never above the first.
-  const falling = [[t0, 60, 0], [t0 + 4000, 40, 0]];
-  assert.deepEqual(plain(ctx.gapValue(falling, [[t0, t0 + 9000]], t0 + 2000, limit)), { value: 50, estimated: true });
-  const rising = [[t0, 51, 0], [t0 + 4000, 53, 1]];
-  assert.equal(ctx.gapValue(rising, [[t0, t0 + 9000]], t0 + 2000, limit).value, 51);
-  // A recent sample is measured.
-  assert.deepEqual(plain(ctx.gapValue(falling, [], t0 + 600, limit)), { value: 60, estimated: false });
-  assert.equal(ctx.gapValue(falling, [], t0 - 1, limit), null);
-  // A reset within the gap: the last value until the reset, then from 100%
-  // to the next sample.
-  const across = [[t0, 10, 0], [t0 + 4000, 80, 0]];
-  const resets = [[t0, t0 + 2000], [t0 + 4000, t0 + 20000]];
-  assert.equal(ctx.gapValue(across, resets, t0 + 1999, limit).value, 10);
-  assert.equal(ctx.gapValue(across, resets, t0 + 2000, limit).value, 100);
-  assert.equal(ctx.gapValue(across, resets, t0 + 3000, limit).value, 90);
-  // A rise by a reset of unknown time holds the last value.
-  assert.equal(ctx.gapValue(across, [], t0 + 3000, limit).value, 10);
-  // After the last sample: the last value until the reset, then 100%.
-  assert.equal(ctx.gapValue([[t0, 30, 0]], [[t0, t0 + 2000]], t0 + 1500, limit).value, 30);
-  assert.equal(ctx.gapValue([[t0, 30, 0]], [[t0, t0 + 2000]], t0 + 2500, limit).value, 100);
+test("a reset counts where its plan held until its time, also where a long range buckets the samples", () => {
+  const ctx = lineContext();
+  assert.deepEqual(plain(ctx.resetTimes([[E0, E0 + 1200], [E0 + 600, E0 + 6000]], E0 + 1800)), []);
+  assert.deepEqual(plain(ctx.resetTimes([[E0, E0 + 1200], [E0 + 1500, E0 + 19200]], E0 + 1800)), [E0 + 1200]);
+  assert.deepEqual(plain(ctx.resetTimes([[E0, E0 + 1200]], E0 + 1800)), [E0 + 1200]);
+  assert.deepEqual(plain(ctx.resetTimes([[E0, E0 + 1200]], E0 + 1100)), []);
+  assert.deepEqual(plain(ctx.resetTimes([[E0, 0], [E0 + 60, E0 - 60]], E0 + 1800)), []);
+
+  // 30-minute buckets: A reads 70% at 10:25, due to reset at 10:45; at
+  // 10:35 the reset moves to 12:00, and the 10:55 reading of 65% replaces
+  // that one in its bucket. B reads 50% at 10:50.
+  const base = 1795278600, m = (minutes) => base + minutes * 60, step = 1800, limit = 6300;
+  const moved = [[m(25), m(45)], [m(35), m(120)]];
+  const a = lineRow(ctx, [[m(25), 70, 0], [m(55), 65, 0]], moved, m(60), 1, step, limit);
+  assert.deepEqual(plain(a.points), plain(a.samples));
+  // A is measured from 70% to 65%, straight between the readings.
+  const v = 70 - 5 * 25 / 30;
+  assert.deepEqual(plain(ctx.lineAt(a.points, m(50), limit)), [m(50), v, 0, v, v, 0]);
+  const b = lineRow(ctx, [[m(50), 50, 0]], [], m(60), 1, step, limit);
+  const total = totalRow(ctx, [a, b], limit);
+  assert.deepEqual(plain(total.points.find((p) => p[0] === m(50))), [m(50), (v + 50) / 2, 0, 50, v, 0]);
+  // Had the reset stayed at 10:45, A would be estimated from 100% then.
+  const kept = lineRow(ctx, [[m(25), 70, 0], [m(55), 65, 0]], [[m(25), m(45)], [m(55), m(345)]], m(60), 1, step, limit);
+  assert.ok(Math.abs(ctx.lineAt(kept.points, m(50), limit)[1] - 82.5) < 1e-9);
+});
+
+test("a reset holds the value up to its time and returns to 100%, however short the gap", () => {
+  const ctx = lineContext();
+  // A reset at E0 + 2050, between the grid times.
+  const samples = [[E0, 10, 0], [E0 + 4200, 80, 0]];
+  const out = ctx.estimateLine(samples, [[E0, E0 + 2050], [E0 + 4200, E0 + 20000]], E_LIMIT, E_STEP, 0, null);
+  const at = (t) => out.find((p) => p[0] === t);
+  assert.equal(at(E0 + 1800)[1], 10);
+  assert.deepEqual(plain(at(E0 + 2050)), [E0 + 2050, 100, 0, 100, 100, 2, E0 + 2050]);
+  assert.ok(Math.abs(at(E0 + 3000)[1] - (100 - 20 * 950 / 2150)) < 1e-9);
+  assert.equal(out.at(-1), samples[1]);
+  assert.equal(ctx.lineAt(out, E0 + 2049, E_LIMIT)[1], 10);
+  assert.equal(ctx.lineAt(out, E0 + 2050, E_LIMIT)[1], 100);
+
+  // Two readings closer than the limit: the reset alone; the reading is
+  // measured up to it.
+  const resets = [[E0, E0 + 600]];
+  const short = ctx.estimateLine([[E0, 20, 0], [E0 + 900, 97, 0]], resets, E_LIMIT, E_STEP, 0, null);
+  assert.deepEqual(plain(short.map((p) => p.slice(0, 2))), [[E0, 20], [E0 + 600, 100], [E0 + 900, 97]]);
+  assert.deepEqual(plain(ctx.lineAt(short, E0 + 300, E_LIMIT)), [E0, 20, 0]);
+  assert.deepEqual(plain(ctx.lineAt(short, E0 + 750, E_LIMIT)), [E0 + 750, 98.5, 0, 98.5, 98.5, 2]);
+  // After the last sample: its value up to the reset, then 100% up to end.
+  const now = E0 + 3600;
+  const tail = ctx.estimateLine([[E0, 20, 0]], resets, E_LIMIT, E_STEP, 0, now);
+  tail.slice(1).forEach((p) => assert.equal(p[1], p[0] < E0 + 600 ? 20 : 100));
+  assert.deepEqual(plain(tail.find((p) => p[0] === E0 + 600)), [E0 + 600, 100, 0, 100, 100, 2, E0 + 600]);
+  assert.ok(tail.filter((p) => p[0] > E0 + 600).every((p) => !ctx.isReset(p)));
+  assert.deepEqual(plain(tail.at(-1).slice(0, 2)), [now, 100]);
+  const soon = ctx.estimateLine([[E0, 20, 0]], resets, E_LIMIT, E_STEP, 0, E0 + 900);
+  assert.deepEqual(plain(soon.map((p) => p.slice(0, 2))), [[E0, 20], [E0 + 600, 100], [E0 + 900, 100]]);
+  // A reading taken at the reset, such as Magpie's renewal to 100%, starts
+  // the cycle itself, also from 96%.
+  const renewed = ctx.estimateLine([[E0, 96, 0], [E0 + 600, 100, 1]], [[E0, E0 + 600], [E0 + 600, 0]], E_LIMIT, E_STEP, 0, null);
+  assert.deepEqual(plain(renewed), [[E0, 96, 0], [E0 + 600, 100, 1, 100, 100, 0, E0 + 600]]);
+  // Several resets in one gap: 100% from the first to the last, then
+  // straight to the next sample.
+  const many = ctx.estimateLine([[E0, 30, 0], [E0 + 6000, 50, 0]], [[E0, E0 + 600], [E0 + 1200, E0 + 4800], [E0 + 6000, E0 + 30000]], E_LIMIT, E_STEP, 0, null);
+  assert.deepEqual(plain(many.filter((p) => ctx.isReset(p)).map((p) => p[0])), [E0 + 600, E0 + 4800]);
+  assert.equal(ctx.lineAt(many, E0 + 300, E_LIMIT)[1], 30);
+  assert.equal(ctx.lineAt(many, E0 + 3000, E_LIMIT)[1], 100);
+  assert.equal(ctx.lineAt(many, E0 + 5400, E_LIMIT)[1], 75);
+
+  // A reset from 96% starts a new cycle of the band and the line.
+  const high = lineRow(ctx, [[E0, 96, 0]], resets, now);
+  assert.ok(high.floor.filter((p) => p[0] >= E0 + 600).every((p) => p[1] === 100));
+  const split = lineSplit(ctx, high);
+  assert.deepEqual(plain(split.resets), [E0 + 600]);
+  // The first piece holds 96% up to the reset; that copy is no reset.
+  const held = split.parts[0].at(-1);
+  assert.deepEqual(plain(held.slice(0, 2)), [E0 + 600, 96]);
+  assert.equal(ctx.isReset(held), false);
+  assert.equal(split.parts[1][0][1], 100);
+});
+
+test("a total takes its accounts' lines and breaks where one of them resets", () => {
+  const ctx = lineContext();
+  const H = 3600;
+  // Both accounts read 96% at E0, due to reset at E0 + 1800, and read
+  // nothing since; now is E0 + 2100.
+  const both = [0, 1].map(() => lineRow(ctx, [[E0, 96, 0]], [[E0, E0 + 1800]], E0 + 2100));
+  const total = totalRow(ctx, both);
+  assert.deepEqual(plain(total.points.map((p) => [p[0] - E0, p[1], p[5], ctx.isReset(p)])), [
+    [0, 96, 0, false], [300, 96, 2, false], [600, 96, 2, false], [900, 96, 2, false], [1200, 96, 2, false], [1500, 96, 2, false],
+    [1800, 100, 2, true], [2100, 100, 2, false]]);
+  // The detail line breaks there rather than averaging 96 and 100, and
+  // ends where it is drawn.
+  const split = lineSplit(ctx, total);
+  assert.deepEqual(plain(split.resets), [E0 + 1800]);
+  assert.ok(split.parts[0].every((p) => p[1] === 96));
+  assert.ok(ctx.declining(split.parts[1], 1).every((p) => p[1] === 100));
+  assert.equal(ctx.lineEnd({ ...total, last: 96 }), 100);
+  assert.equal(total.floor.find((p) => p[0] === E0 + 1800)[1], 100);
+
+  // One account resets from 96% while the other is measured: the total
+  // rises by 2 points only, and still breaks at the reset, solid.
+  const every = (from, to, value) => { const out = []; for (let t = from; t <= to; t += 300) out.push([t, value, 0]); return out; };
+  const a = lineRow(ctx, [[E0, 96, 0]], [[E0, E0 + 450]], E0 + 1200);
+  const b = lineRow(ctx, every(E0, E0 + 1200, 50), [], E0 + 1200);
+  const pair = totalRow(ctx, [a, b]);
+  assert.deepEqual(plain(pair.points.map((p) => [p[0] - E0, p[1], p[5], ctx.isReset(p)])), [
+    [0, 73, 0, false], [300, 73, 1, false], [450, 75, 1, true], [600, 75, 1, false], [900, 75, 1, false], [1200, 75, 1, false]]);
+  assert.deepEqual(plain(lineSplit(ctx, pair).resets), [E0 + 450]);
+  // The pointer does not stop at the reset, where nobody read.
+  assert.deepEqual(plain(ctx.readingsOf({ ...pair }).map((p) => p[0] - E0)), [0, 300, 600, 900, 1200]);
+
+  // An account without data for two hours, beside one measured all along:
+  // it holds 51% (52% is a header's point above), and the total 75.5%, up
+  // to its last estimated point; from there the line runs straight up to
+  // the reading of 52%.
+  const t1 = E0 + 7;
+  const full = lineRow(ctx, every(t1, t1 + 4 * H, 100), [], t1 + 4 * H);
+  const gapped = lineRow(ctx, every(t1, t1 + H, 51).concat([[t1 + 3 * H, 52, 1]], every(t1 + 3 * H + 300, t1 + 4 * H, 51)), [], t1 + 4 * H);
+  const idle = totalRow(ctx, [full, gapped]);
+  const lastEstimate = gapped.points.filter((p) => p[5] === 2).at(-1)[0];
+  const gap = idle.points.filter((p) => p[0] > t1 + H && p[0] < t1 + 3 * H);
+  assert.ok(gap.length > 10);
+  gap.forEach((p) => {
+    assert.equal(p[5], 1);
+    if (p[0] <= lastEstimate) assert.equal(p[1], 75.5);
+    else assert.ok(p[1] > 75.5 && p[1] < 76, String(p[1]));
+  });
+  idle.points.filter((p) => p[0] <= t1 + H || p[0] >= t1 + 3 * H).forEach((p) => assert.equal(p[5], 0));
+
+  // Both accounts stop and read again two hours later: where both are
+  // estimated the total is too, at their estimated points, without a gap.
+  const c = lineRow(ctx, [[E0, 50, 0], [E0 + 2 * H, 40, 0]]);
+  const d = lineRow(ctx, [[E0 + 600, 70, 0], [E0 + 2 * H + 300, 60, 0]]);
+  const out = totalRow(ctx, [c, d]).points;
+  const middle = out.filter((p) => p[0] > E0 + 600 && p[0] < E0 + 2 * H);
+  assert.ok(middle.length > 15, String(middle.length));
+  middle.forEach((p) => {
+    assert.equal(p[5], 2);
+    const vc = ctx.lineAt(c.points, p[0], E_LIMIT)[1], vd = ctx.lineAt(d.points, p[0], E_LIMIT)[1];
+    assert.ok(Math.abs(p[1] - (vc + vd) / 2) < 1e-9);
+    assert.deepEqual(plain([p[3], p[4]]), plain([Math.min(vc, vd), Math.max(vc, vd)]));
+  });
+  for (let i = 1; i < out.length; i++) assert.ok(out[i][0] - out[i - 1][0] <= E_LIMIT, String(out[i][0] - E0));
+  assert.deepEqual(plain(out.find((p) => p[0] === E0)), [E0, 50, 0, 50, 50, 0]);
+  assert.equal(out.find((p) => p[0] === E0 + 600)[5], 1);
+  // Up to now when both have stopped: the last point is an estimate.
+  const now = E0 + 3 * H;
+  const tail = totalRow(ctx, [lineRow(ctx, [[E0, 50, 0]], [], now), lineRow(ctx, [[E0 + 600, 70, 0]], [], now)]);
+  assert.deepEqual(plain(tail.points.at(-1)), [now, 60, 0, 50, 70, 2]);
+});
+
+// The line drawn is the line read: halfway and at the quarters between
+// two points of an estimated stretch, the straight line drawn has the
+// row's value (rowAt), and each point has the value at its time or just
+// before it.
+function assertDrawnAsRead(ctx, row, split, limit = E_LIMIT) {
+  split.parts.forEach((part) => {
+    part.forEach((p) => {
+      const at = ctx.rowAt(row, p[0], limit), before = ctx.rowAt(row, p[0], limit, "points", true);
+      assert.ok([at, before].some((q) => q && Math.abs(q[1] - p[1]) < 1e-9), String(p));
+    });
+    for (let i = 1; i < part.length; i++) {
+      const a = part[i - 1], b = part[i];
+      if (b[0] === a[0] || !(a[5] || b[5])) continue;
+      [0.25, 0.5, 0.75].forEach((f) => {
+        const t = a[0] + (b[0] - a[0]) * f, v = ctx.rowAt(row, t, limit)[1];
+        assert.ok(Math.abs(v - (a[1] + (b[1] - a[1]) * f)) < 1e-9, (t - E0) + ": " + v + " drawn " + (a[1] + (b[1] - a[1]) * f));
+      });
+    }
+  });
+}
+
+test("a total breaks at each account's reset, also at resets close together", () => {
+  const ctx = lineContext();
+  const m = (minutes) => E0 + minutes * 60;
+  // A and B read 20% at 10:00; A resets at 10:05, B at 10:10, and the
+  // history ends at 10:12: 20, 60, then 100.
+  const a = lineRow(ctx, [[m(0), 20, 0]], [[m(0), m(5)]], m(12)), b = lineRow(ctx, [[m(0), 20, 0]], [[m(0), m(10)]], m(12));
+  const total = totalRow(ctx, [a, b]);
+  const split = lineSplit(ctx, total);
+  assert.deepEqual(plain(split.resets), [m(5), m(10)]);
+  assert.deepEqual(plain(split.parts.map((part) => part.map((p) => [(p[0] - E0) / 60, p[1]]))),
+    [[[0, 20], [5, 20]], [[5, 60], [10, 60]], [[10, 100], [12, 100]]]);
+  assertDrawnAsRead(ctx, total, split);
+});
+
+test("a total's estimated stretches are drawn as its values are read, up to a reset and where an account joins", () => {
+  const ctx = lineContext();
+  const m = (minutes) => E0 + minutes * 60;
+  // A reads 30% at 10:00 and 10:05, due to reset at 10:07:30; B reads 80%
+  // at 9:00 and 40% at 11:00, nothing in between, so it falls straight.
+  // Before the reset the total keeps falling with B, to (30 + 57.5) / 2,
+  // rather than holding its value at 10:05.
+  const a = lineRow(ctx, [[m(0), 30, 0], [m(5), 30, 0]], [[m(0), m(7.5)]], m(60));
+  const b = lineRow(ctx, [[m(-60), 80, 0], [m(60), 40, 0]], [], m(60));
+  const total = totalRow(ctx, [a, b]);
+  const split = lineSplit(ctx, total);
+  assert.deepEqual(plain(split.resets), [m(7.5)]);
+  const end = split.parts[0].at(-1);
+  assert.equal(end[0], m(7.5));
+  assert.ok(Math.abs(end[1] - 43.75) < 1e-9, String(end[1]));
+  assert.ok(Math.abs(ctx.rowAt(total, m(7.5) - 1, E_LIMIT)[1] - (30 + 80 - 40 * (67.5 * 60 - 1) / 7200) / 2) < 1e-9);
+  assert.equal(split.parts[1][0][1], (100 + 57.5) / 2);
+  assertDrawnAsRead(ctx, total, split);
+
+  // A has read 80% long ago and is estimated; B starts to read 20% at
+  // 10:20. The total is 80% up to then and 50% from then on: the line
+  // steps there rather than sloping down from the point before.
+  const old = lineRow(ctx, [[m(-60), 80, 0]], [], m(60));
+  const joined = lineRow(ctx, Array.from({ length: 9 }, (_, i) => [m(20 + 5 * i), 20, 0]), [], m(60));
+  const pair = totalRow(ctx, [old, joined]);
+  const parts = lineSplit(ctx, pair);
+  assert.deepEqual(plain(parts.resets), []);
+  const at20 = parts.parts[0].filter((p) => p[0] === m(20));
+  assert.deepEqual(plain(at20.map((p) => [p[1], p[5]])), [[80, 2], [50, 1]]);
+  assert.ok(parts.parts[0].filter((p) => p[0] < m(20)).every((p) => p[1] === 80));
+  assertDrawnAsRead(ctx, pair, parts);
+});
+
+test("a reading at a reset ends the old cycle there, held rather than falling to it", () => {
+  const ctx = lineContext();
+  // 50% at E0, due to reset at E0 + 3600, where 40% is read.
+  const row = lineRow(ctx, [[E0, 50, 0], [E0 + 3600, 40, 0]], [[E0, E0 + 3600], [E0 + 3600, E0 + 21600]]);
+  assert.ok(row.points.length > 5);
+  assert.ok(row.points.slice(0, -1).every((p) => p[1] === 50));
+  assert.ok(ctx.isReset(row.points.at(-1)));
+  assert.equal(ctx.lineAt(row.points, E0 + 3599, E_LIMIT)[1], 50);
+  const split = lineSplit(ctx, row);
+  assert.deepEqual(plain(split.resets), [E0 + 3600]);
+  assert.deepEqual(plain(split.parts[0].at(-1).slice(0, 2)), [E0 + 3600, 50]);
+  assertDrawnAsRead(ctx, row, split);
+});
+
+test("estimated stretches are drawn as they are, without the fit of the readings", () => {
+  const ctx = lineContext();
+  // 50% and 52% 30 minutes apart, then held for 2 minutes: the estimate
+  // holds 50% and runs straight up to the reading from its last point,
+  // and the line ends at the reading.
+  const now = E0 + 1920;
+  const row = lineRow(ctx, [[E0, 50, 0], [E0 + 1800, 52, 1]], [], now);
+  const split = lineSplit(ctx, row);
+  const part = split.parts[0];
+  part.push([now].concat(part.at(-1).slice(1, 6)));
+  const drawn = ctx.drawnRuns(part, 1, (t, v) => [t, v]);
+  assert.deepEqual(plain(drawn.map((r) => [r.estimated, r.xy.map((p) => p[1])])),
+    plain([[true, part.slice(0, -1).map((p) => p[1])], [false, [52, 52]]]));
+  assert.deepEqual(plain(drawn[0].xy.slice(-2)), [[E0 + 1500, 50], [E0 + 1800, 52]]);
+  assert.equal(ctx.lineEnd({ ...row, last: 52 }), 52);
+  assertDrawnAsRead(ctx, row, split);
+  // Readings are still fitted: 50 then 51 averages to 50.5.
+  const fitted = ctx.drawnRuns([[E0, 50, 0], [E0 + 300, 51, 0]], 1, (t, v) => [t, v]);
+  assert.deepEqual(plain(fitted[0].xy.map((p) => p[1])), [50.5, 50.5]);
+});
+
+test("a total of an idle account and one in use is straight between its points, without steps", () => {
+  const ctx = lineContext();
+  const m = (minutes) => E0 + minutes * 60;
+  // Both read at 10:00; A, idle, reads nothing since and is estimated at
+  // 60%. B reads every 5 minutes 37 seconds after A's estimated points,
+  // falling by 0 to 3 points at a time. Now is 11:00.
+  const now = m(60);
+  const idle = lineRow(ctx, [[m(0), 60, 0]], [], now);
+  const readings = [[m(0), 90, 0]].concat(Array.from({ length: 11 }, (_, i) => [m(5 * (i + 1)) + 37, 87 - 2 * i - (i % 3), 1]));
+  const busy = lineRow(ctx, readings, [], now);
+  const total = totalRow(ctx, [idle, busy]);
+  assert.ok(total.points.length > 20, String(total.points.length));
+  assert.ok(total.points.slice(1).every((p) => p[5] === 1));
+  const split = lineSplit(ctx, total);
+  assert.deepEqual(plain(split.resets), []);
+  assert.equal(split.parts.length, 1);
+  // One dashed run, straight from point to point, with no two points at
+  // one time: no vertical step.
+  const part = split.parts[0];
+  for (let i = 1; i < part.length; i++) assert.ok(part[i][0] > part[i - 1][0], String(part[i][0] - E0));
+  const drawn = ctx.drawnRuns(part, 1, (t, v) => [t, v]);
+  assert.deepEqual(plain(drawn.map((r) => r.estimated)), [true]);
+  assert.equal(drawn[0].d, ctx.straightPath(drawn[0].xy));
+  assertDrawnAsRead(ctx, total, split);
+  // The tooltip's value lies on that line all along, also just before a
+  // reading of B, and at a reading it is made of the reading itself.
+  for (let t = m(0) + 10; t < now; t += 10) {
+    const k = part.findIndex((p) => p[0] > t), a = part[k - 1], b = part[k];
+    const drawnAt = a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]);
+    assert.ok(Math.abs(ctx.rowAt(total, t, E_LIMIT)[1] - drawnAt) < 1e-9, String(t - E0));
+  }
+  readings.forEach((r, i) => {
+    assert.equal(ctx.rowAt(busy, r[0], E_LIMIT), r);
+    assert.ok(Math.abs(ctx.rowAt(total, r[0], E_LIMIT)[1] - (60 + r[1]) / 2) < 1e-9);
+    if (i) assert.ok(Math.abs(ctx.rowAt(total, r[0] - 1, E_LIMIT)[1] - (60 + r[1]) / 2) < 0.01, String(r[0] - E0));
+  });
+  assert.deepEqual(plain(ctx.readingsOf(total).map((p) => p[0])), plain(readings.map((r) => r[0])));
 });
 
 test("estimated stretches of a line are split off and share their ends", () => {
-  const ctx = pooledContext();
-  const plain = (v) => JSON.parse(JSON.stringify(v));
+  const ctx = lineContext();
   const pts = [[1, 80, 0, 0, 0, 0], [2, 79, 0, 0, 0, 1], [3, 78, 0, 0, 0, 1], [4, 77, 0, 0, 0, 0], [5, 76, 0, 0, 0, 0]];
   assert.deepEqual(plain(ctx.estimatedRuns(pts).map((r) => [r.estimated, r.pts.map((p) => p[0])])),
     [[true, [1, 2, 3, 4]], [false, [4, 5]]]);
   assert.deepEqual(plain(ctx.estimatedRuns([[1, 50, 0]]).map((r) => [r.estimated, r.pts.length])), [[false, 1]]);
+});
+
+test("tooltips read the line as it is drawn, and the accounts add up to the total", () => {
+  const ctx = lineContext();
+  // 100% at E0 and 0% 30 minutes later: the tooltip follows the straight
+  // line, without a step where the gap limit is passed.
+  const row = lineRow(ctx, [[E0, 100, 0], [E0 + 1800, 0, 0]]);
+  let previous = 100;
+  for (let t = E0 + 30; t < E0 + 1800; t += 30) {
+    const p = ctx.rowAt(row, t, E_LIMIT);
+    assert.equal(p[5], 2);
+    assert.ok(Math.abs(p[1] - (100 - 100 * (t - E0) / 1800)) < 1e-9, String(t - E0));
+    assert.ok(previous - p[1] <= 100 * 30 / 1800 + 1e-9);
+    previous = p[1];
+  }
+  assert.ok(Math.abs(ctx.rowAt(row, E0 + 1050, E_LIMIT)[1] - 41.666666666666664) < 1e-9);
+  // The detail chart draws that stretch as one dashed run, straight
+  // between its points, which lie on that line.
+  const runs = ctx.drawnRuns(row.points, 1, (t, v) => [t, v]);
+  assert.deepEqual(plain(runs.map((r) => [r.estimated, r.xy])), [[true, plain(row.points.map((p) => [p[0], p[1]]))]]);
+  assert.equal(runs[0].d, ctx.straightPath(runs[0].xy));
+  const detail = source.match(/  function renderDetail\([^]*?\n  \}\n/)[0];
+  assert.match(detail, /drawnRuns\(part, 1, place\)/);
+
+  // a falls from 80% to 20% in 30 minutes without a reading between, and
+  // b reads 80% at E0 + 1100.
+  const a = lineRow(ctx, [[E0, 80, 0], [E0 + 1800, 20, 0]]), b = lineRow(ctx, [[E0 + 1100, 80, 0]]);
+  const total = totalRow(ctx, [a, b]);
+  const t = E0 + 1100;
+  const va = ctx.rowAt(a, t, E_LIMIT), vb = ctx.rowAt(b, t, E_LIMIT), vt = ctx.rowAt(total, t, E_LIMIT);
+  assert.deepEqual(plain(va), [t, va[1], 0, va[1], va[1], 2]);
+  assert.ok(Math.abs(va[1] - (80 - 60 * 1100 / 1800)) < 1e-9);
+  assert.deepEqual(plain(vb), [t, 80, 0]);
+  assert.ok(Math.abs(vt[1] - (va[1] + vb[1]) / 2) < 1e-9);
+  assert.ok(Math.abs(vt[1] - total.points.find((p) => p[0] === t)[1]) < 1e-9);
+  assert.equal(vt[5], 1);
+  // a is estimated from its reading on; b's reading counts from its time
+  // while recent.
+  assert.ok(Math.abs(ctx.rowAt(a, E0 + 200, E_LIMIT)[1] - (80 - 60 * 200 / 1800)) < 1e-9);
+  assert.deepEqual(plain(ctx.rowAt(b, t + 600, E_LIMIT)), [t, 80, 0]);
+  assert.equal(ctx.rowAt(b, t - 1, E_LIMIT), null);
+  assert.equal(ctx.rowAt(b, t + E_LIMIT + 1, E_LIMIT), null);
+  assert.equal(ctx.rowAt(total, E0 - 1, E_LIMIT), null);
+  // An inactive window has nothing after its last sample.
+  assert.equal(ctx.rowAt({ ...b, inactive: true, lastAt: t }, t + 60, E_LIMIT), null);
+
+  // A reads 20% at E0, due to reset at E0 + 600, the right end of the
+  // history, where B reads 50%: A is 100% there, in its tooltip as in the
+  // total.
+  const end = E0 + 600;
+  const A = lineRow(ctx, [[E0, 20, 0]], [[E0, end]], end), B = lineRow(ctx, [[end, 50, 0]], [], end);
+  const sum = totalRow(ctx, [A, B]);
+  assert.deepEqual(plain(ctx.rowAt(A, end, E_LIMIT)), [end, 100, 0, 100, 100, 2]);
+  assert.deepEqual(plain(ctx.rowAt(A, end - 1, E_LIMIT)), [E0, 20, 0]);
+  assert.deepEqual(plain(ctx.rowAt(sum, end, E_LIMIT)), [end, 75, 0, 50, 100, 1]);
+  assert.deepEqual(plain(sum.points.at(-1)), [end, 75, 0, 50, 100, 1, end]);
+  assert.equal(ctx.lineEnd({ ...sum, last: 35 }), 75);
+});
+
+test("the line ends at its estimate, such as full after a reset no reading has come in for", () => {
+  const ctx = lineContext();
+  const now = E0 + 7200;
+  const points = ctx.estimateLine([[E0, 20, 0]], [[E0, E0 + 3600]], E_LIMIT, E_STEP, 0, now);
+  assert.equal(ctx.lineEnd({ points, last: 20 }), 100);
+  assert.equal(ctx.lineEnd({ points: [[E0, 20, 0]], last: 20 }), 20);
+  // A total ends at its own last point where an account is estimated.
+  assert.equal(ctx.lineEnd({ points: [[E0, 35, 0, 20, 50, 0], [now, 75, 0, 50, 100, 1]], last: 35 }), 75);
+  assert.equal(ctx.lineEnd({ points: [], last: 57 }), 57);
+});
+
+test("the overview band is paler where the row is estimated, from the reading before a gap on", () => {
+  let rects = [];
+  const ctx = lineContext(["drawBand", "dataEnd"], {
+    LANE: 22, quotaLevel: (v) => (v > 50 ? "high" : v > 0 ? "medium" : "empty"),
+    hatchRect: () => {}, levelRect: (root, attrs, level, faded) => rects.push([attrs.x, attrs["fill-opacity"], level, !!faded]),
+  });
+  const now = E0 + 3600, g = { from: E0, to: now, now, x: (t) => t - E0 };
+  const every = (from, to, value) => { const out = []; for (let t = from; t <= to; t += 300) out.push([t, value, 0]); return out; };
+  // 60% at E0 and 54% 30 minutes later, read every five minutes after:
+  // paler from the reading at E0 on, not only from the first estimated
+  // point, up to the reading after the gap.
+  const row = lineRow(ctx, [[E0, 60, 0]].concat(every(E0 + 1800, now, 54)), [], now);
+  ctx.drawBand({}, g, row, 0, E_LIMIT);
+  assert.deepEqual(plain(rects), [[0, 0.4, "high", true], [1800, 0.8, "high", false]]);
+  // An empty level estimated from its reading on: paler all along, so
+  // without the stripes of levelRect.
+  rects = [];
+  ctx.drawBand({}, g, lineRow(ctx, [[E0, 0, 0]], [], now), 0, E_LIMIT);
+  assert.deepEqual(plain(rects), [[0, 0.4, "empty", true]]);
+  // A total with one account estimated stays solid; it is paler where
+  // both are.
+  rects = [];
+  const pair = totalRow(ctx, [lineRow(ctx, every(E0, E0 + 1800, 60), [], now), lineRow(ctx, [[E0, 80, 0]], [], now)]);
+  ctx.drawBand({}, g, pair, 0, E_LIMIT);
+  assert.deepEqual(plain(rects), [[0, 0.8, "high", false], [1800, 0.4, "high", true]]);
+});
+
+test("an empty level that is an estimate is only paler, without its stripes", () => {
+  const rects = [];
+  const ctx = context(["levelRect"], { cssVar: (name) => name, LEVEL_VARS: { empty: "--quota-empty-color" }, svg: (tag, attrs) => attrs });
+  const root = { appendChild: (attrs) => rects.push(attrs) };
+  ctx.levelRect(root, { x: 0, "fill-opacity": 0.95 }, "empty");
+  ctx.levelRect(root, { x: 10, "fill-opacity": 0.4 }, "empty", true);
+  assert.deepEqual(plain(rects), [
+    { x: 0, "fill-opacity": 0.95, fill: "--quota-empty-color" }, { x: 0, fill: "url(#chart-hatch-empty)" },
+    { x: 10, "fill-opacity": 0.4, fill: "--quota-empty-color" },
+  ]);
+});
+
+test("the rate of use takes the readings alone, of an account and of a total", () => {
+  const ctx = lineContext(["currentRate", "recentSlope", "lineFit"], { HOLD_AFTER: 120, QUANTUM: 2, sampleStep: () => 300 });
+  // 20% before a reset, then 21% and 20% after it: the estimated 100% at
+  // the reset is no rise of the readings.
+  const samples = [[E0, 20, 0], [E0 + 7200, 21, 0], [E0 + 7500, 20, 0]];
+  const row = lineRow(ctx, samples, [[E0, E0 + 3600]], E0 + 7500);
+  assert.ok(row.points.some((p) => ctx.isReset(p)));
+  const current = ctx.currentRate(row, E0 + 7600);
+  assert.ok(Math.abs(current.rate) < 1e-12, String(current.rate));
+  assert.equal(current.held, false);
+
+  // A reads 80% at 10:00, due to reset at 10:10, and 75% at 10:20; B falls
+  // from 60% to 40% by 10:40, a reading every five minutes. The total's
+  // rate is the same with A's reset as without it.
+  const m = (minutes) => E0 + minutes * 60;
+  const bSamples = Array.from({ length: 9 }, (_, i) => [m(5 * i), 60 - 2.5 * i, 0]);
+  const pair = (resets) => totalRow(ctx, [lineRow(ctx, [[m(0), 80, 0], [m(20), 75, 0]], resets, m(40)), lineRow(ctx, bSamples, [], m(40))]);
+  const reset = pair([[m(0), m(10)]]), none = pair([]);
+  assert.ok(reset.points.some((p) => p[0] === m(10) && ctx.isReset(p) && p[5] === 1));
+  assert.ok(reset.sampleFloor.every((p) => p.length === 3));
+  assert.deepEqual(plain(reset.sampleFloor), plain(none.sampleFloor));
+  const rate = ctx.currentRate(reset, m(40) + 60).rate;
+  assert.equal(rate, ctx.currentRate(none, m(40) + 60).rate);
+  assert.ok(rate < 0, String(rate));
+});
+
+test("the pointer snaps to readings, and within an estimated stretch only to one close by", () => {
+  const ctx = lineContext(["snapTime"], { gapLimit: () => E_LIMIT, sampleStep: () => E_STEP, SNAP_PX: 4 });
+  const snap = (row, geom) => {
+    Object.assign(ctx, { chartGeom: geom, snapRow: row, snapPoints: ctx.readingsOf(row) });
+    return (t) => ctx.snapTime(t);
+  };
+  // Readings every five minutes, none for 30 minutes after E0, then
+  // readings again; 10 seconds a pixel, so 40 seconds reach a reading
+  // within the estimate.
+  const row = lineRow(ctx, [[E0 - 600, 60, 0], [E0 - 300, 60, 0], [E0, 60, 0], [E0 + 1800, 40, 0], [E0 + 2100, 40, 0]]);
+  const at = snap(row, { from: E0 - 3600, to: E0 + 7200, now: E0 + 3600, plotW: 1080 });
+  assert.equal(at(E0 - 400), E0 - 300);
+  assert.equal(at(E0 + 30), E0);
+  assert.equal(at(E0 + 100), E0 + 100);
+  assert.equal(at(E0 + 900), E0 + 900);
+  assert.equal(at(E0 + 1700), E0 + 1700);
+  assert.equal(at(E0 + 1780), E0 + 1800);
+  assert.equal(at(E0 + 2000), E0 + 2100);
+  assert.equal(at(E0 + 2500), E0 + 2100);
+  // Long after the last reading, and after now, the pointer's own time.
+  assert.equal(at(E0 + 3500), E0 + 3500);
+  assert.equal(at(E0 + 4000), E0 + 4000);
+
+  // 96% at E0, a reset two minutes later and 90% two minutes after it, in
+  // a chart of an hour: the estimate between the reset and the reading can
+  // be pointed at.
+  const short = lineRow(ctx, [[E0, 96, 0], [E0 + 240, 90, 0]], [[E0, E0 + 120], [E0 + 240, E0 + 18000]]);
+  const near = snap(short, { from: E0 - 3000, to: E0 + 600, now: E0 + 600, plotW: 600 });
+  assert.equal(near(E0 + 60), E0);
+  assert.equal(near(E0 + 150), E0 + 150);
+  assert.deepEqual(plain(ctx.rowAt(short, E0 + 150, E_LIMIT)), [E0 + 150, 97.5, 0, 97.5, 97.5, 2]);
+  assert.equal(near(E0 + 230), E0 + 240);
+
+  // The same in 3 hours on 236 pixels: 4 pixels are 183 seconds, more
+  // than the estimate between the reset and the reading lasts. Only a
+  // quarter of the 2 minutes reaches a reading, so the middle can be
+  // pointed at.
+  const narrow = snap(short, { from: E0 + 600 - 10800, to: E0 + 600, now: E0 + 600, plotW: 236 });
+  assert.equal(narrow(E0 + 60), E0);
+  assert.equal(narrow(E0 + 125), E0 + 125);
+  assert.equal(narrow(E0 + 180), E0 + 180);
+  assert.equal(narrow(E0 + 215), E0 + 240);
+  assert.equal(ctx.estimatedSpan(short, E0 + 180, E_LIMIT, Infinity), 120);
+});
+
+test("the end of a line has a dot only where every value is measured", () => {
+  const detail = source.match(/  function renderDetail\([^]*?\n  \}\n/)[0];
+  assert.match(detail, /if \(last && !last\[5\] && !row\.inactive/);
+  assert.match(source.match(/  function projection\([^]*?\n  \}\n/)[0], /if \(last\[5\]\) return null;/);
+});
+
+test("chart rows estimate their gaps up to now, an inactive window's only between its samples", () => {
+  const now = 1795280100, H = 3600;
+  const win = (remaining) => [{ id: "five-hour", kind: "5h", short: "5h", remaining, reset: "" }];
+  const status = { accounts: [
+    { auth_index: "1", provider: "claude", email: "a@example.com", groups: [{ key: "claude:1:main", label: "Claude#a", source_label: "Claude", windows: win(57) }] },
+    { auth_index: "2", provider: "claude", email: "b@example.com", groups: [{ key: "claude:2:main", label: "Claude#b", source_label: "Claude", windows: win(80) }] },
+    { auth_index: "3", provider: "codex", email: "c@example.com", groups: [{ key: "codex:3:main", label: "GPT", source_label: "GPT", windows: [] }] },
+  ], group_order: [] };
+  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples",
+    "valueAt", "pooled", "pooledAt", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime"], {
+    status, providerTitle: (id) => id, rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5,
+    gapLimit: () => 1050, sampleStep: () => 300,
+  });
+  vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
+  const series = (group, label, source, provider, auth, points) => ({ group, label, source_label: source, provider, auth_index: auth,
+    window: "five-hour", window_label: "5h", kind: "5h", points, resets: [] });
+  ctx.history = { from: new Date((now - 6 * H) * 1000).toISOString(), to: new Date(now * 1000).toISOString(), series: [
+    // Both Claude accounts idle for the last two hours, so the total is
+    // estimated there too.
+    series("claude:1:main", "Claude#a", "Claude", "claude", "1", [[now - 4 * H, 62, 0], [now - 2 * H, 57, 1]]),
+    series("claude:2:main", "Claude#b", "Claude", "claude", "2", [[now - 3 * H, 80, 0], [now - 2 * H - 600, 80, 0]]),
+    // GPT reports no window any more: inactive.
+    series("codex:3:main", "GPT", "GPT", "codex", "3", [[now - 5 * H, 50, 0], [now - 4 * H, 40, 0]]),
+  ] };
+  const rows = ctx.chartRows();
+  const total = rows.find((r) => r.children), gone = rows.find((r) => r.inactive);
+  const a = total.children.find((c) => c.group === "claude:1:main");
+  // The samples stay as they are; the points add estimates from the first
+  // sample on, up to now.
+  assert.deepEqual(plain(a.samples), [[now - 4 * H, 62, 0], [now - 2 * H, 57, 1]]);
+  assert.equal(a.points[0][0], now - 4 * H);
+  assert.deepEqual(plain(a.points.at(-1)), [now, 57, 0, 57, 57, 2]);
+  assert.ok(a.points.filter((p) => p[0] > now - 4 * H && p[0] < now - 2 * H).every((p) => p[5] === 2));
+  assert.equal(a.floor.length, a.points.length);
+  assert.ok(a.floor.filter((p) => p[5] === 2).length > 20);
+  assert.deepEqual(plain(a.sampleFloor), plain(a.samples));
+  assert.equal(a.last, 57);
+  // The total has estimated points where both accounts are idle, up to now.
+  assert.deepEqual(plain(total.points.at(-1)), [now, (57 + 80) / 2, 0, 57, 80, 2]);
+  assert.ok(total.points.some((p) => p[0] > now - 2 * H + 1050 && p[5] === 2));
+  // The inactive window: estimates between its samples, nothing after.
+  assert.equal(gone.points.at(-1)[0], now - 4 * H);
+  assert.ok(gone.points.length > 2 && gone.points.slice(1, -1).every((p) => p[5] === 2));
+  // The table counts the samples only.
+  const cells = [];
+  ctx.$ = () => ({ appendChild: (tr) => cells.push(tr.children.map((td) => td.text)) });
+  Object.assign(ctx, { clear: () => {}, el: (tag, attrs = {}, children = []) => ({ tag, ...attrs, children }), maskedNodes: (t) => [t],
+    pct: String, fmtCountdown: String, translate: (k) => k, SENSITIVE: "account-sensitive" });
+  vm.runInContext(source.match(/  function renderChartTable\([^]*?\n  }/)[0], ctx);
+  ctx.renderChartTable(rows);
+  assert.deepEqual(plain(cells.map((c) => c[5])), ["2", "2", "2"]);
 });
 
 // ---- Page state kept in the config ----
@@ -2655,9 +3203,9 @@ function pooledChartRows() {
     { auth_index: "5", provider: "antigravity", groups: [{ key: "antigravity:5:cg", label: "Claude / GPT#b", source_label: "Claude / GPT", windows: win(20) }] },
     { auth_index: "3", provider: "claude", groups: [{ key: "claude:3:claude", label: "Claude", source_label: "Claude", windows: win(40) }] },
   ], group_order: [] };
-  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime"], {
+  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime"], {
     status, providerTitle: (id) => ({ antigravity: "Antigravity" })[id] || id, rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5,
-    gapLimit: () => 900, pooled: () => [],
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [],
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
   const series = (s, value) => ({ ...s, window: "five-hour", window_label: "5h", kind: "5h", points: [[now - 600, value], [now, value]], resets: [] });
@@ -3419,10 +3967,10 @@ test("a hidden quota group has no chart rows, total or table rows, also from his
     { auth_index: "5", provider: "antigravity", groups: [{ key: "antigravity:5:cg", label: "Claude / GPT#b", source_label: "Claude / GPT", windows: win(1) }] },
     { auth_index: "3", provider: "claude", groups: [{ key: "claude:3:claude", label: "Claude", source_label: "Claude", windows: win(40) }] },
   ], group_order: [] };
-  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "hiddenGroups", "groupHidden",
-    "windowKind", "cycleFloor", "accountWeight", "pooledRow", "parseTime", "findRow", "windowKinds", "recentSamples", "historyKey"], {
+  const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden",
+    "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "findRow", "windowKinds", "recentSamples", "historyKey"], {
     status, providerTitle: (id) => ({ antigravity: "Antigravity" })[id] || id, rawConfig: {}, chartSort: "low", historyWindow: "5h", RESET_JUMP: 5,
-    gapLimit: () => 900, pooled: () => [], historyCache: {}, chartWindow: "5h", range: "6h", rangeFor: () => "6h",
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], historyCache: {}, chartWindow: "5h", range: "6h", rangeFor: () => "6h",
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
   const series = (s, value) => ({ ...s, window: "five-hour", window_label: "5h", kind: "5h", points: [[now - 600, value], [now, value]], resets: [] });
@@ -3533,7 +4081,7 @@ function hiddenChartContext() {
   const state = pageStateContext({ filters: true, expanded: true }, {
     status, history, chartSelected: "", hoverListeners: [], snapPoints: [], historyLoading: "", historyFailed: "",
     historyWindow: "5h", historyRange: "6h", RESET_JUMP: 5, SENSITIVE: "account-sensitive", historyCache: {},
-    gapLimit: () => 900, pooled: () => [], fitName: (name) => name,
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], fitName: (name) => name,
     providerTitle: (id) => ({ antigravity: "Antigravity" })[id] || id, providerList: () => [{ id: "antigravity", title: "Antigravity" }],
     translate: (key, ...args) => [key, ...args].join(" "),
     el: (tag, attrs = {}, children = []) => {
@@ -3548,8 +4096,8 @@ function hiddenChartContext() {
   const { ctx } = state;
   ctx.$ = (id) => id === "settings" ? { elements: state.form } : (nodes[id] = nodes[id] || node("div", { id }));
   for (const name of ["drawChart", "renderOverview", "renderDetail", "renderChartTable", "svgText", "svgSensitive", "maskedNodes", "hasSecret", "accountSecrets",
-    "accountAlias", "findRow", "chartRows", "hiddenGroups", "groupHidden", "sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName",
-    "groupTitle", "windowKind", "historyKey", "recentSamples", "cycleFloor", "accountWeight", "pooledRow", "parseTime"]) {
+    "accountAlias", "findRow", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden", "sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName",
+    "groupTitle", "windowKind", "historyKey", "recentSamples", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime"]) {
     vm.runInContext(source.match(new RegExp("  function " + name + "\\([^]*?\\n  }"))[0], ctx);
   }
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
