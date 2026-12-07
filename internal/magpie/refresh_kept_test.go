@@ -258,11 +258,12 @@ func TestRefreshKeptTellsWhenItSends(t *testing.T) {
 	})
 	var before []string
 	calls := 0
-	ctx := host.WithBeforeSend(context.Background(), func() {
+	ctx := host.WithBeforeSend(context.Background(), func() error {
 		calls++
 		for _, r := range g.requests {
 			before = append(before, r.Method+" "+r.URL.Path)
 		}
+		return nil
 	})
 	if _, found, err := h.RefreshKept(ctx, "claude/0f0e0d0c0b0a0908"); err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
@@ -278,5 +279,67 @@ func TestRefreshKeptTellsWhenItSends(t *testing.T) {
 	calls = 0
 	if _, _, err := h.RefreshKept(ctx, "claude/0f0e0d0c0b0a0908"); !errors.Is(err, host.ErrRefreshUnsent) || calls != 0 {
 		t.Fatalf("err = %v, %d calls", err, calls)
+	}
+}
+
+// A refresh whose host.WithBeforeSend function fails, or whose caller
+// ends while it runs, is not sent, fails as not sent, and does not count
+// against the account's gap.
+func TestRefreshKeptSendsNothingWhenToldNot(t *testing.T) {
+	for _, name := range []string{"error", "ended"} {
+		t.Run(name, func(t *testing.T) {
+			g, h := newGateway(t, map[string]string{
+				"GET /v1/magpie/accounts":        claudeOn,
+				"GET /v1/magpie/quotas":          cardsBefore,
+				"POST /v1/magpie/quotas/refresh": cardsAfter,
+			})
+			caller, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			refused := errors.New("state.json not saved")
+			ctx := host.WithBeforeSend(caller, func() error {
+				if name == "error" {
+					return refused
+				}
+				cancel()
+				return nil
+			})
+			_, _, err := h.RefreshKept(ctx, "claude/0f0e0d0c0b0a0908")
+			if !errors.Is(err, host.ErrRefreshUnsent) || name == "error" && !errors.Is(err, refused) {
+				t.Fatalf("err = %v", err)
+			}
+			for _, r := range g.requests {
+				if r.Method == http.MethodPost {
+					t.Fatal("the refresh was sent")
+				}
+			}
+			if _, found, err := h.RefreshKept(context.Background(), "claude/0f0e0d0c0b0a0908"); err != nil || !found {
+				t.Fatalf("the next refresh: found=%v err=%v", found, err)
+			}
+		})
+	}
+}
+
+// The gap of an account counts from right before the refresh is sent,
+// after the caller's host.WithBeforeSend function, however long that
+// takes.
+func TestRefreshKeptGapCountsFromTheSend(t *testing.T) {
+	clock := time.Date(2026, 11, 21, 8, 0, 30, 0, time.UTC)
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = time.Now })
+	_, h := newGateway(t, map[string]string{
+		"GET /v1/magpie/accounts":        claudeOn,
+		"GET /v1/magpie/quotas":          cardsBefore,
+		"POST /v1/magpie/quotas/refresh": cardsAfter,
+	})
+	slow := host.WithBeforeSend(context.Background(), func() error {
+		clock = clock.Add(20 * time.Second)
+		return nil
+	})
+	if _, _, err := h.RefreshKept(slow, "claude/0f0e0d0c0b0a0908"); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(claudeRefreshGap - 10*time.Second)
+	if _, _, err := h.RefreshKept(context.Background(), "claude/0f0e0d0c0b0a0908"); !errors.Is(err, ErrRefreshLimited) {
+		t.Fatalf("err = %v within the gap of the send", err)
 	}
 }

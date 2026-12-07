@@ -251,16 +251,20 @@ type beforeSendKey struct{}
 // WithBeforeSend returns ctx with f, which a RefreshQuota or RefreshKept
 // called with it runs right before it sends the refresh, after its
 // readings before the refresh: the caller can record the refresh as sent
-// at the moment it is, before the host waits for the answer. f runs at most
-// once, in the goroutine of the call.
-func WithBeforeSend(ctx context.Context, f func()) context.Context {
+// at the moment it is, before the host waits for the answer. When f
+// returns an error, the host sends no refresh, and the call fails with
+// that error, as one not sent (ErrRefreshUnsent). f runs at most once, in
+// the goroutine of the call.
+func WithBeforeSend(ctx context.Context, f func() error) context.Context {
 	return context.WithValue(ctx, beforeSendKey{}, f)
 }
 
-// BeforeSend runs the function WithBeforeSend put in ctx, if any. A host
-// calls it right before it sends a refresh.
-func BeforeSend(ctx context.Context) {
-	if f, ok := ctx.Value(beforeSendKey{}).(func()); ok && f != nil {
-		f()
+// BeforeSend runs the function WithBeforeSend put in ctx, if any, and
+// returns its error. A host calls it right before it sends a refresh, and
+// sends none when it returns an error.
+func BeforeSend(ctx context.Context) error {
+	if f, ok := ctx.Value(beforeSendKey{}).(func() error); ok && f != nil {
+		return f()
 	}
+	return nil
 }

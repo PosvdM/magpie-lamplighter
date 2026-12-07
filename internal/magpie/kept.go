@@ -593,9 +593,11 @@ func (h *Host) RefreshQuota(caller context.Context, pin string) error {
 // before it does not shorten the refresh. Both also end with caller.
 //
 // It refuses within claudeRefreshGap (Claude) or refreshGap (others) of
-// the last refresh sent for the same account, whatever its result. A call
-// that fails or whose caller has ended before the refresh is sent does
-// not count, and its error wraps host.ErrRefreshUnsent.
+// the last refresh sent for the same account, whatever its result,
+// counted from right before the refresh is sent, after the caller's
+// host.BeforeSend. A call that fails before the refresh is sent does not
+// count, and its error wraps host.ErrRefreshUnsent: also when
+// host.BeforeSend returns an error, or the caller has ended by then.
 func (h *Host) RefreshKept(caller context.Context, pin string) (_ host.KeptQuota, _ bool, err error) {
 	sent := false
 	defer func() {
@@ -630,7 +632,7 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (_ host.KeptQuota
 	case providers.UsageWithheld(a.Provider):
 		return host.KeptQuota{}, false, &host.Error{Method: route, Code: codeUsageWithheld, Message: "Magpie 不读取这个账号的额度"}
 	}
-	if err := h.refreshAllowed(a, false); err != nil {
+	if _, err := h.refreshAllowed(a, false); err != nil {
 		return host.KeptQuota{}, false, err
 	}
 	var kept struct {
@@ -657,19 +659,28 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (_ host.KeptQuota
 		return host.KeptQuota{}, false, fmt.Errorf("%s: %w", route, ended(caller))
 	}
 	// Checked again: another call may have sent a refresh meanwhile.
-	if err := h.refreshAllowed(a, true); err != nil {
+	last, err := h.refreshAllowed(a, true)
+	if err != nil {
 		return host.KeptQuota{}, false, err
 	}
+	// The caller records the refresh as sent now, before the answer,
+	// which can take as long as Claude Code's /usage.
+	if err := host.BeforeSend(caller); err != nil {
+		h.unsend(a.Pin, last)
+		return host.KeptQuota{}, false, err
+	}
+	if caller.Err() != nil {
+		h.unsend(a.Pin, last)
+		return host.KeptQuota{}, false, fmt.Errorf("%s: %w", route, ended(caller))
+	}
+	h.markSent(a.Pin)
+	sent = true
 	ctx, cancel := context.WithTimeout(caller, refreshTimeout)
 	defer cancel()
 	query := url.Values{"provider": {a.Provider}, "user": {a.User}}
 	var resp struct {
 		Data *[]json.RawMessage `json:"data"`
 	}
-	// The caller records the refresh as sent now, before the answer,
-	// which can take as long as Claude Code's /usage.
-	host.BeforeSend(caller)
-	sent = true
 	if err := h.gatewayJSON(ctx, http.MethodPost, refreshPath+"?"+query.Encode(), &resp); err != nil {
 		return host.KeptQuota{}, false, refreshError(caller, route, err)
 	}
@@ -795,27 +806,49 @@ func (c refreshedCard) kept(pin string, at time.Time) (host.KeptQuota, bool, err
 
 // refreshAllowed returns ErrRefreshLimited when a refresh of a was sent
 // within its gap (claudeRefreshGap or refreshGap). With send, an allowed
-// refresh is recorded as sent now.
-func (h *Host) refreshAllowed(a listedAccount, send bool) error {
+// refresh is recorded as sent now, until markSent records it again right
+// before it is sent, or unsend takes it back; last is the refresh recorded
+// before, zero for none.
+func (h *Host) refreshAllowed(a listedAccount, send bool) (last time.Time, err error) {
 	gap := refreshGap
 	if a.Provider == "claude" {
 		gap = claudeRefreshGap
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	last := h.refreshed[a.Pin]
+	last = h.refreshed[a.Pin]
 	at := now()
 	if !last.IsZero() && at.Sub(last) < gap {
-		return fmt.Errorf("%w：%s 在 %s 后才能再次刷新", ErrRefreshLimited, a.Pin, (gap - at.Sub(last)).Round(time.Second))
+		return last, fmt.Errorf("%w：%s 在 %s 后才能再次刷新", ErrRefreshLimited, a.Pin, (gap - at.Sub(last)).Round(time.Second))
 	}
 	if !send {
-		return nil
+		return last, nil
 	}
 	if h.refreshed == nil {
 		h.refreshed = map[string]time.Time{}
 	}
 	h.refreshed[a.Pin] = at
-	return nil
+	return last, nil
+}
+
+// markSent records the refresh of the account pin as sent now.
+func (h *Host) markSent(pin string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.refreshed[pin] = now()
+}
+
+// unsend takes back the refresh of the account pin that refreshAllowed
+// recorded, which was not sent: last, the refresh recorded before it,
+// counts again.
+func (h *Host) unsend(pin string, last time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if last.IsZero() {
+		delete(h.refreshed, pin)
+	} else {
+		h.refreshed[pin] = last
+	}
 }
 
 // refreshError is err of a RefreshQuota request, as codeGatewayUnavailable

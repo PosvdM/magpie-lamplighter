@@ -168,9 +168,13 @@ type Engine struct {
 	// roundRenewed is set once a round has had Magpie refresh one account
 	// whose token had expired (renewDue); keptRoundRefreshed once a
 	// scheduled round, with the probes after it, has had Magpie refresh one
-	// account whose quota comes only from Magpie (keptRefreshDue).
+	// account whose quota comes only from Magpie (runKeptRefresh).
+	// keptRefreshWanted is set when a scheduled round or a probe of this
+	// pass of the loop read Magpie's kept quota of such an account, which
+	// lets runKeptRefresh refresh one at the end of the pass.
 	roundRenewed       bool
 	keptRoundRefreshed bool
+	keptRefreshWanted  bool
 	// alertedAt is when the alerts last processed each quota group, for
 	// keptAlerts.
 	alertedAt map[string]time.Time
@@ -527,14 +531,22 @@ func (e *Engine) openStores(cfg config.Config) error {
 }
 
 func (e *Engine) saveState() {
+	if err := e.saveStateErr(); err != nil {
+		e.logf("warn", "保存状态失败：%v", err)
+	}
+}
+
+// saveStateErr saves state.json when it has changed, and returns the
+// error of saving it.
+func (e *Engine) saveStateErr() error {
 	if !e.dirty || e.stateFile == nil {
-		return
+		return nil
 	}
 	if err := e.stateFile.Save(e.state); err != nil {
-		e.logf("warn", "保存状态失败：%v", err)
-		return
+		return err
 	}
 	e.dirty = false
+	return nil
 }
 
 func (e *Engine) applyRuntimeConfig(cfg config.Config) {
@@ -666,6 +678,13 @@ func (e *Engine) run() {
 		e.flushSamples(e.now(), false)
 		e.refreshTargets(cfg)
 		e.saveState()
+		// After everything else of the pass: a refresh of Magpie can wait
+		// for Claude Code's /usage.
+		if e.runKeptRefresh(ctx, cfg) {
+			e.flushSamples(e.now(), false)
+			e.refreshTargets(cfg)
+			e.saveState()
+		}
 		e.mu.Lock()
 		e.nextPoll = nextPoll
 		e.mu.Unlock()

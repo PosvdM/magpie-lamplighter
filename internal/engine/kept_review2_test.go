@@ -123,8 +123,9 @@ func TestErrorOnlyClaudeCardShowsAtOnceAndTheSameReadingReturns(t *testing.T) {
 
 // A full 5-hour window without a reset, read while the reset of the
 // window's last reading with one is still to come, waits for that reset:
-// Magpie failed to read the reset. After it, or without such a reading,
-// the window has not started and is ignited.
+// Magpie failed to read the reset, and the window shown stays (see
+// TestFullClaudeWindowOfAnUnknownResetIsNoReset). After it, or without
+// such a reading, the window has not started and is ignited.
 func TestFullClaudeWindowBeforeItsKnownResetWaits(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(2*time.Hour), 40))
@@ -134,8 +135,8 @@ func TestFullClaudeWindowBeforeItsKnownResetWaits(t *testing.T) {
 	h.kept = []host.KeptQuota{claudeCard("3", c.t.Add(time.Minute), time.Time{}, 100)}
 	c.add(time.Minute)
 	e.pollKept(ctx)
-	if held := claudeHeld(t, e); held != heldResetUnknown {
-		t.Fatalf("held %q", held)
+	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining != 40 {
+		t.Fatalf("window %+v", w)
 	}
 	e.performDue(ctx, cfg)
 	if len(h.executed) != 0 {
@@ -179,20 +180,27 @@ func TestClaudeCardWithoutWindowsRemovesThem(t *testing.T) {
 // sendHost is renewHost with a RefreshKept that takes 20 seconds of its
 // clock before it tells that it sends (host.BeforeSend), and checks the
 // state.json on disk then; with unsent, the refresh then fails as not
-// sent.
+// sent. With delay it first waits that long in real time. A refresh
+// whose host.BeforeSend fails is not sent.
 type sendHost struct {
 	*renewHost
-	c       *clock
-	dir     string
-	unsent  bool
-	onDisk  []int64
-	sentAts []int64
+	c         *clock
+	dir       string
+	unsent    bool
+	delay     time.Duration
+	onDisk    []int64
+	sentAts   []int64
+	sentTimes []time.Time
 }
 
 func (h *sendHost) RefreshKept(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
+	time.Sleep(h.delay)
 	h.c.add(20 * time.Second)
-	host.BeforeSend(ctx)
+	if err := host.BeforeSend(ctx); err != nil {
+		return host.KeptQuota{}, false, fmt.Errorf("%w: %w", host.ErrRefreshUnsent, err)
+	}
 	h.sentAts = append(h.sentAts, h.c.t.Unix())
+	h.sentTimes = append(h.sentTimes, h.c.t)
 	state, _, err := (&store.StateFile{Path: filepath.Join(h.dir, "state.json")}).Load()
 	if err != nil {
 		return host.KeptQuota{}, false, err
@@ -206,8 +214,9 @@ func (h *sendHost) RefreshKept(ctx context.Context, pin string) (host.KeptQuota,
 	return keptClaude(pin, h.c.t, 40), true, nil
 }
 
-// A Claude refresh is in state.json before it is sent, at the time it is
-// sent; one that turns out not to have been sent is taken back.
+// A Claude refresh is in state.json before it is sent, at a time no
+// earlier than it is sent, and recorded at the time it is sent; one that
+// turns out not to have been sent is taken back.
 func TestClaudeRefreshIsSavedBeforeItIsSent(t *testing.T) {
 	e, h, renew, c := newRenewEngine(t)
 	c.add(time.Minute)
@@ -217,7 +226,8 @@ func TestClaudeRefreshIsSavedBeforeItIsSent(t *testing.T) {
 	if err := manualRefresh(e, "3"); err != nil {
 		t.Fatal(err)
 	}
-	if len(sh.onDisk) != 1 || sh.onDisk[0] != sh.sentAts[0] || e.state.KeptRefreshFor("3").Sent != sh.sentAts[0] {
+	if len(sh.onDisk) != 1 || sh.onDisk[0] < sh.sentAts[0] || sh.onDisk[0] > sh.sentAts[0]+int64(keptSaveLimit/time.Second) ||
+		e.state.KeptRefreshFor("3").Sent != sh.sentAts[0] {
 		t.Fatalf("sent at %v, on disk %v, recorded %d", sh.sentAts, sh.onDisk, e.state.KeptRefreshFor("3").Sent)
 	}
 
@@ -341,6 +351,7 @@ func TestClaudeRefreshesTakeTurns(t *testing.T) {
 	cfg := e.config()
 	for range 4 {
 		e.poll(ctx, cfg, c.t, "", false)
+		e.runKeptRefresh(ctx, cfg)
 		c.add(7 * time.Hour)
 	}
 	if got := strings.Join(renew.refreshed, ","); got != "3,6,3,6" {
