@@ -614,11 +614,16 @@ func keptRefreshSpan() time.Duration { return scheduledRenewTimeout + 2*keptRere
 // than keptRefreshAge without an error (host.ErrRefreshNotDue), as when
 // Magpie read the account meanwhile, or the card is one takeKeptOnly could
 // not apply: the refresh then counts as not sent, and the account shows
-// no error for it.
+// no error for it. The account is still recorded as tried, so that it
+// makes way for keptRefreshGap and the accounts after it have their turn,
+// as when the card is one takeKeptOnly could not apply and the account
+// would otherwise rank first again; and the loop is asked for another
+// refresh (keptRefreshWanted), which the round's turn, still unused, may
+// go to.
 //
 // A refresh that is sent is recorded as tried (store.KeptRefreshState
 // Tried), with whether it brought a new reading (noteKeptRefresh), and
-// takes the round's turn. One that is not sent, as when state.json cannot
+// takes the round's turn. One that is not sent for another reason, as when state.json cannot
 // be saved before it (markKeptSent) or the host refuses it
 // (host.ErrRefreshUnsent), counts for none of them; its time of trying is
 // taken back before state.json takes back its time of sending, so that
@@ -664,6 +669,9 @@ func (e *Engine) runKeptRefresh(ctx context.Context, cfg config.Config, until ti
 		return true
 	}
 	if errors.Is(err, host.ErrRefreshNotDue) {
+		record.Tried = now.Unix()
+		e.dirty = true
+		e.keptRefreshWanted = true
 		e.logf("debug", "Magpie 刚读过 %s 的额度，没有刷新", labelFor(providers.Title(cred.Provider), cred))
 		return true
 	}

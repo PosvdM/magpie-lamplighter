@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,9 +17,11 @@ import (
 // The scheduled refresh asks the host to send it only while the
 // account's reading is keptRefreshAge old (host.WithStaleAge). When the
 // host finds the card it reads right before younger (host.ErrRefreshNotDue),
-// the refresh counts as not sent: no try, failure or time of sending is
-// recorded, the round keeps its turn, and the account shows no error. A
-// refresh the user asks for has no age.
+// the refresh counts as not sent: no failure or time of sending is
+// recorded, the round keeps its turn, and the account shows no error. The
+// try is recorded, so that the account makes way for the next one due,
+// and the loop is asked for another refresh. A refresh the user asks for
+// has no age.
 func TestClaudeRefreshNotDueAtTheHostTakesNoTurn(t *testing.T) {
 	e, _, renew, _ := twoClaudeEngine(t)
 	ctx := context.Background()
@@ -34,13 +37,14 @@ func TestClaudeRefreshNotDueAtTheHostTakesNoTurn(t *testing.T) {
 	if len(ages) != 1 || ages[0] != keptRefreshAge {
 		t.Fatalf("ages %v", ages)
 	}
-	for _, pin := range []string{"3", "6"} {
-		if r := e.state.KeptRefreshFor(pin); r.Tried != 0 || r.Failures != 0 || r.Sent != 0 {
-			t.Fatalf("account %s: %+v", pin, *r)
-		}
+	if r := e.state.KeptRefreshFor("3"); r.Tried != e.now().Unix() || r.Failures != 0 || r.Sent != 0 {
+		t.Fatalf("account 3: %+v", *r)
 	}
-	if e.keptRoundRefreshed || claudeError(e) != "" {
-		t.Fatalf("round refreshed %v, account error %q", e.keptRoundRefreshed, claudeError(e))
+	if r := e.state.KeptRefreshFor("6"); r.Tried != 0 || r.Failures != 0 || r.Sent != 0 {
+		t.Fatalf("account 6: %+v", *r)
+	}
+	if e.keptRoundRefreshed || !e.keptRefreshWanted || !e.dirty || claudeError(e) != "" {
+		t.Fatalf("round refreshed %v, wanted %v, dirty %v, account error %q", e.keptRoundRefreshed, e.keptRefreshWanted, e.dirty, claudeError(e))
 	}
 
 	renew.refresh = func(ctx context.Context, pin string) error {
@@ -50,6 +54,34 @@ func TestClaudeRefreshNotDueAtTheHostTakesNoTurn(t *testing.T) {
 	_ = manualRefresh(e, "3")
 	if len(ages) != 2 || ages[1] != 0 {
 		t.Fatalf("ages %v", ages)
+	}
+}
+
+// An account whose card the host finds too young to refresh, as a card
+// the engine could not apply but the host reads a recent time from, does
+// not keep the turn from the account due after it: the next refresh goes
+// to that account.
+func TestClaudeRefreshNotDueMakesWayForTheNextAccount(t *testing.T) {
+	e, _, renew, _ := twoClaudeEngine(t)
+	ctx := context.Background()
+	cfg := e.config()
+	renew.refresh = func(ctx context.Context, pin string) error {
+		if pin == "3" {
+			return fmt.Errorf("%w: %w", host.ErrRefreshNotDue, host.ErrRefreshUnsent)
+		}
+		return nil
+	}
+	for range 2 {
+		e.runKeptRefresh(ctx, cfg, time.Time{})
+	}
+	if got := strings.Join(renew.refreshed, ","); got != "3,6" {
+		t.Fatalf("refreshed %s", got)
+	}
+	if r := e.state.KeptRefreshFor("3"); r.Failures != 0 || r.Sent != 0 {
+		t.Fatalf("account 3: %+v", *r)
+	}
+	if !e.keptRoundRefreshed {
+		t.Fatal("round not refreshed")
 	}
 }
 
