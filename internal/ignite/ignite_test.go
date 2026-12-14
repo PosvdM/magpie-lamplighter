@@ -68,12 +68,22 @@ func TestHardFailureOpensCircuitImmediately(t *testing.T) {
 	now := local(10, 0)
 	err := &host.Error{Code: "host_call_failed", Message: "upstream rejected", Status: 429}
 	outcome := schedule().RecordFailure(ts, now, err)
-	if !outcome.CircuitOpened || !outcome.NotifyCircuit || !outcome.Until.Equal(local(7, 0).AddDate(0, 0, 1)) {
+	if !outcome.CircuitOpened || !outcome.NotifyCircuit || !outcome.Until.Equal(local(12, 0)) {
 		t.Fatalf("outcome %+v", outcome)
 	}
 	again := schedule().RecordFailure(ts, now.Add(time.Minute), err)
 	if again.NotifyCircuit {
 		t.Fatal("the pause must be notified only once")
+	}
+	// Failures in a row are notified once, also when a later slot fails
+	// again; a success starts the count afresh.
+	later := schedule().RecordFailure(ts, local(12, 0).Add(3*time.Second), err)
+	if !later.CircuitOpened || later.NotifyCircuit || !later.Until.Equal(local(17, 0)) {
+		t.Fatalf("the failure at the next slot: %+v", later)
+	}
+	RecordSuccess(ts, "m", local(17, 0).Add(3*time.Second))
+	if o := schedule().RecordFailure(ts, local(22, 0).Add(3*time.Second), err); !o.NotifyCircuit {
+		t.Fatalf("the first pause after a success: %+v", o)
 	}
 }
 
@@ -227,52 +237,85 @@ func TestPinHeld(t *testing.T) {
 	}
 }
 
-// Only a new window clears the failure state: a reset more than
-// newWindowShift after the last fixed reset seen. A running Codex window
-// that resets at 15:00 and the 429 at 12:00:03 that paused the target
-// stay paused while the readings show 15:00, a jitter of it, or 15:00
-// again after a reading without a reset; so does the first reset seen
-// with none known, as with a state.json from before KnownResetEpoch.
-func TestOnlyANewWindowClearsFailures(t *testing.T) {
+// No reading ends the failure state: a running Codex window that resets
+// at 15:00 and the 429 at 12:00:03 that paused the target stay paused
+// whatever the readings show: the same reset, a new window, the first
+// placeholder after a reset (12:09:05 read at 12:08:35, then 17:09:35 at
+// 12:09:35), or an old Magpie card read at 09:00 with the reset 10:00
+// before 15:00 again. The pause ends at the next slot, 17:00, or with a
+// success.
+func TestReadingsNeverClearFailures(t *testing.T) {
 	reset := local(15, 0)
-	paused := func(known float64) *store.TargetState {
-		ts := &store.TargetState{KnownResetEpoch: known}
-		if o := schedule().RecordFailure(ts, local(12, 0).Add(3*time.Second), errHard429()); !o.CircuitOpened {
-			t.Fatal("429 must pause")
-		}
-		return ts
-	}
+	type reading struct{ reset, seen time.Time }
 	for _, c := range []struct {
-		name  string
-		known float64
-		seen  []time.Time
-		clear bool
+		name string
+		read []reading
 	}{
-		{"same reset", epoch(reset), []time.Time{reset}, false},
-		{"jitter", epoch(reset), []time.Time{reset.Add(4 * time.Second)}, false},
-		{"reading without a reset in between", epoch(reset), []time.Time{{}, reset}, false},
-		{"none known", 0, []time.Time{reset}, false},
-		{"none known, then the same", 0, []time.Time{reset, reset}, false},
-		{"new window", epoch(reset), []time.Time{reset.Add(5 * time.Hour)}, true},
-		{"none known, then a new window", 0, []time.Time{reset, local(20, 30)}, true},
+		{"same reset", []reading{{reset, local(12, 5)}}},
+		{"new window", []reading{{reset, local(12, 5)}, {reset.Add(5 * time.Hour), local(12, 6)}}},
+		{"no reset in between", []reading{{reset, local(12, 5)}, {time.Time{}, local(12, 6)}, {reset, local(12, 7)}}},
+		{"first placeholder", []reading{{local(12, 9).Add(5 * time.Second), local(12, 8).Add(35 * time.Second)}, {local(17, 9).Add(35 * time.Second), local(12, 9).Add(35 * time.Second)}}},
+		{"old card", []reading{{reset, local(11, 0)}, {local(10, 0), local(9, 0)}, {reset, local(12, 6)}}},
 	} {
-		ts := paused(c.known)
-		now := local(12, 5)
-		for _, r := range c.seen {
-			Observe(ts, r, now, false)
-			now = now.Add(5 * time.Minute)
+		ts := &store.TargetState{}
+		o := schedule().RecordFailure(ts, local(12, 0).Add(3*time.Second), errHard429())
+		if !o.CircuitOpened || !o.Until.Equal(local(17, 0)) {
+			t.Fatalf("429: %+v", o)
 		}
-		cleared := ts.CircuitOpenUntilEpoch == 0 && ts.RetryAtEpoch == 0 && ts.ConsecutiveFailures == 0
-		if cleared != c.clear {
-			t.Errorf("%s: cleared %v, want %v: %+v", c.name, cleared, c.clear, ts)
+		for _, r := range c.read {
+			Observe(ts, r.reset, r.seen, false)
+		}
+		if ts.CircuitOpenUntilEpoch == 0 || ts.RetryAtEpoch == 0 || ts.ConsecutiveFailures != 1 || ts.CircuitNotifiedUntilEpoch == 0 {
+			t.Errorf("%s: failure state cleared: %+v", c.name, ts)
+		}
+		if due := schedule().Due(ts, time.Time{}, local(12, 9)); !due.Equal(local(17, 0).Add(3 * time.Second)) {
+			t.Errorf("%s: due %v", c.name, due.In(shanghai))
 		}
 	}
 	// A transient retry is not ended early either.
-	ts := &store.TargetState{KnownResetEpoch: epoch(reset)}
+	ts := &store.TargetState{}
 	schedule().RecordFailure(ts, local(12, 0), errors.New("connection reset"))
-	Observe(ts, reset, local(12, 1), false)
+	Observe(ts, reset.Add(5*time.Hour), local(12, 1), false)
 	if ts.RetryAtEpoch == 0 || ts.ConsecutiveFailures != 1 {
 		t.Fatalf("retry cleared: %+v", ts)
+	}
+}
+
+// No failure holds the target past the next slot: a transient retry,
+// however many failures came before, and a pause that a state.json from
+// before the rule set until the next start_hour.
+func TestFailureHoldsAtMostUntilTheNextSlot(t *testing.T) {
+	s := schedule()
+	s.Cfg.MaxTransientFailures = 10
+	ts := &store.TargetState{}
+	now := local(12, 0).Add(3 * time.Second)
+	var o FailureOutcome
+	for i := 0; i < 8; i++ {
+		o = s.RecordFailure(ts, now, errors.New("connection reset"))
+	}
+	if o.CircuitOpened || !now.Add(o.RetryIn).Equal(local(17, 0)) || ts.ConsecutiveFailures != 8 {
+		t.Fatalf("eighth failure %+v, %+v", o, ts)
+	}
+	if due := s.Due(ts, time.Time{}, now); !due.Equal(local(17, 0).Add(3 * time.Second)) {
+		t.Fatalf("due %v", due.In(shanghai))
+	}
+	// Past max_transient_failures every failure opens the circuit until
+	// the next slot.
+	s.Cfg.MaxTransientFailures = 3
+	if o := s.RecordFailure(ts, local(17, 0).Add(3*time.Second), errors.New("connection reset")); !o.CircuitOpened || !o.Until.Equal(local(22, 0)) {
+		t.Fatalf("failure past the limit %+v", o)
+	}
+	// A pause until the next start_hour, as state.json kept it before.
+	old := &store.TargetState{
+		LastFailureEpoch:      epoch(now),
+		RetryAtEpoch:          epoch(local(7, 0).AddDate(0, 0, 1)),
+		CircuitOpenUntilEpoch: epoch(local(7, 0).AddDate(0, 0, 1)),
+	}
+	if end := s.CircuitEnd(old); !end.Equal(local(17, 0)) {
+		t.Fatalf("old pause ends %v", end.In(shanghai))
+	}
+	if due := s.Due(old, time.Time{}, local(12, 5)); !due.Equal(local(17, 0).Add(3 * time.Second)) {
+		t.Fatalf("old pause: due %v", due.In(shanghai))
 	}
 }
 

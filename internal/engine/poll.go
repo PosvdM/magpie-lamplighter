@@ -641,8 +641,8 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 			if e.groups[key] == nil {
 				e.groups[key] = &GroupView{Key: key, Provider: cred.Provider, AuthIndex: cred.AuthIndex, SourceLabel: g.SourceLabel, withheld: withheld, asked: asked}
 				if e.state != nil {
-					if target := e.state.Scheduler[key]; target != nil && (target.RollingReset || target.ResetObservation != nil || target.KnownResetEpoch != 0) {
-						target.RollingReset, target.ResetObservation, target.KnownResetEpoch = false, nil, 0
+					if target := e.state.Scheduler[key]; target != nil && (target.RollingReset || target.ResetObservation != nil) {
+						target.RollingReset, target.ResetObservation = false, nil
 						e.dirty = true
 					}
 				}

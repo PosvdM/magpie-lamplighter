@@ -250,11 +250,11 @@ func TestEachTargetIsCheckedAfresh(t *testing.T) {
 	}
 }
 
-// A hold longer than three days still gives the slot after it: the
-// eighth transient failure that max_transient_failures 10 allows waits
-// 656100 seconds, and the failure event and next_due name the first slot
-// after it, not the next day's start_hour.
-func TestLongRetryNamesTheSlotAfterIt(t *testing.T) {
+// No failure holds a target past the next slot: the eighth transient
+// failure that max_transient_failures 10 allows, which used to wait 656100
+// seconds, is retried at the next slot, 17:00, which the failure event and
+// next_due name.
+func TestLongRetryWaitsForTheNextSlot(t *testing.T) {
 	ctx := context.Background()
 	c := &clock{t: round3At(12, 0, 3, 0)}
 	e, _, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, time.Time{}, 100))
@@ -273,7 +273,7 @@ func TestLongRetryNamesTheSlotAfterIt(t *testing.T) {
 	if ts := e.state.Target(key); ts.ConsecutiveFailures != 8 || ts.CircuitOpenUntilEpoch != 0 {
 		t.Fatalf("target %+v", ts)
 	}
-	want := round3At(7, 0, 0, 0).AddDate(0, 0, 8)
+	want := round3At(17, 0, 0, 0)
 	var ev Event
 	for _, candidate := range e.Status().Events {
 		if candidate.Kind == "ignite_failed" {
@@ -298,12 +298,12 @@ func TestPlansOfUnloadedTargetsAreDropped(t *testing.T) {
 	cfg := e.config()
 	e.poll(ctx, cfg, c.t, "", false)
 	gone := "claude:9:claude:main"
-	e.state.Scheduler[gone] = &store.TargetState{LastSuccessEpoch: 1, KnownResetEpoch: 2, PlanSlotEpoch: 3, PlanDueEpoch: 4}
+	e.state.Scheduler[gone] = &store.TargetState{LastSuccessEpoch: 1, ClosedSlotEpoch: 2, PlanSlotEpoch: 3, PlanDueEpoch: 4}
 	e.refreshTargets(cfg)
-	if ts := e.state.Scheduler[gone]; ts.KnownResetEpoch != 0 || ts.PlanSlotEpoch != 0 || ts.PlanDueEpoch != 0 || ts.LastSuccessEpoch != 1 {
+	if ts := e.state.Scheduler[gone]; ts.ClosedSlotEpoch != 0 || ts.PlanSlotEpoch != 0 || ts.PlanDueEpoch != 0 || ts.LastSuccessEpoch != 1 {
 		t.Fatalf("unloaded target %+v", ts)
 	}
-	if ts := e.state.Target("claude:3:claude:main"); ts.KnownResetEpoch == 0 || ts.PlanDueEpoch == 0 {
+	if ts := e.state.Target("claude:3:claude:main"); ts.PlanDueEpoch == 0 {
 		t.Fatalf("loaded target %+v", ts)
 	}
 }

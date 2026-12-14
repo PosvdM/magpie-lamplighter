@@ -204,13 +204,13 @@ func TestRetryWithinTheSlot(t *testing.T) {
 	if due := s.Due(ts, time.Time{}, at(12, 5, 4)); !due.Equal(at(17, 0, 3)) {
 		t.Fatalf("second retry: %v", due.In(shanghai))
 	}
-	// A paused target waits for the next start_hour, the first slot.
+	// A paused target waits for the next slot.
 	ts = &store.TargetState{}
 	outcome := s.RecordFailure(ts, at(12, 0, 3), errHard)
 	if !outcome.CircuitOpened {
 		t.Fatal("hard failure must pause")
 	}
-	if due := s.Due(ts, time.Time{}, at(12, 0, 4)); !due.Equal(nextDay(at(7, 0, 3))) {
+	if due := s.Due(ts, time.Time{}, at(12, 0, 4)); !due.Equal(at(17, 0, 3)) {
 		t.Fatalf("paused: %v", due.In(shanghai))
 	}
 }
@@ -488,22 +488,44 @@ func TestPlanIsNotMovedEarlier(t *testing.T) {
 	}
 }
 
-// The search for a slot covers the longest hold: the eighth transient
-// failure allowed by max_transient_failures 10 waits 656100 seconds, over
-// 7 days; the request is due at the first slot after it, not at the next
-// day's start_hour.
+// A slot a retry or a hold gave up stays closed once the hold is over:
+// the first transient failure at 12:04:30 retries at 12:09:30, after
+// sendBy, so the 12:00 slot is skipped; a wake at 12:09:31 still waits for
+// 17:00. So does a manual success at 11:54:30 whose 15-minute hold ends
+// at 12:09:30.
+func TestSkippedSlotStaysClosed(t *testing.T) {
+	s := schedule()
+	ts := &store.TargetState{}
+	if o := s.RecordFailure(ts, at(12, 4, 30), errTransient); o.RetryIn != 5*time.Minute {
+		t.Fatalf("first failure %+v", o)
+	}
+	if due := s.Due(ts, time.Time{}, at(12, 9, 31)); !due.Equal(at(17, 0, 3)) {
+		t.Fatalf("after the retry: due %v, want 17:00:03", due.In(shanghai))
+	}
+	s.Cfg.PostSuccessHoldSeconds = 900
+	ts = &store.TargetState{LastSuccessEpoch: epoch(at(11, 54, 30))}
+	if due, changed := s.Plan(ts, time.Time{}, at(11, 55, 0)); !due.Equal(at(17, 0, 3)) || !changed {
+		t.Fatalf("hold: plan %v, changed %v", due.In(shanghai), changed)
+	}
+	if due := s.Due(ts, time.Time{}, at(12, 9, 31)); !due.Equal(at(17, 0, 3)) {
+		t.Fatalf("after the hold: due %v, want 17:00:03", due.In(shanghai))
+	}
+	// A retry within sendBy closes nothing.
+	ts = &store.TargetState{}
+	s.RecordFailure(ts, at(12, 0, 3), errTransient)
+	if due := s.Due(ts, time.Time{}, at(12, 5, 4)); !due.Equal(at(12, 5, 4)) || ts.ClosedSlotEpoch != 0 {
+		t.Fatalf("retry within sendBy: due %v, %+v", due.In(shanghai), ts)
+	}
+}
+
+// The search for a slot covers a long hold, such as a post-success hold
+// of over 7 days: the request is due at the first slot after it, not at
+// the next day's start_hour.
 func TestDueCoversALongHold(t *testing.T) {
 	s := schedule()
-	s.Cfg.MaxTransientFailures = 10
-	ts := &store.TargetState{}
+	s.Cfg.PostSuccessHoldSeconds = 656100
 	now := at(12, 0, 3)
-	var outcome FailureOutcome
-	for i := 0; i < 8; i++ {
-		outcome = s.RecordFailure(ts, now, errTransient)
-	}
-	if outcome.CircuitOpened || outcome.RetryIn != 656100*time.Second {
-		t.Fatalf("eighth failure %+v", outcome)
-	}
+	ts := &store.TargetState{LastSuccessEpoch: epoch(now)}
 	// 12:00:03 plus 7 days 14:15 is 02:15:03 eight days later.
 	want := at(7, 0, 3).AddDate(0, 0, 8)
 	if due := s.Due(ts, time.Time{}, now); !due.Equal(want) {

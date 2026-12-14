@@ -421,7 +421,7 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 				view.Reset = time.Time{}
 			}
 		}
-		if until := epochTime(ts.CircuitOpenUntilEpoch); until.After(now) {
+		if until := schedule.CircuitEnd(ts); until.After(now) {
 			view.CircuitUntil = until
 		}
 		if w, blocked := exhaustedWindow(t.group, now); blocked {
@@ -444,8 +444,8 @@ func epochTime(epoch float64) time.Time {
 	return time.Unix(0, int64(epoch*1e9)).UTC()
 }
 
-// clearUnloadedPlans drops the plans (ignite.ClearPlan) and the known
-// resets of the targets in state.json whose quota group is no longer
+// clearUnloadedPlans drops the plans and closed slots (ignite.ClearPlan)
+// of the targets in state.json whose quota group is no longer
 // loaded, as an account Magpie no longer lists: should they come back,
 // they start afresh. Nothing is dropped while no group is loaded, as
 // before the first reading.
@@ -463,12 +463,7 @@ func (e *Engine) clearUnloadedPlans() {
 		if loaded[key] || ts == nil {
 			continue
 		}
-		changed := ignite.ClearPlan(ts)
-		if ts.KnownResetEpoch != 0 {
-			ts.KnownResetEpoch = 0
-			changed = true
-		}
-		if changed {
+		if ignite.ClearPlan(ts) {
 			e.dirty = true
 		}
 	}
@@ -840,14 +835,15 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 				params["cooldown"] = "1"
 			}
 			// A retry runs within the tolerance of a slot like any automatic
-			// ignition: one that would come after it waits for the next
-			// slot, which the event names instead (retry_at).
+			// ignition: one that would come after it, or that was cut to the
+			// next slot, waits for the next slot, which the event names
+			// instead (retry_at).
 			switch next := e.dueAt(schedule, t, ts, now); {
 			case next.IsZero():
 				// No slot found for the retry (ignite.Schedule.Due).
 				retry = "重试时间未知"
 				params["retry_unknown"] = "1"
-			case next.After(now.Add(outcome.RetryIn + time.Second)):
+			case outcome.NextSlot || next.After(now.Add(outcome.RetryIn+time.Second)):
 				retry = "下一个点火时刻 " + next.In(cfg.Location()).Format("01/02 15:04") + " 重试"
 				params["retry_at"] = eventTime(next)
 			}
