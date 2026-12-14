@@ -212,9 +212,14 @@ func (e *Engine) pollKept(ctx context.Context) {
 	e.mu.Unlock()
 	carded := map[string]bool{}
 	for _, k := range kept {
-		if known[k.Pin] && e.takeKept(ctx, k, true) {
+		if !known[k.Pin] {
+			continue
+		}
+		if taken, older := e.takeKept(ctx, k, true); taken {
 			carded[k.Pin] = true
-			e.noteKeptCardOK(ctx, k)
+			if !older {
+				e.noteKeptCardOK(ctx, k)
+			}
 		}
 	}
 	sort.Slice(keptOnly, func(i, j int) bool { return keptOnly[i].AuthIndex < keptOnly[j].AuthIndex })
@@ -230,10 +235,10 @@ func (e *Engine) pollKept(ctx context.Context) {
 
 // noteKeptCardOK ends the credential problems a query found of the
 // account of k, Magpie's card that takeKept took, when the account's quota
-// comes only from Magpie, the card does not say that Magpie's last
-// attempt to read it failed, and the account has no keptTrouble left (a
-// good card older than the last one leaves it: takeKept): as the query
-// of the account does
+// comes only from Magpie and the card does not say that Magpie's last
+// attempt to read it failed (pollKept does not call it for a card older
+// than the latest good one, which takeKept leaves out): as the query of
+// the account does
 // (queryKept), so that a sign-in Magpie reads again ends the problem at
 // the next reading of Magpie's kept quotas, with its credential_restored
 // event and notification, and a later problem is a new one.
@@ -241,7 +246,7 @@ func (e *Engine) noteKeptCardOK(ctx context.Context, k host.KeptQuota) {
 	e.mu.Lock()
 	cred := e.creds[k.Pin]
 	e.mu.Unlock()
-	if cred != nil && cred.keptOnly() && !k.Unreadable && e.keptTroubleOf(k.Pin) == "" {
+	if cred != nil && cred.keptOnly() && !k.Unreadable {
 		e.noteCredentialOK(ctx, cred, sourceQuery)
 	}
 }
@@ -290,7 +295,10 @@ func (e *Engine) setKeptNotRead(pin string, notRead bool) {
 // A good card read before the latest good card taken (keptGood) changes
 // nothing, its plan included: the failed reading, the sign-in Magpie
 // asked for, the held ignition and the windows stay as they are, as
-// Magpie has said more since. The same card again is taken as any card.
+// Magpie has said more since. takeKept then reports older, and the
+// callers count it as no reading: no working query, no credential
+// problem ended, no new reading of a refresh (applyKeptCard,
+// settleRefresh, pollKept). The same card again is taken as any card.
 //
 // For the confirmation of a manual ignition (track false), which only
 // tells whether that ignition worked, a card of an account whose quota
@@ -300,25 +308,25 @@ func (e *Engine) setKeptNotRead(pin string, notRead bool) {
 // ignition goes on as before. A good card is applied as for a tracked
 // read, with its new reading (applyKeptQuota): it ends what a reading
 // ends.
-func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) bool {
+func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) (taken, older bool) {
 	e.mu.Lock()
 	cred := e.creds[k.Pin]
 	e.mu.Unlock()
 	switch {
 	case cred == nil || cred.usageWithheld() || e.keptLocked(k.Pin):
-		return false
+		return false, false
 	case !cred.keptOnly():
 		if len(k.Groups) == 0 {
-			return false
+			return false, false
 		}
 		e.applyKeptQuota(ctx, cred, k, track)
-		return true
+		return true, false
 	case !track && (k.Unreadable || k.NotRead && len(k.Groups) == 0):
-		return true
+		return true, false
 	}
 	if !k.Unreadable && !(k.NotRead && len(k.Groups) == 0) {
 		if k.ReadAt.Before(e.keptGood[k.Pin]) {
-			return true
+			return true, true
 		}
 		e.keptGood[k.Pin] = k.ReadAt
 	}
@@ -333,7 +341,7 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) boo
 		e.pruneKeptWindows(cred, nil, false)
 		delete(e.keptAt, k.Pin)
 		delete(e.keptGood, k.Pin)
-		return true
+		return true, false
 	}
 	v := unreadOf(cred, k)
 	if v.unread {
@@ -350,10 +358,10 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) boo
 		e.mu.Lock()
 		e.pollErrs[k.Pin] = keptUnreadable(k).Error()
 		e.mu.Unlock()
-		return true
+		return true, false
 	}
 	e.applyKeptQuota(ctx, cred, k, track)
-	return true
+	return true, false
 }
 
 // unreadVerdict is what a card of an account whose quota comes only from
@@ -1331,6 +1339,21 @@ func (e *Engine) applyKeptFrom(ctx context.Context, cred *Cred, kept []host.Kept
 	return k.ReadAt, err
 }
 
+// errOlderKeptCard is the error of a query of an account whose quota comes
+// only from Magpie that read a good card older than the latest one taken
+// (takeKept), when the account has no keptTrouble.
+var errOlderKeptCard = errors.New("Magpie 给出的额度记录早于已显示的读数，没有应用")
+
+// olderKeptCard is the error of a query of cred that read a good card
+// older than the latest one taken: the account's keptTrouble, or
+// errOlderKeptCard. It counts as no working query.
+func (e *Engine) olderKeptCard(cred *Cred) error {
+	if trouble := e.keptTroubleOf(cred.AuthIndex); trouble != "" {
+		return errors.New(trouble)
+	}
+	return errOlderKeptCard
+}
+
 // errNoKeptCard is the error of an account Magpie has no kept reading of.
 var errNoKeptCard = errors.New("Magpie 没有这个账号的额度记录")
 
@@ -1356,16 +1379,18 @@ func (e *Engine) applyKeptCard(ctx context.Context, cred *Cred, kept []host.Kept
 		return host.KeptQuota{}, nil
 	}
 	for _, k := range kept {
-		if k.Pin != cred.AuthIndex || !e.takeKept(ctx, k, track) {
+		if k.Pin != cred.AuthIndex {
+			continue
+		}
+		taken, older := e.takeKept(ctx, k, track)
+		if !taken {
 			continue
 		}
 		if cred.keptOnly() && k.Unreadable {
 			return k, keptUnreadable(k)
 		}
-		if trouble := e.keptTroubleOf(cred.AuthIndex); cred.keptOnly() && trouble != "" {
-			// A good card older than the last one left the trouble
-			// (takeKept).
-			return k, errors.New(trouble)
+		if older {
+			return k, e.olderKeptCard(cred)
 		}
 		return k, nil
 	}
@@ -1949,12 +1974,17 @@ func (e *Engine) settleRefresh(ctx context.Context, cred *Cred, before time.Time
 	var readAt time.Time
 	var err error
 	if r.answered {
-		e.takeKept(ctx, r.card, true)
-		readAt = r.card.ReadAt
-		if trouble := e.keptTroubleOf(cred.AuthIndex); cred.keptOnly() && !r.card.Unreadable && trouble != "" {
-			// A good card older than the last one left the trouble
-			// (takeKept).
-			err = errors.New(trouble)
+		if _, older := e.takeKept(ctx, r.card, true); older {
+			// A card older than the latest good one is no new reading:
+			// the refresh is stale, with the account's trouble, if any.
+			if refreshErr == nil {
+				refreshErr = staleRefresh("", nil)
+			}
+			if trouble := e.keptTroubleOf(cred.AuthIndex); trouble != "" {
+				err = errors.New(trouble)
+			}
+		} else {
+			readAt = r.card.ReadAt
 		}
 	} else {
 		readAt, err = e.applyKeptFrom(ctx, cred, r.kept, r.keptErr, true)
@@ -2077,10 +2107,9 @@ func (e *Engine) queryCredWith(ctx context.Context, cfg config.Config, cred *Cre
 //
 // Magpie's kept reading counts as a working query (noteCredentialOK) when
 // it can be read, Magpie's card does not say that its last attempt to
-// read the account failed, and the card ends the account's keptTrouble,
-// as a good card no older than the last one does (applyKeptCard returns
-// the trouble an older card leaves); a refresh, only when it
-// brought a new reading.
+// read the account failed, and the card is no older than the latest good
+// one (applyKeptCard returns an error for an older one, olderKeptCard); a
+// refresh, only when it brought a new reading.
 // A tracked query also reads the sign-in of an agy-cli account
 // (noteSignIn).
 func (e *Engine) queryKept(ctx context.Context, cfg config.Config, cred *Cred, track bool, renew context.Context, kind queryKind) error {
