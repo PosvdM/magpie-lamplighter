@@ -800,9 +800,29 @@
   }
 
   // Times are shown in the configured time zone, like notifications. Without
-  // one they are shown in the browser's, at the offset of time t (now when
-  // t is not given), and a notice says so.
+  // one they are shown in the browser's, and a notice says so. Either way
+  // at the offset the zone has at time t (now when t is not given), so a
+  // time across a daylight saving change, as a retry at the next ignition
+  // time, reads as the clock will show then. The status gives the
+  // configured zone's offset now (utc_offset_seconds), used when the
+  // browser does not know the zone.
   function offsetSeconds(t) {
+    var at = t ? t.getTime() : Date.now();
+    if (zoneSet(status)) {
+      var zones = offsetSeconds.zones || (offsetSeconds.zones = {});
+      try {
+        var format = zones[status.timezone] || (zones[status.timezone] = new Intl.DateTimeFormat("en-US", {
+          timeZone: status.timezone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+        }));
+        var parts = {};
+        format.formatToParts(new Date(at)).forEach(function (part) { parts[part.type] = Number(part.value); });
+        var wall = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour % 24, parts.minute, parts.second);
+        var zoned = Math.round((wall - Math.floor(at / 1000) * 1000) / 1000);
+        if (isFinite(zoned)) return zoned;
+      } catch (e) {
+        // A zone the browser does not know.
+      }
+    }
     var value = zoneSet(status) ? Number(status.utc_offset_seconds) : NaN;
     return isFinite(value) ? value : -(t || new Date()).getTimezoneOffset() * 60;
   }
@@ -2666,10 +2686,17 @@
   // loaded history still has a sample in the range of an inactive window,
   // leaving out hidden quota groups; both while none are known, and none
   // while all that are known belong to hidden groups.
+  //
+  // A shown group without windows, as one kept while Magpie cannot read
+  // its account (unread), has rows of every window its history has, also
+  // without a sample in the range (chartRows): its kind is offered while
+  // the history of that kind is not loaded, or when it has a series of the
+  // group. An account whose usage Magpie withholds has no history.
   function windowKinds() {
-    var seen = {}, known = false, hidden = hiddenGroups();
+    var seen = {}, known = false, hidden = hiddenGroups(), bare = {};
     (status.accounts || []).forEach(function (a) {
       (a.groups || []).forEach(function (g) {
+        if (!(g.windows || []).length && g.key && !a.usage_withheld && !groupHidden(hidden, a.provider, g.source_label)) bare[g.key] = true;
         (g.windows || []).forEach(function (w) {
           if (!w.kind) return;
           known = true;
@@ -2679,7 +2706,12 @@
     });
     ["5h", "7d"].forEach(function (kind) {
       var cached = historyCache[historyKey(kind, kind === chartWindow ? range : rangeFor(kind))];
-      if (seen[kind] || !cached) return;
+      if (seen[kind]) return;
+      if (Object.keys(bare).length && (!cached || (cached.data.series || []).some(function (s) { return windowKind(s) === kind && bare[s.group]; }))) {
+        seen[kind] = known = true;
+        return;
+      }
+      if (!cached) return;
       if (recentSamples(cached.data, kind, hidden)) seen[kind] = true;
       else if (recentSamples(cached.data, kind, {})) known = true;
     });

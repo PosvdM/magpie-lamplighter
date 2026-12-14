@@ -1926,6 +1926,14 @@ test("without a configured time zone times show in the browser's", () => {
   assert.equal(ctx.timezoneText(), "tz_note(America/St_Johns (UTC-3.5)|tz_config())");
   ctx.status = { timezone: "UTC+8", utc_offset_seconds: 28800 };
   assert.equal(ctx.timezoneText(), "tz_note(UTC+8|tz_config())");
+  // A name the browser does not know uses the offset the status gives.
+  assert.equal(ctx.fmtDateTime(t), "11/21 23:55");
+  // A time across a daylight saving change shows at the offset it has
+  // then: on the evening of 2026-03-07 in New York (UTC-5), a retry at
+  // 07:00 the next morning, after the change to UTC-4, reads 07:00.
+  ctx.status = { timezone: "America/New_York", utc_offset_seconds: -5 * 3600 };
+  assert.equal(ctx.fmtDateTime(new Date(Date.UTC(2026, 2, 8, 11, 0))), "03/08 07:00");
+  assert.equal(ctx.fmtDateTime(new Date(Date.UTC(2026, 2, 8, 2, 0))), "03/07 21:00");
   // The quota view says when no time zone is set and leads to the setting.
   const html = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
   assert.match(html, /<div id="view-quota">\s*<div id="zone-notice" class="notice notice-info" hidden><\/div>/);
@@ -4182,6 +4190,34 @@ test("a hidden quota group has no chart rows, total or table rows, also from his
   // None known: both.
   ctx.historyCache = {};
   assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
+  // A group kept without windows while Magpie cannot read the account
+  // keeps the kinds of its history: with only a 7-day window reported and
+  // its 5-hour samples before the range, 5h is still offered, before its
+  // history is loaded and once it is, with the series the history gives
+  // the group. A loaded history without a series of the group does not.
+  ctx.status = { config: {}, accounts: [
+    { provider: "claude", groups: [
+      { key: "claude:3:claude:main", source_label: "Claude", unread: true, windows: [] },
+      { key: "claude:3:claude:seven-day-opus", source_label: "Claude", windows: [{ kind: "7d" }] },
+    ] },
+    { provider: "antigravity", usage_withheld: true, groups: [{ key: "antigravity:7:gemini", source_label: "Gemini", windows: [] }] },
+  ] };
+  ctx.historyCache = {};
+  assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
+  const from = new Date((now - 6 * 3600) * 1000).toISOString();
+  ctx.historyCache[ctx.historyKey("5h", "6h")] = { data: { from, series: [
+    { group: "claude:3:claude:main", kind: "5h", points: [[now - 7 * 3600, 40]] },
+  ] } };
+  assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
+  ctx.historyCache[ctx.historyKey("5h", "6h")] = { data: { from, series: [] } };
+  assert.deepEqual(plain(ctx.windowKinds()), ["7d"]);
+  // A group of an account whose usage Magpie withholds is none of them.
+  ctx.status.accounts = ctx.status.accounts.slice(1);
+  ctx.historyCache = {};
+  assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
+  ctx.historyCache[ctx.historyKey("5h", "6h")] = { data: { from, series: [] } };
+  ctx.status.accounts.push({ provider: "claude", groups: [{ key: "claude:4:claude:main", source_label: "Claude", windows: [{ kind: "7d" }] }] });
+  assert.deepEqual(plain(ctx.windowKinds()), ["7d"]);
   // Without a window to offer, the buttons hide and the chosen one stays.
   const buttons = ["5h", "7d"].map((value) => ({ hidden: false, getAttribute: () => value }));
   const bar = context(["renderWindowButtons"], { windowKinds: () => [], chartWindow: "7d", $: () => ({ querySelectorAll: () => buttons }) });
