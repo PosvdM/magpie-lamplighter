@@ -43,6 +43,9 @@ type Record struct {
 type History struct {
 	Dir string
 	mu  sync.Mutex
+	// write writes the lines of Append to a file; nil is file.Write. Tests
+	// set it to break a write off.
+	write func(file *os.File, lines []byte) (int, error)
 }
 
 func (h *History) fileFor(t time.Time) string {
@@ -52,8 +55,7 @@ func (h *History) fileFor(t time.Time) string {
 // Append writes records to the file of their day. A file that does not
 // end a line, as a write that failed or was cut off leaves it, gets a
 // line break first, so that the records are lines of their own and the
-// scan skips only the broken one; a write that fails is cut back to the
-// size before it, as far as it can be.
+// scan skips only the broken one.
 func (h *History) Append(records ...Record) error {
 	if len(records) == 0 {
 		return nil
@@ -73,27 +75,26 @@ func (h *History) Append(records ...Record) error {
 		if err != nil {
 			return err
 		}
-		size, err := endLine(file)
-		if err != nil {
+		if err := endLine(file); err != nil {
 			file.Close()
 			return err
 		}
-		writer := bufio.NewWriter(file)
+		var lines []byte
 		for _, item := range items {
 			raw, err := json.Marshal(item)
 			if err != nil {
 				continue
 			}
-			writer.Write(raw)
-			writer.WriteByte('\n')
+			lines = append(append(lines, raw...), '\n')
 		}
-		flushErr := writer.Flush()
-		if flushErr != nil {
-			file.Truncate(size)
+		write := h.write
+		if write == nil {
+			write = (*os.File).Write
 		}
+		_, writeErr := write(file, lines)
 		closeErr := file.Close()
-		if flushErr != nil {
-			return flushErr
+		if writeErr != nil {
+			return writeErr
 		}
 		if closeErr != nil {
 			return closeErr
@@ -103,43 +104,50 @@ func (h *History) Append(records ...Record) error {
 }
 
 // endLine writes a line break at the end of file when it does not end a
-// line, and returns its size then.
-func endLine(file *os.File) (int64, error) {
+// line.
+func endLine(file *os.File) error {
 	info, err := file.Stat()
 	if err != nil || info.Size() == 0 {
-		return 0, err
+		return err
 	}
 	last := make([]byte, 1)
 	if _, err := file.ReadAt(last, info.Size()-1); err != nil {
-		return 0, err
+		return err
 	}
 	if last[0] == '\n' {
-		return info.Size(), nil
+		return nil
 	}
-	if _, err := file.Write([]byte{'\n'}); err != nil {
-		return 0, err
-	}
-	return info.Size() + 1, nil
+	_, err = file.Write([]byte{'\n'})
+	return err
 }
 
 // MergeRepeatedSamples leaves out of records, sorted oldest first, each
-// sample with the same time (to the second), remaining and reset as the
-// sample before it of the same window. Such a sample tells nothing new:
-// the samples of an account Magpie reads only when asked are timed by
-// Magpie's reading, and a restart may write the same reading again.
-// Samples of other times and events are kept as they are.
-func MergeRepeatedSamples(records []Record) []Record {
+// sample of a group merge accepts with the same time (to the second),
+// remaining, reset and source as the sample before it of the same window.
+// Such a sample tells nothing new: the samples of an account Magpie reads
+// only when asked are timed by Magpie's reading, and a restart may write
+// the same reading again. Other samples and events are kept as they are,
+// and records is returned itself when nothing is left out.
+func MergeRepeatedSamples(records []Record, merge func(group string) bool) []Record {
 	last := map[string]Record{}
-	out := records[:0:0]
-	for _, r := range records {
-		if r.Kind == "s" {
+	var out []Record
+	for i, r := range records {
+		if r.Kind == "s" && merge(r.Group) {
 			key := r.Group + "|" + r.Window
-			if prev, ok := last[key]; ok && prev.Time == r.Time && prev.Remaining == r.Remaining && prev.Reset == r.Reset {
+			if prev, ok := last[key]; ok && prev.Time == r.Time && prev.Remaining == r.Remaining && prev.Reset == r.Reset && prev.Source == r.Source {
+				if out == nil {
+					out = append(make([]Record, 0, len(records)-1), records[:i]...)
+				}
 				continue
 			}
 			last[key] = r
 		}
-		out = append(out, r)
+		if out != nil {
+			out = append(out, r)
+		}
+	}
+	if out == nil {
+		return records
 	}
 	return out
 }

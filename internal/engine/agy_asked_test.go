@@ -1033,6 +1033,101 @@ func TestAgyHistoryLeavesOutReadingsBeforeRetention(t *testing.T) {
 	}
 }
 
+// The samples waiting to be written are written one at a time: of two
+// samples of two days, the one written is not written again when the other,
+// whose day file failed, is written later.
+func TestAgyHistoryQueueWritesEachSampleOnce(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	_, e := agyHost(t, c)
+	yesterday := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
+	today := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+	blocked := filepath.Join(e.history.Dir, "2026-12-14.jsonl")
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sample := func(at time.Time, remaining float64) store.Record {
+		return store.Record{Kind: "s", Time: at.Unix(), Group: agyGemini, Window: "gemini-5h", Remaining: remaining, Source: "passive"}
+	}
+	e.askedUnwritten = []store.Record{sample(yesterday, 80), sample(today, 70)}
+	e.flushSamples(c.t, true)
+	e.flushSamples(c.t, true)
+	if got := agyRecords(t, e); !reflect.DeepEqual(got, []string{fmt.Sprintf("%d=80", yesterday.Unix())}) || len(e.askedUnwritten) != 1 {
+		t.Fatalf("written %v, waiting %v", got, e.askedUnwritten)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	e.flushSamples(c.t, true)
+	e.flushSamples(c.t, true)
+	want := []string{fmt.Sprintf("%d=80", yesterday.Unix()), fmt.Sprintf("%d=70", today.Unix())}
+	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) || len(e.askedUnwritten) != 0 {
+		t.Fatalf("written %v, waiting %v", got, e.askedUnwritten)
+	}
+}
+
+// A sample waiting to be written that the oldest day the history keeps
+// passes before it is written is dropped: its pruned day file is not made
+// again.
+func TestAgyHistoryQueueDropsSamplesPastRetention(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	dir := e.history.Dir
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	read := c.t.Add(-time.Hour)
+	card := agyCard(read, 40)
+	e.history.Dir = blocked
+	setKept(h, card)
+	e.pollKept(context.Background())
+	e.history.Dir = dir
+	if len(e.askedUnwritten) == 0 {
+		t.Fatal("nothing waits to be written")
+	}
+	// The history now keeps one day: the day of the reading has passed.
+	cfg := e.config()
+	cfg.HistoryRetentionDays = 1
+	e.Configure(cfg, nil)
+	c.t = read.Add(49 * time.Hour)
+	e.history.Prune(c.t, 24*time.Hour)
+	e.flushSamples(c.t, true)
+	if got := agyRecords(t, e); len(got) != 0 || len(e.askedUnwritten) != 0 {
+		t.Fatalf("written %v, waiting %v", got, e.askedUnwritten)
+	}
+	if _, err := os.Stat(filepath.Join(dir, read.UTC().Format("2006-01-02")+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("day file of the reading: %v", err)
+	}
+}
+
+// Codex samples are not merged: a passive and an active sample of the
+// same second with the same values are both points of the page's history.
+func TestCodexSameSecondSamplesAreKept(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	_, e := agyHost(t, c)
+	at := c.t.Add(-time.Hour).Unix()
+	sample := func(source string) store.Record {
+		return store.Record{Kind: "s", Time: at, Group: "codex:1:codex:main", Window: quota.WindowFiveHour, Remaining: 80, Reset: at + 3600, Source: source}
+	}
+	if err := e.history.Append(sample("passive"), sample("active"), sample("active")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := e.History(24*time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range resp.Series {
+		if s.Group == "codex:1:codex:main" {
+			want := [][3]float64{{float64(at), 80, 1}, {float64(at), 80, 0}, {float64(at), 80, 0}}
+			if !reflect.DeepEqual(s.Points, want) {
+				t.Fatalf("points %v", s.Points)
+			}
+			return
+		}
+	}
+	t.Fatal("no Codex series")
+}
+
 // A sample that fails to be written is not taken as written: it is
 // written by a later call.
 func TestAgyHistoryWriteFailureIsWrittenLater(t *testing.T) {
