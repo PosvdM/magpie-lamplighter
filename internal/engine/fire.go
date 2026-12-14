@@ -383,13 +383,24 @@ func (e *Engine) nextDue(cfg config.Config) time.Time {
 	return next
 }
 
-// refreshTargets rebuilds the ignition status shown on the page.
+// refreshTargets rebuilds the ignition status shown on the page. The
+// placeholders of agy (notePlaceholderLocked) are judged first, against
+// the last success as it stands, as one just recorded: the targets
+// collected after them, with their reset and next due, then agree with
+// the windows of the same status.
 func (e *Engine) refreshTargets(cfg config.Config) {
 	if e.state == nil {
 		return
 	}
 	schedule := e.schedule(cfg)
 	now := e.now()
+	e.mu.Lock()
+	for _, group := range e.groups {
+		if group.asked {
+			e.notePlaceholderLocked(group)
+		}
+	}
+	e.mu.Unlock()
 	targets := e.collectTargets(cfg)
 	e.clearUnloadedPlans()
 	views := make([]TargetView, 0, len(targets))
@@ -416,17 +427,9 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 		}
 		if t.group.asked {
 			// A placeholder of a window that has not started shows as
-			// Codex's rolling placeholder does: without its reset.
-			placeholder := false
-			e.mu.Lock()
-			if live := e.groups[t.group.Key]; live != nil {
-				e.notePlaceholderLocked(live)
-				view.Rolling, placeholder = live.unstarted, live.placeholder
-			}
-			e.mu.Unlock()
-			if placeholder {
-				view.Reset = time.Time{}
-			}
+			// Codex's rolling placeholder does, without its reset
+			// (targetLocked).
+			view.Rolling = t.group.unstarted
 		}
 		if until := schedule.CircuitEnd(ts); until.After(now) {
 			view.CircuitUntil = until
