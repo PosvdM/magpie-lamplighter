@@ -43,7 +43,8 @@ type Cred struct {
 	Suffix string `json:"suffix,omitempty"`
 	// MagpiePlan is the plan Magpie's account list gives the account
 	// (host.Account.Plan). It is the raw plan of an account whose usage
-	// Magpie withholds (usageWithheld).
+	// Magpie withholds (usageWithheld) or that Magpie reads only when
+	// asked (askedOnly).
 	MagpiePlan string `json:"-"`
 }
 
@@ -61,6 +62,19 @@ func (c *Cred) keptOnly() bool {
 	return p != nil && p.Kept && !c.usageWithheld()
 }
 
+// askedOnly reports whether Magpie reads the quota of cred, whose quota
+// comes only from Magpie, only when asked (providers.Provider
+// ReadWhenAsked), as an agy-cli account's: each reading has agy send
+// Google a request. Lamplighter asks Magpie to read such an account only
+// for a refresh of that one account on the page (refreshAsked), never on
+// a schedule, for a refresh of all accounts or through MCP. Its groups are
+// declared by loadCreds (GroupView asked), and ignited by askedReset;
+// automatic ignition never waits for Magpie (keptHeldLocked).
+func (c *Cred) askedOnly() bool {
+	p := providers.Lookup(c.Provider)
+	return p != nil && p.ReadWhenAsked && c.keptOnly()
+}
+
 // WindowView is a quota window with its origin.
 type WindowView struct {
 	quota.Window
@@ -69,6 +83,12 @@ type WindowView struct {
 	ObservedAt time.Time
 	// ReadAt is when the provider produced the reading; see applyGroups.
 	ReadAt time.Time
+	// MagpieReadAt is when Magpie read the window, for a reading of
+	// Magpie's kept quota: ReadAt, but for a window renewElapsed renewed,
+	// that of the reading it renewed, as the renewal is no reading of
+	// Magpie's. Such a window has the reset that passed in Elapsed, as
+	// has one Magpie gives renewed (quota.Window Elapsed).
+	MagpieReadAt time.Time
 }
 
 // GroupView is the current state of one quota group.
@@ -95,6 +115,11 @@ type GroupView struct {
 	// (keptHeldLocked).
 	unread     bool
 	unreadFive bool
+	// asked marks a group of an account Magpie reads only when asked
+	// (Cred.askedOnly): loadCreds declares it, and it stays without
+	// windows when no reading gives it any, so that the account has
+	// ignition targets (askedReset).
+	asked bool
 }
 
 func (g *GroupView) windows() []quota.Window {
@@ -191,6 +216,18 @@ func (e *Engine) pollKept(ctx context.Context) {
 	}
 }
 
+// setKeptNotRead records whether Magpie's last card of the account pin
+// says that Magpie has not read it yet (keptNotRead).
+func (e *Engine) setKeptNotRead(pin string, notRead bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if notRead {
+		e.keptNotRead[pin] = true
+	} else {
+		delete(e.keptNotRead, pin)
+	}
+}
+
 // takeKept applies k, Magpie's kept card of an account, and reports
 // whether it is the account's card: an account Magpie reads no usage of,
 // or that is not loaded, has none, and a card without groups is none of a
@@ -199,12 +236,22 @@ func (e *Engine) pollKept(ctx context.Context) {
 // plan the card names is recorded first, whether the reading is new or
 // not, so that a changed plan resets the notification baselines before the
 // new windows are compared with them, and a plan notification that failed
-// is sent again (recordPlan). Then what the card says of Magpie's last
-// attempt to read the account is noted (noteKeptCard). A card with only
-// an error, which tells that Magpie has no reading of the account it
-// stands by, removes its windows (pruneKeptWindows) and forgets the time
-// of its last reading, so that the same reading applies again once Magpie
-// gives it without the error; the account's error on the page becomes the
+// is sent again (recordPlan); the plan of an account read only when asked
+// comes from Magpie's account list instead (noteMagpiePlans), which
+// states it with every round, read or not. Then what the card says of
+// Magpie's last
+// attempt to read the account is noted (noteKeptCard). A card that says
+// Magpie has not read the account yet (NotRead) removes its windows
+// (pruneKeptWindows) and forgets the time of its last reading. A card that
+// says Magpie's last attempt to read an account it reads on its own
+// (Claude) failed keeps the account's groups (keepUnreadGroups), and one
+// that says the account has to be signed in again is a credential problem
+// (noteSignInRequired); an account read only when asked keeps the groups
+// loadCreds declares for it instead, and its sign-in is checked by its
+// fingerprint. A card with only an error, which tells that Magpie has no
+// reading of the account it stands by, removes its windows and forgets the
+// time of its last reading, so that the same reading applies again once
+// Magpie gives it without the error; the account's error on the page becomes the
 // card's at once, whatever error it showed before, as nothing else tells
 // why its windows are gone. Any other card is applied when it is newer
 // than the last one applied (applyKeptQuota).
@@ -222,17 +269,28 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota) bool {
 		e.applyKeptQuota(ctx, cred, k)
 		return true
 	}
-	if k.Plan != "" && e.state != nil {
+	if k.Plan != "" && e.state != nil && !cred.askedOnly() {
 		e.recordPlan(ctx, cred, e.state.PlanFor(k.Pin), k.Plan, e.now())
 	}
 	e.noteKeptCard(cred, k)
-	if k.Unreadable {
+	e.setKeptNotRead(k.Pin, k.NotRead && len(k.Groups) == 0)
+	if k.NotRead && len(k.Groups) == 0 {
+		// Magpie has not read the account yet: it has no windows, and
+		// the page tells how to have it read (AccountStatus UsageNotRead).
+		e.pruneKeptWindows(cred, nil, false)
+		delete(e.keptAt, k.Pin)
+		return true
+	}
+	if k.Unreadable && !cred.askedOnly() {
 		e.keepUnreadGroups(cred, k)
 		if k.SignInRequired {
 			e.noteSignInRequired(ctx, cred, k)
 		}
 	}
 	if k.Unreadable && len(k.Groups) == 0 {
+		if cred.askedOnly() {
+			e.pruneKeptWindows(cred, nil, false)
+		}
 		delete(e.keptAt, k.Pin)
 		e.mu.Lock()
 		e.pollErrs[k.Pin] = keptUnreadable(k).Error()
@@ -375,7 +433,7 @@ func (e *Engine) applyUsage(ctx context.Context, ev usageEvent) {
 	if ev.kept {
 		origin = fromMagpie
 	}
-	e.applyGroupsFrom(ctx, cfg, cred, groups, quota.SourcePassive, origin, now, readAt, true)
+	e.applyGroupsFrom(ctx, cfg, cred, groups, quota.SourcePassive, origin, now, readAt, true, nil)
 }
 
 func maskedSuffix(email string, ordinal int) string {
@@ -411,11 +469,13 @@ func accountName(note string) string {
 // whose suffix equals that of another account of its provider, such as two
 // accounts with the same name, also gets the masked email.
 //
-// An account whose usage Magpie withholds gets its provider's quota groups
-// (providers.Provider Groups) without windows, as no reading gives it
-// any; they are its ignition targets. Their ignition state forgets any
-// observation of the 5-hour window that readings left in state.json: a
-// rolling placeholder would make every round ignite them.
+// An account whose usage Magpie withholds, or that Magpie reads only when
+// asked, gets its provider's quota groups (providers.Provider Groups)
+// without windows until a reading gives it any; they are its ignition
+// targets. Their ignition state forgets any observation of the 5-hour
+// window that readings left in state.json: a rolling placeholder would
+// make every round ignite them, and such a group's 5-hour window is never
+// observed (applyGroupsFrom).
 func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, error) {
 	accounts, err := e.host.Accounts(ctx)
 	if err != nil {
@@ -496,6 +556,11 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 			delete(e.keptUnread, pin)
 		}
 	}
+	for pin := range e.keptNotRead {
+		if byIndex[pin] == nil {
+			delete(e.keptNotRead, pin)
+		}
+	}
 	for key, group := range e.groups {
 		cred, ok := byIndex[group.AuthIndex]
 		if !ok || cred.Provider != group.Provider {
@@ -505,13 +570,14 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 		group.Label = labelFor(group.SourceLabel, cred)
 	}
 	for _, cred := range creds {
-		if !cred.usageWithheld() {
+		withheld, asked := cred.usageWithheld(), cred.askedOnly()
+		if !withheld && !asked {
 			continue
 		}
 		for _, g := range providers.Lookup(cred.Provider).Groups {
 			key := cred.Provider + ":" + cred.AuthIndex + ":" + g.Key
 			if e.groups[key] == nil {
-				e.groups[key] = &GroupView{Key: key, Provider: cred.Provider, AuthIndex: cred.AuthIndex, SourceLabel: g.SourceLabel, withheld: true}
+				e.groups[key] = &GroupView{Key: key, Provider: cred.Provider, AuthIndex: cred.AuthIndex, SourceLabel: g.SourceLabel, withheld: withheld, asked: asked}
 				if e.state != nil {
 					if target := e.state.Scheduler[key]; target != nil && (target.RollingReset || target.ResetObservation != nil) {
 						target.RollingReset, target.ResetObservation = false, nil
@@ -520,6 +586,7 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 				}
 			}
 			e.groups[key].Label = labelFor(g.SourceLabel, cred)
+			e.groups[key].withheld, e.groups[key].asked = withheld, asked
 		}
 	}
 	e.mu.Unlock()
@@ -527,12 +594,13 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 }
 
 // hostProviders are the Magpie providers whose accounts are monitored:
-// Codex and Claude, whose credentials package magpie reads, and the agy-cli
-// plugin's Antigravity accounts, which are only ignited: Magpie reads no
-// usage of them (providers.UsageWithheld), and their sign-in is confirmed
-// from local files (host.IdentityChecker). Magpie's own "antigravity"
-// accounts map to the Antigravity provider too, but are left out: the
-// agy-cli plugin replaces them.
+// Codex, whose credentials package magpie reads, Claude, and the agy-cli
+// plugin's Antigravity accounts, whose quota comes only from Magpie and
+// whose sign-in is confirmed from local files (host.IdentityChecker).
+// Magpie's own "antigravity" accounts map to the Antigravity provider too,
+// but are left out: the agy-cli plugin replaces them, and Magpie reads no
+// usage of them (providers.UsageWithheld). The agy-tui plugin's accounts
+// are left out as well.
 var hostProviders = map[string]bool{"codex": true, "claude": true, "agy-cli": true}
 
 // accountNote returns the name of account: account_names, else Magpie's
@@ -715,14 +783,15 @@ func (e *Engine) takeKeptOnly(ctx context.Context, kept []host.KeptQuota) {
 
 // keptRefreshPick is the account a scheduled refresh (startKeptRefresh)
 // refreshes at now, nil for none: of the loaded accounts whose quota
-// comes only from Magpie, whose provider the config has monitored
+// comes only from Magpie, other than those read only when asked
+// (Cred.askedOnly), whose provider the config has monitored
 // (keptOnlyMonitored), that are due (keptRefreshOwed), the one whose last
 // scheduled refresh was tried earliest, or as early with the lowest pin.
 func (e *Engine) keptRefreshPick(now time.Time) *Cred {
 	e.mu.Lock()
 	var creds []*Cred
 	for _, cred := range e.creds {
-		if cred.keptOnly() && e.cfg.Provider(cred.Provider).Monitor {
+		if cred.keptOnly() && !cred.askedOnly() && e.cfg.Provider(cred.Provider).Monitor {
 			creds = append(creds, cred)
 		}
 	}
@@ -806,6 +875,7 @@ func (e *Engine) noteNoKeptCard(cred *Cred) {
 	if e.keptLocked(cred.AuthIndex) {
 		return
 	}
+	e.setKeptNotRead(cred.AuthIndex, false)
 	e.setKeptTrouble(cred.AuthIndex, errNoKeptCard.Error())
 }
 
@@ -876,7 +946,31 @@ const (
 	// renew, so that Magpie refreshes none of them, and the others as for
 	// queryManual.
 	queryView
+	// queryTool: a manual refresh asked through MCP (refresh_quotas): as
+	// queryManual, but an account Magpie reads only when asked
+	// (Cred.askedOnly) is queried without renew.
+	queryTool
 )
+
+// refreshFrom is where a manual refresh (manualPoll) was asked for.
+type refreshFrom int
+
+const (
+	// fromPage: the refresh button of the page or POST /api/refresh.
+	fromPage refreshFrom = iota
+	// fromPageView: POST /api/refresh with view (queryView).
+	fromPageView
+	// fromTool: the refresh_quotas tool (queryTool).
+	fromTool
+)
+
+// refreshAsked reports whether a query of kind for the round limited to
+// onlyAuth ("" for all accounts) may have Magpie read cred, an account
+// Magpie reads only when asked (Cred.askedOnly): only a manual refresh of
+// that one account from the page (queryManual) may.
+func refreshAsked(cred *Cred, kind queryKind, onlyAuth string) bool {
+	return kind == queryManual && onlyAuth != "" && onlyAuth == cred.AuthIndex
+}
 
 // poll runs one round of active queries. slot is the aligned time this round
 // belongs to. onlyAuth limits the round to one credential, for the reset
@@ -909,19 +1003,27 @@ func (e *Engine) poll(ctx context.Context, cfg config.Config, slot time.Time, on
 // Magpie could not refresh, or brought no new reading. An account whose
 // usage Magpie withholds is not refreshed, and has no error for it.
 //
-// With view (queryView), the round only updates what the page shows: an
-// account whose quota comes only from Magpie reads Magpie's kept reading,
-// and Magpie refreshes none of them. The other accounts are refreshed as
-// by any manual refresh.
-func (e *Engine) manualPoll(ctx context.Context, cfg config.Config, onlyAuth string, deadline time.Time, view bool) error {
+// from tells where the refresh was asked for. From the page view
+// (queryView), the round only updates what the page shows: an account
+// whose quota comes only from Magpie reads Magpie's kept reading, and
+// Magpie refreshes none of them. The other accounts are refreshed as by
+// any manual refresh. An account Magpie reads only when asked
+// (Cred.askedOnly) is refreshed only from the page, and only by a refresh
+// of that one account (refreshAsked); otherwise it reads Magpie's kept
+// reading, and the refresh_quotas tool (queryTool) never has Magpie read
+// it.
+func (e *Engine) manualPoll(ctx context.Context, cfg config.Config, onlyAuth string, deadline time.Time, from refreshFrom) error {
 	end := manualRefreshEnd(time.Now(), deadline)
 	round, cancelRound := context.WithDeadlineCause(ctx, end, errManualTimeUp)
 	defer cancelRound()
 	renew, cancel := context.WithDeadlineCause(round, end.Add(-keptRereadWait), errManualTimeUp)
 	defer cancel()
 	kind := queryManual
-	if view {
+	switch from {
+	case fromPageView:
 		kind = queryView
+	case fromTool:
+		kind = queryTool
 	}
 	errs, listErr := e.pollWith(round, cfg, e.now(), onlyAuth, true, renew, kind)
 	switch {
@@ -1003,12 +1105,14 @@ func staleRefresh(cause string, err error) *refreshFailure {
 	return &refreshFailure{reason: reason, err: err, stale: true}
 }
 
-// pollWith is poll for a query of kind; a non-nil renew (queryManual) lets
-// an account whose quota comes only from Magpie, or whose credential has
-// expired, have Magpie refresh its quota, within renew's deadline. With
-// queryView, renew is for the accounts whose quota does not come only from
-// Magpie, which are queried as for queryManual. It returns the error of
-// each account queried, or the error of the account list.
+// pollWith is poll for a query of kind; a non-nil renew (queryManual,
+// queryTool) lets an account whose quota comes only from Magpie, or whose
+// credential has expired, have Magpie refresh its quota, within renew's
+// deadline. With queryView, renew is for the accounts whose quota does not
+// come only from Magpie, which are queried as for queryManual. An account
+// Magpie reads only when asked has renew only when refreshAsked allows it.
+// It returns the error of each account queried, or the error of the
+// account list.
 //
 // The accounts are queried in the order of Magpie's account list. Only
 // the refreshes of a manual refresh (queryManual) of the accounts whose
@@ -1043,8 +1147,10 @@ func (e *Engine) pollWith(ctx context.Context, cfg config.Config, slot time.Time
 		if timeUp(ctx) {
 			// A manual refresh has no time left for this account. An
 			// account whose usage Magpie withholds has no quota to
-			// refresh, so it has no error for it either.
-			if !cred.usageWithheld() {
+			// refresh, and one Magpie reads only when asked is not
+			// refreshed by this round unless refreshAsked allows it, so
+			// neither has an error for it.
+			if !cred.usageWithheld() && (!cred.askedOnly() || refreshAsked(cred, kind, onlyAuth)) {
 				errs[cred.AuthIndex] = errManualTimeUp.Error()
 				failed[cred.AuthIndex] = errManualTimeUp
 			}
@@ -1058,12 +1164,14 @@ func (e *Engine) pollWith(ctx context.Context, cfg config.Config, slot time.Time
 			return true
 		}
 		credRenew, credKind := renew, kind
-		if kind == queryView {
-			if cred.keptOnly() {
-				credRenew = nil
-			} else {
-				credKind = queryManual
-			}
+		switch {
+		case kind == queryView && cred.keptOnly():
+			credRenew = nil
+		case kind == queryView || kind == queryTool:
+			credKind = queryManual
+		}
+		if cred.askedOnly() && !refreshAsked(cred, kind, onlyAuth) {
+			credRenew = nil
 		}
 		if err := e.queryCredWith(ctx, cfg, cred, true, credRenew, credKind); err != nil {
 			errs[cred.AuthIndex] = err.Error()
@@ -1078,7 +1186,7 @@ func (e *Engine) pollWith(ctx context.Context, cfg config.Config, slot time.Time
 		if onlyAuth != "" && cred.AuthIndex != onlyAuth {
 			continue
 		}
-		if kind == queryManual && cred.keptOnly() {
+		if (kind == queryManual || kind == queryTool) && cred.keptOnly() {
 			later = append(later, cred)
 			continue
 		}
@@ -1188,7 +1296,12 @@ func (e *Engine) applyKeptCard(ctx context.Context, cred *Cred, kept []host.Kept
 // after their reset without reading the account (elapsed in Magpie's
 // internal/provider/subscription_usage.go). They go to no history, total,
 // notification or ignition, and the windows of the last good reading stay
-// as they were (see keptTrouble). A good card lists every window the
+// as they were (see keptTrouble). An account Magpie reads only when asked
+// (Cred.askedOnly) is the exception: its windows are the reading the user
+// last asked for, kept by Magpie as of when it was read while its later
+// readings fail, such as each 10-minute reading of the account agy is on
+// while agy's sign-in waits to be renewed. They are applied as any good
+// card, and the account shows the failure (keptTrouble). A good card lists every window the
 // account has: the windows it does not have are removed first
 // (pruneKeptWindows), all of them when it has none Lamplighter reads. Its
 // new reading lets ignition try again after a credential problem
@@ -1201,7 +1314,7 @@ func (e *Engine) applyKeptCard(ctx context.Context, cred *Cred, kept []host.Kept
 // reading.
 func (e *Engine) applyKeptQuota(ctx context.Context, cred *Cred, k host.KeptQuota) {
 	keptOnly := cred.keptOnly()
-	if keptOnly && k.Unreadable {
+	if keptOnly && k.Unreadable && !cred.askedOnly() {
 		return
 	}
 	again := keptOnly && !k.ReadAt.IsZero() && k.ReadAt.Equal(e.keptAt[k.Pin]) && k.ReadAt.Equal(e.keptHeld[k.Pin])
@@ -1298,8 +1411,9 @@ func (e *Engine) noteFiveResets(cred *Cred, groups []quota.RawGroup) {
 
 // pruneKeptWindows removes the windows of cred, an account whose quota
 // comes only from Magpie, that groups, the groups of its kept card, do not
-// have, and the groups left without a window; groups without any window
-// remove them all.
+// have, and the groups left without a window, other than those loadCreds
+// declares for an account read only when asked (GroupView asked); nil
+// groups remove them all.
 // Magpie's card has every window of the account Magpie knows of: a window
 // it no longer gives, such as the 5-hour window of an account Magpie found
 // to have none, or a weekly window of a model the plan no longer has, is
@@ -1331,7 +1445,7 @@ func (e *Engine) pruneKeptWindows(cred *Cred, groups []quota.RawGroup, keep bool
 		}
 		if g.unread && !keep {
 			g.unread, g.unreadFive = false, false
-			if !read[key] && len(g.Windows) == 0 {
+			if !read[key] && len(g.Windows) == 0 && !g.asked {
 				delete(e.groups, key)
 				continue
 			}
@@ -1357,10 +1471,11 @@ func (e *Engine) pruneKeptWindows(cred *Cred, groups []quota.RawGroup, keep bool
 			g.rolling, g.startKnown = false, false
 		}
 		if len(windows) == 0 {
-			if keep {
+			switch {
+			case keep:
 				g.unread = true
 				g.unreadFive = g.unreadFive || hadFive
-			} else {
+			case !g.asked:
 				delete(e.groups, key)
 			}
 		}
@@ -1436,6 +1551,13 @@ func (e *Engine) keptAlerts(ctx context.Context, cfg config.Config, cred *Cred) 
 // account has a keptTrouble, as when Magpie's card says that its last
 // attempt to read the account failed. A window without a reset, whose
 // reset is not known, is never renewed.
+//
+// A renewed window keeps the time Magpie read the window it renews
+// (WindowView MagpieReadAt), which the page and list_quotas show for an
+// account Magpie reads only when asked, and has the reset that passed in
+// quota.Window Elapsed, by which askedReset ignites it and by which the
+// history times its sample (askedSampleTime). Both are set as the window
+// is applied.
 func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred) {
 	if e.keptTroubleOf(cred.AuthIndex) != "" {
 		return
@@ -1443,6 +1565,7 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 	now := e.now()
 	prefix := cred.Provider + ":" + cred.AuthIndex + ":"
 	renewed := map[time.Time]map[string]*quota.RawGroup{}
+	readBy := map[string]time.Time{}
 	e.mu.Lock()
 	for key, g := range e.groups {
 		if g.AuthIndex != cred.AuthIndex || !strings.HasPrefix(key, prefix) || g.withheld {
@@ -1465,8 +1588,13 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 				renewed[at][key] = rg
 			}
 			full := w.Window
-			full.Remaining, full.Reset = 100, time.Time{}
+			full.Remaining, full.Reset, full.Elapsed = 100, time.Time{}, w.Reset
 			rg.Windows = append(rg.Windows, full)
+			magpieRead := w.MagpieReadAt
+			if magpieRead.IsZero() {
+				magpieRead = w.ReadAt
+			}
+			readBy[key+"|"+w.ID] = magpieRead
 		}
 	}
 	e.mu.Unlock()
@@ -1485,7 +1613,7 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 		for _, key := range keys {
 			groups = append(groups, *renewed[at][key])
 		}
-		e.applyGroupsFrom(ctx, cfg, cred, groups, quota.SourcePassive, fromMagpie, now, at, true)
+		e.applyGroupsFrom(ctx, cfg, cred, groups, quota.SourcePassive, fromMagpie, now, at, true, readBy)
 	}
 }
 
@@ -1742,15 +1870,22 @@ func (e *Engine) settleRefresh(ctx context.Context, cred *Cred, before time.Time
 	}
 	var failure *refreshFailure
 	stale := errors.As(refreshErr, &failure) && failure.stale
+	e.mu.Lock()
+	notRead := e.keptNotRead[cred.AuthIndex]
+	e.mu.Unlock()
 	switch {
 	case refreshErr == nil:
 		return err
 	case stale && err != nil:
 		return fmt.Errorf("%w；%w", refreshErr, err)
+	case stale && notRead:
+		return fmt.Errorf("%w；Magpie 还没有这个账号的读数", refreshErr)
 	case stale:
 		return fmt.Errorf("%w；已显示 Magpie 记下的读数", refreshErr)
 	case err != nil:
 		return fmt.Errorf("Magpie 刷新额度失败：%w；%w", refreshErr, err)
+	case notRead:
+		return fmt.Errorf("Magpie 刷新额度失败，Magpie 还没有这个账号的读数：%w", refreshErr)
 	default:
 		return fmt.Errorf("Magpie 刷新额度失败，已显示 Magpie 记下的读数：%w", refreshErr)
 	}
@@ -1846,6 +1981,8 @@ func (e *Engine) queryCredWith(ctx context.Context, cfg config.Config, cred *Cre
 // Magpie's kept reading counts as a working query (noteCredentialOK) when
 // it can be read and Magpie's card does not say that its last attempt to
 // read the account failed; a refresh, only when it brought a new reading.
+// A tracked query also reads the sign-in of an agy-cli account
+// (noteSignIn).
 func (e *Engine) queryKept(ctx context.Context, cfg config.Config, cred *Cred, track bool, renew context.Context, kind queryKind) error {
 	var err error
 	if renew != nil {
@@ -1858,6 +1995,9 @@ func (e *Engine) queryKept(ctx context.Context, cfg config.Config, cred *Cred, t
 		}
 	}
 	e.renewElapsed(ctx, cfg, cred)
+	if track {
+		e.noteSignIn(ctx, cred)
+	}
 	if err == nil && track {
 		e.noteCredentialOK(ctx, cred, sourceQuery)
 	}
@@ -1923,16 +2063,17 @@ func (e *Engine) recordPlan(ctx context.Context, cred *Cred, state *store.PlanSt
 }
 
 // noteMagpiePlans records the plans Magpie's account list gives the
-// accounts whose usage Magpie withholds (Cred.MagpiePlan), with every
-// loading of the list: the agy-cli plugin states the plan of each
-// account.
+// accounts whose usage Magpie withholds or that Magpie reads only when
+// asked (Cred.MagpiePlan), with every loading of the list: the agy-cli
+// plugin states the plan of each account, also of one Magpie has not
+// read.
 func (e *Engine) noteMagpiePlans(ctx context.Context, creds []*Cred) {
 	if e.state == nil {
 		return
 	}
 	now := e.now()
 	for _, cred := range creds {
-		if cred.usageWithheld() && cred.MagpiePlan != "" {
+		if (cred.usageWithheld() || cred.askedOnly()) && cred.MagpiePlan != "" {
 			e.recordPlan(ctx, cred, e.state.PlanFor(cred.AuthIndex), cred.MagpiePlan, now)
 		}
 	}
@@ -2016,7 +2157,7 @@ func (e *Engine) applyGroups(ctx context.Context, cfg config.Config, cred *Cred,
 	if source == quota.SourcePassive {
 		origin = fromHeaders
 	}
-	e.applyGroupsFrom(ctx, cfg, cred, raw, source, origin, now, readAt, alerts)
+	e.applyGroupsFrom(ctx, cfg, cred, raw, source, origin, now, readAt, alerts, nil)
 }
 
 // readingOrigin is where the readings that applyGroupsFrom applies come
@@ -2036,8 +2177,10 @@ const (
 )
 
 // applyGroupsFrom is applyGroups, with origin telling where the readings
-// come from.
-func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *Cred, raw []quota.RawGroup, source quota.Source, origin readingOrigin, now, readAt time.Time, alerts bool) {
+// come from. readBy gives, by "<group key>|<window ID>", the time Magpie
+// read a window renewElapsed renews (WindowView MagpieReadAt); nil for
+// readings.
+func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *Cred, raw []quota.RawGroup, source quota.Source, origin readingOrigin, now, readAt time.Time, alerts bool, readBy map[string]time.Time) {
 	requested := origin == fromHeaders
 	keptOnly := cred.keptOnly()
 	var changed []*GroupView
@@ -2120,6 +2263,12 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 				continue
 			}
 			view := WindowView{Window: w, Source: source, ObservedAt: now, ReadAt: readAt}
+			if origin == fromMagpie {
+				view.MagpieReadAt = readAt
+				if at, ok := readBy[key+"|"+w.ID]; ok {
+					view.MagpieReadAt = at
+				}
+			}
 			replaced := false
 			for i := range group.Windows {
 				if group.Windows[i].ID == w.ID {
@@ -2172,7 +2321,22 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 		// observed when it was applied, and not again with this reading's
 		// time.
 		w, hasFive := group.fiveHour()
-		if hasFive && (!keptOnly || freshFive[group.Key]) {
+		if hasFive && group.asked && freshFive[group.Key] {
+			// Ignition goes by askedReset, which reads the window itself:
+			// a rolling placeholder (ignite.Observe) would make every round
+			// ignite the group.
+			seen := now
+			if origin == fromMagpie {
+				seen = readAt
+			}
+			startKnown := requested || w.Reset.Sub(seen) < quota.FiveHours-2*time.Minute
+			e.mu.Lock()
+			if live := e.groups[group.Key]; live != nil {
+				live.rolling = false
+				live.startKnown = startKnown
+			}
+			e.mu.Unlock()
+		} else if hasFive && !group.asked && (!keptOnly || freshFive[group.Key]) {
 			target := e.state.Target(group.Key)
 			seen := now
 			if origin == fromMagpie {
@@ -2199,7 +2363,7 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 			e.mu.Unlock()
 		}
 		e.recordQuotaTransitions(group, previous[group.Key], now)
-		e.recordSamples(group, source, now)
+		e.recordSamples(group, source, now, cred.askedOnly())
 		if e.alerts != nil && alerts {
 			e.processAlerts(ctx, cfg, group, now)
 		}
@@ -2245,7 +2409,13 @@ func windowOrder(w quota.Window) int {
 // recordSamples writes history samples. Active samples are always written.
 // Passive samples are written when the value changes, at most once per
 // minute per window; a newer value inside that minute waits in pendingSamp.
-func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.Time) {
+// The samples of a group of an account Magpie reads only when asked
+// (asked) are written by recordAskedSamples instead.
+func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.Time, asked bool) {
+	if asked {
+		e.recordAskedSamples(group, source, now)
+		return
+	}
 	var records []store.Record
 	for _, w := range group.Windows {
 		if w.Source != source || !w.ObservedAt.Equal(now) {
@@ -2286,9 +2456,97 @@ func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.T
 	}
 }
 
+// askedSampleTime is the time of the history sample of w, a window of an
+// account Magpie reads only when asked: the reset that passed for a
+// window renewed after it (quota.Window Elapsed), else the time Magpie
+// read it.
+func askedSampleTime(w WindowView) time.Time {
+	if !w.Elapsed.IsZero() {
+		return w.Elapsed
+	}
+	if !w.MagpieReadAt.IsZero() {
+		return w.MagpieReadAt
+	}
+	return w.ReadAt
+}
+
+// historyCutoff is the start of the oldest day the history keeps
+// (store.History Prune): a sample before it is not written, as it would
+// make again a day file pruned.
+func historyCutoff(cfg config.Config, now time.Time) time.Time {
+	return now.UTC().Add(-time.Duration(cfg.HistoryRetentionDays) * 24 * time.Hour).Truncate(24 * time.Hour)
+}
+
+// askedGroup reports whether the quota group key, "<provider>:<pin>:
+// <group>", is of a provider whose accounts Magpie reads only when asked.
+func askedGroup(key string) bool {
+	provider, _, _ := strings.Cut(key, ":")
+	p := providers.Lookup(provider)
+	return p != nil && p.ReadWhenAsked
+}
+
+// recordAskedSamples writes the history samples of group, a group of an
+// account Magpie reads only when asked, applied now. Each sample is timed
+// by its reading (askedSampleTime), and a window gets a sample only when
+// that time is after that of the last sample this process took of it
+// (askedLast): Magpie may give the same reading for days. Nothing of it is
+// kept over a restart, which applies Magpie's reading again and may write
+// the same sample again, with the same time and values; the history read
+// for the page and get_quota_history merges such repeats of these
+// accounts (store.MergeRepeatedSamples, askedGroup). The samples wait in
+// askedUnwritten until written (writeAsked).
+func (e *Engine) recordAskedSamples(group *GroupView, source quota.Source, now time.Time) {
+	for _, w := range group.Windows {
+		if w.Source != source || !w.ObservedAt.Equal(now) {
+			continue
+		}
+		key := group.Key + "|" + w.ID
+		at := askedSampleTime(w)
+		if at.IsZero() || !at.After(e.askedLast[key]) {
+			continue
+		}
+		if e.askedLast == nil {
+			e.askedLast = map[string]time.Time{}
+		}
+		e.askedLast[key] = at
+		record := store.Record{Kind: "s", Time: at.Unix(), Group: group.Key, Window: w.ID, Remaining: w.Remaining, Source: string(source)}
+		if !w.Reset.IsZero() {
+			record.Reset = w.Reset.Unix()
+		}
+		e.askedUnwritten = append(e.askedUnwritten, record)
+	}
+	e.writeAsked()
+}
+
+// writeAsked writes the samples waiting in askedUnwritten one at a time,
+// in order, each leaving the queue once written. A sample that fails to
+// be written stays, with those after it, and is written by the next call:
+// recordAskedSamples and flushSamples call it. A sample before the oldest
+// day the history keeps (historyCutoff), checked before each write, is
+// dropped, so that no pruned day file is made again.
+func (e *Engine) writeAsked() {
+	if len(e.askedUnwritten) == 0 || e.history == nil {
+		return
+	}
+	cutoff := historyCutoff(e.config(), e.now())
+	for len(e.askedUnwritten) > 0 {
+		r := e.askedUnwritten[0]
+		if r.Time >= cutoff.Unix() {
+			if err := e.history.Append(r); err != nil {
+				e.logf("warn", "写入历史记录失败，稍后重试：%v", err)
+				return
+			}
+		}
+		e.askedUnwritten = e.askedUnwritten[1:]
+	}
+	e.askedUnwritten = nil
+}
+
 // flushSamples writes pending passive samples whose minute has passed, or
-// all of them when force is set.
+// all of them when force is set, and the samples of accounts read only
+// when asked still to be written (writeAsked).
 func (e *Engine) flushSamples(now time.Time, force bool) {
+	e.writeAsked()
 	var records []store.Record
 	for key, record := range e.pendingSamp {
 		last := e.lastSample[key]

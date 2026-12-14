@@ -37,6 +37,10 @@ type Window struct {
 	Remaining float64
 	Reset     time.Time
 	Period    time.Duration
+	// Elapsed is set on a window whose reset passed since it was read:
+	// that reset. The window has started again, so it has Remaining 100
+	// and no Reset, but nothing has read it since.
+	Elapsed time.Time
 }
 
 // Window kinds.

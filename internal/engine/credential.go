@@ -141,8 +141,14 @@ func (e *Engine) noteFingerprint(cred *Cred, fingerprint string) {
 // then tries again; if it fails the same way, the problem stays without a
 // new notification. A suspended account waits for a manual ignition that
 // works, as a vendor can still report the usage of a suspended account.
+//
+// An account Magpie reads only when asked (Cred.askedOnly) is left out:
+// its requests go through agy, whose sign-in Lamplighter reads
+// (noteSignIn), and only a new sign-in ends the problem
+// (noteFingerprint). Magpie may read the account with agy's last sign-in
+// while ignition keeps failing with it, so a new reading proves nothing.
 func (e *Engine) noteKeptReading(cred *Cred, readAt time.Time) {
-	if e.state == nil {
+	if e.state == nil || cred.askedOnly() {
 		return
 	}
 	st := e.state.Credentials[cred.AuthIndex]

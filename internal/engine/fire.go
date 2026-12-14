@@ -61,6 +61,11 @@ type TargetView struct {
 	// and Rolling false, and NextDue comes from the last success
 	// (withheldReset).
 	UsageWithheld bool `json:"usage_withheld,omitempty"`
+	// FromLastSuccess marks a target of an account Magpie reads only when
+	// asked (Cred.askedOnly) whose reading tells nothing of its current
+	// 5-hour window (askedReset): Reset is zero and Rolling false, and
+	// NextDue comes from the last success, as for UsageWithheld.
+	FromLastSuccess bool `json:"from_last_success,omitempty"`
 	// Held tells why automatic ignition of the target waits for Magpie,
 	// heldUnread or heldResetUnknown, "" when it does not; NextDue is
 	// then zero. A manual ignition still runs.
@@ -117,10 +122,13 @@ const (
 )
 
 // keptHeldLocked is why automatic ignition of group waits for Magpie, one
-// of the held reasons, "" when it does not. The caller holds mu.
+// of the held reasons, "" when it does not. A group of an account Magpie
+// reads only when asked never waits: Magpie reads it only when the user
+// asks, and askedReset falls back on the last successful ignition. The
+// caller holds mu.
 func (e *Engine) keptHeldLocked(group *GroupView) string {
 	cred := e.creds[group.AuthIndex]
-	if cred == nil || !cred.keptOnly() {
+	if cred == nil || !cred.keptOnly() || cred.askedOnly() {
 		return ""
 	}
 	if e.keptTrouble[group.AuthIndex] != "" {
@@ -137,6 +145,9 @@ type target struct {
 	cred   *Cred
 	reset  time.Time
 	source string
+	// fromLastSuccess is set for a target of an account Magpie reads only
+	// when asked whose reset is withheldReset (askedReset).
+	fromLastSuccess bool
 	// held is keptHeldLocked of the group when the target was collected.
 	held string
 	// unread and unreadReason are unreadOfLocked of the account for a
@@ -184,9 +195,9 @@ func groupIgnitable(cfg config.Config, provider, sourceLabel string) bool {
 
 // ignitionTarget reports whether group is an ignition target under cfg: it
 // has a 5-hour window, is a group of an account whose usage Magpie
-// withholds, or is kept without windows while Magpie cannot read its
-// account and had one (GroupView unreadFive), and groupIgnitable accepts
-// it. ignition.enabled is checked by
+// withholds or that Magpie reads only when asked, or is kept without
+// windows while Magpie cannot read its account and had one (GroupView
+// unreadFive), and groupIgnitable accepts it. ignition.enabled is checked by
 // the callers: a manual ignition ignores it. Automatic and manual
 // ignition, the admission of each automatic request (admit) and the
 // magpie_warmup list of the status all use this rule.
@@ -195,7 +206,7 @@ func ignitionTarget(cfg config.Config, group *GroupView) bool {
 		return false
 	}
 	_, ok := group.fiveHour()
-	return ok || group.withheld || group.unreadFive
+	return ok || group.withheld || group.asked || group.unreadFive
 }
 
 // withheldReset is when the 5-hour window of a target of an account whose
@@ -203,8 +214,9 @@ func ignitionTarget(cfg config.Config, group *GroupView) bool {
 // reading: 5 hours after its last successful ignition, zero when it has
 // none. Schedule.DueAfter then ignites it at the next slot when it has
 // none, and otherwise at the first slot from 5 hours plus grace_seconds
-// after the last success on (see target.dueAt). A window the user started with a request of their own is
-// not seen: the target is ignited all the same.
+// after the last success on (see target.dueAt). A window the user started
+// with a request of their own is not seen: the target is ignited all the
+// same.
 func withheldReset(ts *store.TargetState) time.Time {
 	if ts.LastSuccessEpoch <= 0 {
 		return time.Time{}
@@ -212,9 +224,50 @@ func withheldReset(ts *store.TargetState) time.Time {
 	return epochTime(ts.LastSuccessEpoch).Add(quota.FiveHours)
 }
 
+// askedReset is when the 5-hour window of group, a group of an account
+// Magpie reads only when asked, ends as far as Lamplighter can tell, and
+// whether its reading tells it (read). Magpie reads such an account
+// rarely, so its reading can be older than the target's last successful
+// ignition ts.LastSuccessEpoch, which started a window the reading does
+// not show. The reset only tells whether the window runs at a slot:
+// Schedule.DueAfter ignites the target at a slot all the same.
+//
+//   - A reset in the reading that comes after the last success is the
+//     reset of the window running at the reading, which the last success,
+//     if any, fell into: it is the reset.
+//   - A window renewElapsed renewed after its reset passed, a reset that
+//     comes after the last success: that reset (WindowView Elapsed), so
+//     that the target is ignited as for the reading before the renewal,
+//     grace_seconds after it when it fell within the tolerance of a slot,
+//     and otherwise at the next slot (Schedule.DueAfter).
+//   - A full window without a reset, as Magpie shows one that has not
+//     started or whose reset passed since its reading, read after the
+//     last success (or with none), has not started: zero, so that the
+//     target is ignited at the next slot.
+//   - Otherwise, as without a reading, a window used without a reset or a
+//     reading from before the last success, the reset is withheldReset:
+//     5 hours after the last success, zero when there is none.
+func askedReset(group GroupView, ts *store.TargetState) (reset time.Time, read bool) {
+	last := epochTime(ts.LastSuccessEpoch)
+	if w, ok := group.fiveHour(); ok {
+		switch {
+		case !w.Reset.IsZero() && w.Reset.After(last):
+			return w.Reset, true
+		case w.Reset.IsZero() && !w.Elapsed.IsZero():
+			if w.Elapsed.After(last) {
+				return w.Elapsed, true
+			}
+		case w.Reset.IsZero() && w.Remaining >= 100 && w.ReadAt.After(last):
+			return time.Time{}, true
+		}
+	}
+	return withheldReset(ts), false
+}
+
 // collectTargets returns the groups that are ignition targets
 // (ignitionTarget). The reset of a target of an account whose usage Magpie
-// withholds is withheldReset.
+// withholds is withheldReset, and that of one read only when asked
+// askedReset.
 func (e *Engine) collectTargets(cfg config.Config) []target {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -231,8 +284,13 @@ func (e *Engine) collectTargets(cfg config.Config) []target {
 		if group.unread {
 			t.unread, t.unreadReason = e.unreadOfLocked(group.AuthIndex)
 		}
-		if group.withheld && e.state != nil {
+		switch {
+		case group.withheld && e.state != nil:
 			t.reset = withheldReset(e.state.Target(group.Key))
+		case group.asked && e.state != nil:
+			var read bool
+			t.reset, read = askedReset(snapshot, e.state.Target(group.Key))
+			t.fromLastSuccess = !read
 		}
 		out = append(out, t)
 	}
@@ -241,12 +299,12 @@ func (e *Engine) collectTargets(cfg config.Config) []target {
 }
 
 // dueAt returns when t should be ignited next: Schedule.DueAfter for a
-// target of an account whose usage Magpie withholds, whose reset is
-// withheldReset, so that it waits for reset plus grace_seconds and keeps
-// to the daily hours however late the engine checks; Schedule.DueAt for
-// the others.
+// target of an account whose usage Magpie withholds or that Magpie reads
+// only when asked, whose reset is withheldReset or askedReset, so that it
+// waits for reset plus grace_seconds, within the tolerance of a slot,
+// however late the engine checks; Schedule.DueAt for the others.
 func (t target) dueAt(schedule ignite.Schedule, ts *store.TargetState, now time.Time) time.Time {
-	if t.group.withheld {
+	if t.group.withheld || t.group.asked {
 		return schedule.DueAfter(ts, t.reset, now)
 	}
 	return schedule.DueAt(ts, t.reset, now)
@@ -311,13 +369,17 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 			ConsecutiveFailures: ts.ConsecutiveFailures,
 			CircuitReason:       ts.CircuitReason,
 			UsageWithheld:       t.group.withheld,
+			FromLastSuccess:     t.fromLastSuccess,
 			Held:                t.held,
 			Unread:              t.unread,
 			UnreadReason:        t.unreadReason,
 		}
-		if view.UsageWithheld {
+		if view.UsageWithheld || view.FromLastSuccess {
 			// No reading tells the window's reset.
 			view.Reset, view.Rolling = time.Time{}, false
+		}
+		if t.group.asked {
+			view.Rolling = false
 		}
 		if until := epochTime(ts.CircuitOpenUntilEpoch); until.After(now) {
 			view.CircuitUntil = until
@@ -536,8 +598,10 @@ func overrideID(override string, cred *Cred) string {
 // outcome. It returns the error shown for a manual ignition.
 //
 // The ignition of an account whose usage Magpie withholds has no reading
-// to confirm it: a request the gateway answered and that ended normally,
-// or that the output window cut short (executeStream), is a success.
+// to confirm it, nor has that of an account Magpie reads only when asked,
+// which Magpie does not read again for it: a request the gateway answered
+// and that ended normally, or that the output window cut short
+// (executeStream), is a success.
 func (e *Engine) igniteTarget(ctx context.Context, cfg config.Config, t target, manual bool) error {
 	ts := e.state.Target(t.group.Key)
 	start := e.now()
@@ -579,7 +643,7 @@ func (e *Engine) igniteTarget(ctx context.Context, cfg config.Config, t target, 
 		if resp.sentAt.After(base.start) {
 			base.start = resp.sentAt
 		}
-		if !t.group.withheld {
+		if !t.group.withheld && !t.group.asked {
 			err = e.confirm(ctx, cfg, t, base, resp.ModelResponse, manual)
 		}
 	}
@@ -593,7 +657,8 @@ func (e *Engine) igniteTarget(ctx context.Context, cfg config.Config, t target, 
 
 // finishIgnition records the outcome of the ignition of t: err is the
 // error of its request or confirmation, nil for a confirmed window, or for
-// an account whose usage Magpie withholds a request that worked. It
+// an account whose usage Magpie withholds or that Magpie reads only when
+// asked a request that worked. It
 // returns the error shown for a manual ignition.
 func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target, manual bool, model, fingerprint string, err error) error {
 	ts := e.state.Target(t.group.Key)
@@ -693,7 +758,7 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 		kind = "ignite_manual"
 	}
 	params := map[string]string{"model": model}
-	if t.group.withheld {
+	if t.group.withheld || t.group.asked {
 		// No reading tells the reset of the window it started.
 		e.addEventDetail("info", kind, t.group.Key, t.group.Label, model,
 			fmt.Sprintf("%s 点火成功（%s）", t.group.Label, model), params)
@@ -998,8 +1063,9 @@ func (e *Engine) confirmed(key string, base ignitionBase, now time.Time) bool {
 // again with each delay (queryCred): a Codex credential asks the vendor,
 // and a Claude account reads Magpie's kept quota (queryKept), which Magpie
 // updates with the new reset Claude Code reports as it answers, so it is
-// read once right away too; Magpie is never asked to refresh for it. An account whose usage Magpie withholds is not confirmed
-// (igniteTarget). The queries of a manual ignition leave the credential
+// read once right away too; Magpie is never asked to refresh for it. An
+// account whose usage Magpie withholds, or that Magpie reads only when
+// asked, is not confirmed (igniteTarget). The queries of a manual ignition leave the credential
 // state alone, like its failure. A stop or an ended
 // ctx before the window is confirmed returns context.Canceled, also when
 // it cuts a query short.

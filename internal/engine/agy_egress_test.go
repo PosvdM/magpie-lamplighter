@@ -54,7 +54,9 @@ func newAgyGateway(t *testing.T) *agyGateway {
 			readAt := time.Now().Add(-20 * time.Minute)
 			b, _ := json.Marshal(map[string]any{"data": []any{map[string]any{
 				"provider": "agy-cli", "kind": "subscription", "user": agyEgressUser, "readAt": readAt.UTC().Format(time.RFC3339Nano),
-				"windows": []any{map[string]any{"name": "Gemini · 5 hours", "used": 10, "resetsAt": readAt.Add(time.Hour).UTC().Format(time.RFC3339), "pool": "Gemini"}},
+				// A full 5-hour window without a reset, as Magpie reads an
+				// idle account: ignition is due at once.
+				"windows": []any{map[string]any{"name": "Gemini · 5 hours", "used": 0, "pool": "Gemini"}},
 			}}})
 			return string(b)
 		}
@@ -176,8 +178,8 @@ func useGatewayGuard(t *testing.T, allowed string) *egressGuard {
 // the reading of Magpie's kept quotas, a manual refresh and an ignition
 // reach no other address, through the gateway client, package egress or
 // Go's default transport; every connection of the gateway client goes to
-// MAGPIE_ADDR. None of them reads or refreshes the account's quota. The
-// test runs Magpie's real Host and the engine's real egress.
+// MAGPIE_ADDR. Only the manual refresh of the account asks Magpie to read
+// it. The test runs Magpie's real Host and the engine's real egress.
 func TestAgyAccountReachesOnlyMagpie(t *testing.T) {
 	for _, v := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy", "NO_PROXY", "no_proxy"} {
 		t.Setenv(v, "")
@@ -211,14 +213,18 @@ func TestAgyAccountReachesOnlyMagpie(t *testing.T) {
 	if fp, err := e.host.(*magpie.Host).ConfirmIdentity(ctx, hostAccount(&Cred{AuthIndex: pin, HostProvider: "agy-cli"})); err != nil || fp == "" {
 		t.Fatalf("ConfirmIdentity = %q, %v", fp, err)
 	}
-	// A scheduled round reads the sign-in, and neither the kept quota nor
-	// a manual refresh reads or refreshes the account's.
+	// A scheduled round reads the sign-in, and the reading of the kept
+	// quotas does not ask Magpie to read the account; the manual refresh
+	// of the account does, once.
 	e.poll(ctx, e.config(), time.Now(), "", false)
 	e.pollKept(ctx)
+	if gateway.sent("POST /v1/magpie/quotas/refresh") != 0 || e.creds[pin] == nil {
+		t.Fatalf("requests %v", gateway.requests)
+	}
 	if err := manualRefresh(e, pin); err != nil {
 		t.Fatalf("manual refresh: %v", err)
 	}
-	if gateway.sent("POST /v1/magpie/quotas/refresh") != 0 || e.creds[pin] == nil || e.state.Groups[agyTarget(t, e).group.Key] != nil {
+	if gateway.sent("POST /v1/magpie/quotas/refresh") != 1 || e.state.Groups[agyTarget(t, e).group.Key] == nil {
 		t.Fatalf("requests %v", gateway.requests)
 	}
 	// The account was never ignited: ignition confirms the sign-in and

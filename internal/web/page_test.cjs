@@ -4648,3 +4648,102 @@ test("a target whose ignition waits for Magpie says why", () => {
     { kind: "muted", text: "held_reset_unknown", title: "held_reset_unknown_note" });
   assert.equal(ctx.targetStatus({ consecutive_failures: 0 }).text, "normal");
 });
+
+test("an agy-cli account Magpie reads only when asked shows its reading, says when it has none, and its refresh says what it costs", () => {
+  const cards = saveNode("DIV"), refreshAll = saveNode("BUTTON");
+  const element = (tag, attrs = {}, children = []) => {
+    const node = saveNode(tag.toUpperCase(), attrs);
+    if (attrs.text) node.textContent = attrs.text;
+    children.filter(Boolean).forEach(child => node.appendChild(child));
+    return node;
+  };
+  const gemini = (pin, windows) => ({ key: "antigravity:" + pin + ":antigravity:gemini-models", label: "Gemini", source_label: "Gemini", windows });
+  const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden"], {
+    accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
+    status: { accounts: [
+      { name: "a", auth_index: "agy-cli/1", provider: "antigravity", title: "Antigravity", plan: "Pro", read_when_asked: true, groups: [
+        gemini("agy-cli/1", [{ id: "gemini-5h", remaining: 40, read_at: "2026-12-14T08:00:00Z" }]),
+      ] },
+      { name: "b", auth_index: "agy-cli/2", provider: "antigravity", title: "Antigravity", plan: "Pro", read_when_asked: true, usage_not_read: true, groups: [
+        gemini("agy-cli/2", []),
+      ] },
+    ] },
+    rawConfig: {}, masked: false, renderAccountSettings: () => {}, accountWeight: () => 1,
+    fmtWeight: String, parseTime: () => null, $: id => id === "refresh-all" ? refreshAll : cards,
+    clear: node => { node.textContent = ""; }, el: element,
+    translate: (key, value) => value === undefined ? key : key + ": " + value,
+    maskedNodes: text => [element("span", { text })], providerTitle: () => "Antigravity",
+    quotaRow: (group, w) => element("div", { class: "quota-row", text: w.id }), freshness: () => null,
+    snapshotButton: label => element("button", { "aria-label": label }),
+  });
+  ctx.renderAccounts();
+  const [read, unread] = cards.children;
+  const blocks = card => card.children.filter(node => node.attrs.class === "quota-group").map(block => block.children.map(node => node.textContent));
+  assert.deepEqual(blocks(read), [["Gemini", "gemini-5h"]]);
+  assert.deepEqual(blocks(unread), [["usage_not_read", "usage_not_read_note"]]);
+  for (const card of [read, unread]) {
+    const refresh = card.children.at(-1).children[1];
+    assert.equal(refresh.textContent, "refresh");
+    assert.equal(refresh.attrs.title, "refresh_asked");
+  }
+  // Refreshing all accounts does not read them, and its title says so.
+  assert.equal(refreshAll.title, "refresh_all_asked");
+});
+
+test("the foot of a group Magpie reads only when asked gives the time Magpie read it", () => {
+  const ctx = context(["freshness"], {
+    el: (tag, attrs = {}, children = []) => { const node = saveNode(tag.toUpperCase(), attrs); if (attrs.text) node.textContent = attrs.text; children.forEach(c => node.appendChild(c)); return node; },
+    parseTime: value => value ? new Date(value) : null, fmtAgo: date => date.toISOString(), fmtDateTime: date => "at " + date.toISOString(),
+    translate: (key, value) => value === undefined ? key : key + ": " + value,
+  });
+  const foot = ctx.freshness({ windows: [
+    { observed_at: "2026-12-14T10:00:00Z", read_at: "2026-12-14T08:00:00Z", source: "active" },
+    { observed_at: "2026-12-14T10:00:00Z", read_at: "2026-12-14T07:00:00Z", source: "active" },
+  ] });
+  assert.equal(foot.textContent, "read_at: 2026-12-14T08:00:00.000Z");
+  assert.equal(foot.children[0].attrs.title, "at 2026-12-14T08:00:00.000Z");
+  assert.equal(ctx.freshness({ windows: [{ observed_at: "2026-12-14T10:00:00Z", source: "active" }] }).textContent, "source_activeupdated: 2026-12-14T10:00:00.000Z");
+});
+
+test("a target without a current reading of its window says how it is scheduled, and its confirmation promises no new window", () => {
+  const ctx = context(["targetStatus"], { translate: (key) => key, parseTime: () => null, fmtDateTime: String });
+  assert.deepEqual(plain(ctx.targetStatus({ from_last_success: true, consecutive_failures: 0 })),
+    { kind: "success", text: "normal", title: "last_success_due" });
+  const vmCtx = vm.createContext({});
+  vm.runInContext(pageVar("I18N"), vmCtx);
+  for (const lang of ["zh", "en"]) {
+    for (const key of ["read_at", "usage_not_read", "usage_not_read_note", "refresh_asked", "refresh_all_asked", "last_success_due"]) {
+      assert.ok(vm.runInContext("I18N." + lang + "." + key, vmCtx), lang + " " + key);
+    }
+    const confirm = vm.runInContext("I18N." + lang + ".ignite_confirm_unread", vmCtx);
+    assert.ok(confirm.includes("{0}"), lang);
+    assert.doesNotMatch(confirm, lang === "zh" ? /会开始一个新的/ : /This starts/, lang);
+  }
+});
+
+test("an account row has a refresh button for an account Magpie reads only when asked", () => {
+  const actions = [];
+  const element = (tag, attrs = {}, children = []) => {
+    const node = saveNode(tag.toUpperCase(), attrs);
+    if (attrs.text) node.textContent = attrs.text;
+    node.addEventListener = () => {};
+    children.filter(Boolean).forEach(child => node.appendChild(child));
+    return node;
+  };
+  const ctx = context(["makeAccountSetting", "showAccountRefresh"], {
+    el: element, SENSITIVE: "account-sensitive", API: "api", translate: (key, value) => value === undefined ? key : key + ": " + value,
+    runAction: (button, path, body, success) => actions.push([path, plain(body), success]),
+    startAccountDrag: () => {}, saveAccountField: () => {},
+  });
+  const row = ctx.makeAccountSetting({ name: "a" });
+  const refresh = row.children.at(-1);
+  assert.equal(refresh.attrs.class, "btn btn-ghost btn-sm account-refresh");
+  assert.equal(refresh.attrs.hidden, true);
+  row.account = { auth_index: "agy-cli/1", title: "Antigravity", read_when_asked: true };
+  ctx.showAccountRefresh(refresh, row.account);
+  assert.deepEqual([refresh.hidden, refresh.textContent, refresh.title], [false, "refresh", "refresh_asked"]);
+  refresh.attrs.onclick();
+  assert.deepEqual(actions, [["api/refresh", { auth_index: "agy-cli/1" }, "refreshed: Antigravity"]]);
+  ctx.showAccountRefresh(refresh, { auth_index: "codex/1" });
+  assert.equal(refresh.hidden, true);
+});

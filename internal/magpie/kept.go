@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +29,10 @@ const (
 	refreshPath = "/v1/magpie/quotas/refresh"
 )
 
-// keptQuota is one card of GET /v1/magpie/quotas (provider.Quota).
+// keptQuota is one card of GET /v1/magpie/quotas (provider.Quota). Magpie
+// marks the card of an account it reads only when asked with
+// readWhenAsked; Lamplighter tells such an account by its provider
+// (providers.Provider ReadWhenAsked).
 type keptQuota struct {
 	Provider string `json:"provider"`
 	Kind     string `json:"kind"`
@@ -62,10 +66,18 @@ type keptWindow struct {
 	// of resetsAt. GET /v1/magpie/quotas turns it into resetsAt from the
 	// time it answers (quotaReport), and keptOf does the same.
 	ResetSecs int64 `json:"resetSecs"`
+	// Pool is the Antigravity quota pool the window draws on, such as
+	// "Gemini" (keptAgy).
+	Pool string `json:"pool"`
+	// NotReadSince is set on a window of a reading whose reset has passed
+	// since it was read: that reset. Magpie then gives used 0 and no
+	// resetsAt (elapsed in its internal/provider/subscription_usage.go).
+	// keptAgy reads it into quota.Window Elapsed.
+	NotReadSince *time.Time `json:"notReadSince"`
 }
 
-// KeptQuotas returns Magpie's last readings of the Codex and Claude
-// accounts that are switched on, with the plan each card names. A card that does not decode or convert is
+// KeptQuotas returns Magpie's last readings of the Codex, Claude and
+// agy-cli accounts that are switched on, with the plan each card names. A card that does not decode or convert is
 // logged and left out; the other cards are returned. The call, with the
 // account list it reads, ends within keptTimeout.
 func (h *Host) KeptQuotas(ctx context.Context) ([]host.KeptQuota, error) {
@@ -141,7 +153,7 @@ func (b badCard) name() string {
 // given as text, costs only itself. The cards that decode are returned
 // in their order; each of the others is a badCard, its error wrapping
 // host.ErrFormat. A card of a provider whose usage Magpie withholds
-// (providers.UsageWithheld), such as an older Magpie still gives, is left
+// (providers.UsageWithheld), the withdrawn antigravity plugin, is left
 // out before it is decoded: Lamplighter reads none of it, so its shape
 // is no error.
 func decodeCards[T any](raw []json.RawMessage) ([]T, []badCard) {
@@ -232,9 +244,8 @@ func (h *Host) noteCardError(pin string, err error) {
 }
 
 // keptOf converts the card q of the account pin into a KeptQuota; ok is
-// false for a card of a provider other than Codex and Claude: Magpie reads
-// no usage of the Antigravity providers (providers.UsageWithheld), and a
-// card an older Magpie still gives is not read either. A window that
+// false for a card of a provider other than Codex, Claude and agy-cli:
+// Lamplighter loads no account of another, such as agy-tui. A window that
 // tells its reset only in seconds (ResetSecs) is placed from at, the time
 // of the answer. The KeptQuota carries the card's plan, and is Unreadable
 // with the card's reason when the card says that Magpie's last attempt to
@@ -244,13 +255,20 @@ func (h *Host) noteCardError(pin string, err error) {
 // KeptQuota (ok false), unless it is Unreadable: then it is one without
 // groups, which tells that Magpie has no reading it stands by. Magpie
 // gives such a card for an account it never read, and for one whose
-// sign-in Claude refused, whose earlier reading it no longer shows. A
+// sign-in Claude refused, whose earlier reading it no longer shows. An
+// agy-cli card without a reading time, windows or failure, as Magpie
+// gives for an account it has not been asked to read yet ("not read yet:
+// magpie reads allowances only when you ask", errAgyNotAsked in its
+// internal/provider/agy_asked.go), is a KeptQuota marked NotRead. An
+// agy-cli card with windows but no reading time is checked as any, and
+// is a format error unless it says that Magpie failed to read the
+// account, when it is one without groups. A
 // Claude card with a reading time, no failure and no window Lamplighter
 // reads, such as one with only a weekly window of a model Lamplighter
 // does not know, is a KeptQuota without groups: a reading that the
 // account has none of its windows.
 func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, err error) {
-	if q.Provider != "codex" && q.Provider != "claude" {
+	if q.Provider != "codex" && q.Provider != "claude" && q.Provider != agyCLI {
 		return host.KeptQuota{}, false, nil
 	}
 	unreadable := host.KeptQuota{Pin: pin, Plan: strings.TrimSpace(q.Plan), Unreadable: true, Reason: cardReason(q)}
@@ -258,9 +276,6 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 	readAt := q.ReadAt
 	if readAt == nil {
 		readAt = q.AsOf
-	}
-	if readAt == nil || readAt.IsZero() {
-		return unreadable, unreadable.Reason != "", nil
 	}
 	ws := make([]keptWindow, len(q.Windows))
 	for i, w := range q.Windows {
@@ -270,10 +285,30 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 		}
 		ws[i] = w
 	}
+	if readAt == nil || readAt.IsZero() {
+		if q.Provider == agyCLI && len(ws) > 0 {
+			// Windows without a reading time: they are checked as any, and
+			// cannot be applied. Without a failure to show instead, the
+			// card is not the one Magpie gives an account it has not read.
+			if _, err := keptAgy(ws); err != nil {
+				return host.KeptQuota{}, false, err
+			}
+			if unreadable.Reason == "" {
+				return host.KeptQuota{}, false, fmt.Errorf("%w: the card has windows but no reading time", host.ErrFormat)
+			}
+		}
+		if q.Provider == agyCLI && unreadable.Reason == "" {
+			return host.KeptQuota{Pin: pin, Plan: unreadable.Plan, NotRead: true}, true, nil
+		}
+		return unreadable, unreadable.Reason != "", nil
+	}
 	var groups []quota.RawGroup
-	if q.Provider == "codex" {
+	switch q.Provider {
+	case "codex":
 		groups, err = keptCodex(ws)
-	} else {
+	case agyCLI:
+		groups, err = keptAgy(ws)
+	default:
 		groups, err = keptClaude(ws)
 	}
 	if err != nil {
@@ -328,9 +363,13 @@ func SignInRequired(text string) bool {
 
 // cardSignIn reports whether the error of q that cardReason gives says
 // that the account has to be signed in again (SignInRequired). It reads
-// the card's own text, before shortReason cuts it.
+// the card's own text, before shortReason cuts it. Only Claude cards say
+// it: the sign-in of an agy-cli account counts as renewed only when its
+// fingerprint changes, which the engine checks itself.
 func cardSignIn(q keptQuota) bool {
 	switch {
+	case q.Provider != "claude":
+		return false
 	case q.ReadError != "" && !q.ReadDeferred && !notReadYet(q.ReadError):
 		return SignInRequired(q.ReadError)
 	case q.Error != "" && !notReadYet(q.Error):
@@ -481,10 +520,106 @@ func keptClaude(ws []keptWindow) ([]quota.RawGroup, error) {
 	return groups, nil
 }
 
+// agySpans maps the length in the name of a pool's window to the window:
+// "5 hours" and "7 days", as Magpie names a window by its length.
+var agySpans = map[string]struct {
+	label  string
+	period time.Duration
+	weekly bool
+}{
+	"5 hours": {quota.LabelFiveHour, quota.FiveHours, false},
+	"7 days":  {quota.LabelSevenDay, quota.SevenDays, true},
+}
+
+// keptAgy converts an agy-cli card into one group per quota pool
+// (providers.AntigravityPoolOf), with the pool's 5-hour and 7-day
+// windows.
+//
+// The plugin reads agy's /usage, which gives each pool windows of its
+// own, {pool: "Gemini", name: "5 hours"}. GET ?kept=1 puts the pool's
+// name before its own windows' ("Gemini · 5 hours", PooledWindows in
+// Magpie's internal/provider/google.go), and the refresh may answer the
+// plugin's names as they are; both are read. A window the plugin draws
+// for one model of a pool, which Magpie keeps only when its pool has no
+// window of its length, has another name.
+//
+// The card must be of this format: a window without a pool, of a pool
+// Lamplighter does not know, of another name or length, or given twice
+// is an error that wraps host.ErrFormat, and none of the card is read.
+// A text row, an unlimited allowance, another lane or a wallet is no
+// reading, and is left out (counted). A window with nothing used and no
+// reset is full: one that has not started, or whose reset has passed
+// since Magpie read it (notReadSince).
+func keptAgy(ws []keptWindow) ([]quota.RawGroup, error) {
+	var groups []quota.RawGroup
+	index := map[string]int{}
+	for _, w := range ws {
+		pool := strings.Join(strings.Fields(w.Pool), " ")
+		if pool == "" {
+			return nil, fmt.Errorf("%w: a window has no pool", host.ErrFormat)
+		}
+		g, known := providers.AntigravityPoolOf(pool)
+		if !known {
+			return nil, fmt.Errorf("%w: unknown pool %q", host.ErrFormat, clip(pool))
+		}
+		name := strings.Join(strings.Fields(w.Name), " ")
+		if before, after, ok := strings.Cut(name, " · "); ok && strings.EqualFold(before, pool) {
+			name = after
+		}
+		span, known := agySpans[strings.ToLower(name)]
+		if !known {
+			return nil, fmt.Errorf("%w: pool %q has a window of unknown length %q", host.ErrFormat, pool, clip(name))
+		}
+		ok, err := counted(w, true)
+		if err != nil {
+			return nil, fmt.Errorf("%w: pool %q window %q has no used", host.ErrFormat, pool, name)
+		}
+		if !ok {
+			continue
+		}
+		id := g.FiveHour
+		if span.weekly {
+			id = g.Weekly
+		}
+		i, seen := index[g.Key]
+		if !seen {
+			i = len(groups)
+			index[g.Key] = i
+			groups = append(groups, quota.RawGroup{Key: g.Key, SourceLabel: g.SourceLabel})
+		}
+		if slices.ContainsFunc(groups[i].Windows, func(x quota.Window) bool { return x.ID == id }) {
+			return nil, fmt.Errorf("%w: pool %q window %q appears twice", host.ErrFormat, pool, name)
+		}
+		out := keptWindowOf(w, id, span.label, span.period)
+		if w.NotReadSince != nil {
+			if w.ResetsAt != nil || *w.Used != 0 {
+				return nil, fmt.Errorf("%w: pool %q window %q is used or resets after the reset that passed since its reading", host.ErrFormat, pool, name)
+			}
+			out.Elapsed = w.NotReadSince.UTC()
+		}
+		groups[i].Windows = append(groups[i].Windows, out)
+	}
+	for i := range groups {
+		slices.SortStableFunc(groups[i].Windows, func(a, b quota.Window) int { return int(a.Period - b.Period) })
+	}
+	return groups, nil
+}
+
+// clip is s, a name from Magpie's card quoted in an error, cut to 40
+// characters.
+func clip(s string) string {
+	if r := []rune(s); len(r) > 40 {
+		return string(r[:40]) + "…"
+	}
+	return s
+}
+
 // Minimum time between two quota refreshes of one account. A Claude
-// refresh can run Claude Code's /usage; the others ask the vendor once.
+// refresh can run Claude Code's /usage, and an agy-cli refresh agy's
+// /usage, which sends Google a request; the others ask the vendor once.
 const (
 	claudeRefreshGap = 10 * time.Minute
+	agyRefreshGap    = 10 * time.Minute
 	refreshGap       = time.Minute
 )
 
@@ -653,8 +788,8 @@ func (h *Host) RefreshQuota(caller context.Context, pin string) error {
 // and the refresh itself within refreshTimeout, so that a slow reading
 // before it does not shorten the refresh. Both also end with caller.
 //
-// It refuses within claudeRefreshGap (Claude) or refreshGap (others) of
-// the last refresh sent for the same account, whatever its result,
+// It refuses within claudeRefreshGap (Claude), agyRefreshGap (agy-cli) or
+// refreshGap (others) of the last refresh sent for the same account, whatever its result,
 // counted from right before the refresh is sent, after the caller's
 // host.BeforeSend if it has one. A call that fails before the refresh is
 // sent does not count, and its error wraps host.ErrRefreshUnsent: also
@@ -881,14 +1016,17 @@ func (c refreshedCard) kept(pin string, at time.Time) (host.KeptQuota, bool, err
 }
 
 // refreshAllowed returns ErrRefreshLimited when a refresh of a was sent
-// within its gap (claudeRefreshGap or refreshGap). With send, an allowed
+// within its gap (claudeRefreshGap, agyRefreshGap or refreshGap). With send, an allowed
 // refresh is recorded as sent now, until markSent records it again right
 // before it is sent, or unsend takes it back; last is the refresh recorded
 // before, zero for none.
 func (h *Host) refreshAllowed(a listedAccount, send bool) (last time.Time, err error) {
 	gap := refreshGap
-	if a.Provider == "claude" {
+	switch a.Provider {
+	case "claude":
 		gap = claudeRefreshGap
+	case agyCLI:
+		gap = agyRefreshGap
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()

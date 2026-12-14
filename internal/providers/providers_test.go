@@ -210,8 +210,8 @@ func TestClaudeQuotaComesOnlyFromMagpie(t *testing.T) {
 	if p.Fetch != nil || !p.Kept || p.Headers != nil || p.Ignition == nil {
 		t.Fatalf("claude: Fetch %v, Kept %v, Headers %v", p.Fetch != nil, p.Kept, p.Headers != nil)
 	}
-	if Lookup("codex").Kept || Lookup("agy-cli").Kept {
-		t.Fatal("only Claude is read from Magpie alone")
+	if Lookup("codex").Kept {
+		t.Fatal("Codex is not read from Magpie alone")
 	}
 	doer := &recordingDoer{body: "{}"}
 	if _, err := Fetch(context.Background(), p, doer, Credential{AccessToken: "tok"}, time.Now()); err == nil || doer.req.URL != "" {
@@ -229,24 +229,25 @@ func TestLookupAgyCLI(t *testing.T) {
 	}
 }
 
-// Magpie reads no usage of the Antigravity providers, and Lamplighter
-// sends Google nothing: Antigravity has no Fetch, Fetch refuses it without
-// sending anything, and its quota groups keep the keys of the history.
-func TestAntigravityUsageIsWithheld(t *testing.T) {
+// Antigravity's quota comes only from Magpie, read only when asked, and
+// Lamplighter sends Google nothing: Antigravity has no Fetch, Fetch
+// refuses it without sending anything, and its quota groups keep the keys
+// of the history. Only the withdrawn antigravity plugin is withheld.
+func TestAntigravityQuotaIsKept(t *testing.T) {
 	p := Lookup("agy-cli")
-	if p.Fetch != nil || p.Kept || Lookup("codex").Fetch == nil {
-		t.Fatal("Antigravity has no quota query and no kept quota")
+	if p.Fetch != nil || !p.Kept || !p.ReadWhenAsked || Lookup("codex").Fetch == nil || Lookup("claude").ReadWhenAsked {
+		t.Fatal("Antigravity has no quota query, and its kept quota is read only when asked")
 	}
 	doer := &recordingDoer{body: "{}"}
 	if _, err := Fetch(context.Background(), p, doer, Credential{AccessToken: "tok"}, time.Now()); err == nil || doer.req.URL != "" {
 		t.Fatalf("Fetch of Antigravity: %v, sent %q", err, doer.req.URL)
 	}
-	for _, id := range []string{"agy-cli", "agy-tui", "antigravity", " AGY-CLI "} {
+	for _, id := range []string{"antigravity", " Antigravity "} {
 		if !UsageWithheld(id) {
 			t.Errorf("%q: Magpie withholds its usage", id)
 		}
 	}
-	for _, id := range []string{"codex", "claude", "", "agy"} {
+	for _, id := range []string{"codex", "claude", "", "agy", "agy-cli", "agy-tui"} {
 		if UsageWithheld(id) {
 			t.Errorf("%q: Magpie reads its usage", id)
 		}
@@ -257,5 +258,24 @@ func TestAntigravityUsageIsWithheld(t *testing.T) {
 	}
 	if !reflect.DeepEqual(p.Groups, want) {
 		t.Fatalf("groups %+v, want %+v", p.Groups, want)
+	}
+	// Each pool maps to one of the groups, with the window IDs of the
+	// history; another pool is unknown.
+	for pool, key := range map[string]string{"Gemini": want[0].Key, " claude  &  GPT ": want[1].Key} {
+		g, ok := AntigravityPoolOf(pool)
+		if !ok || g.Key != key {
+			t.Errorf("pool %q: %+v %v, want %s", pool, g, ok, key)
+		}
+	}
+	if g, _ := AntigravityPoolOf("Claude & GPT"); g.FiveHour != "3p-5h" || g.Weekly != "3p-weekly" || g.SourceLabel != "Claude / GPT" {
+		t.Errorf("Claude & GPT: %+v", g)
+	}
+	if g, _ := AntigravityPoolOf("Gemini"); g.FiveHour != "gemini-5h" || g.Weekly != "gemini-weekly" {
+		t.Errorf("Gemini: %+v", g)
+	}
+	for _, pool := range []string{"", "Gemini 4 Argon", "Claude and GPT"} {
+		if _, ok := AntigravityPoolOf(pool); ok {
+			t.Errorf("pool %q is unknown", pool)
+		}
 	}
 }

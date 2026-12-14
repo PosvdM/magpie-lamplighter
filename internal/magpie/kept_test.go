@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -18,8 +19,8 @@ import (
 
 // keptJSON is a GET /v1/magpie/quotas?kept=1 answer in the shape of
 // provider.Quota (internal/provider/quotas.go), with the window names
-// Magpie gives Codex (quotaDurationName) and Claude (claudeKinds), and a
-// card an older Magpie gives an agy-cli account, which is not read.
+// Magpie gives Codex (quotaDurationName), Claude (claudeKinds) and the
+// pools of an agy-cli account (PooledWindows).
 const keptJSON = `{"object":"list","data":[
  {"provider":"codex","name":"Codex","kind":"subscription","plan":"team","user":"A@example.com · Team","readAt":"2026-11-21T07:58:00Z","windows":[
    {"name":"5 hours","used":12.5,"remaining":87.5,"resetsAt":"2026-11-21T10:00:00Z"},
@@ -71,6 +72,11 @@ func TestKeptQuotas(t *testing.T) {
 			}},
 			{Key: providers.FableGroupKey, SourceLabel: "Fable", Windows: []quota.Window{
 				{ID: quota.WindowFable, Label: quota.LabelFable, Remaining: 50, Reset: at("2026-11-27T00:00:00Z"), Period: quota.SevenDays},
+			}},
+		}},
+		{Pin: "agy-cli/ffeeddccbbaa9988", ReadAt: at("2026-11-21T07:58:00Z"), Groups: []quota.RawGroup{
+			{Key: "antigravity:gemini-models", SourceLabel: "Gemini", Windows: []quota.Window{
+				{ID: "gemini-5h", Label: quota.LabelFiveHour, Remaining: 90, Reset: at("2026-11-21T10:00:00Z"), Period: quota.FiveHours},
 			}},
 		}},
 	}
@@ -200,7 +206,8 @@ func TestKeptOfPlanAndUnreadable(t *testing.T) {
 		{Provider: "claude", Kind: "subscription"},
 		{Provider: "codex", Kind: "subscription", ReadAt: &at},
 		{Provider: "claude", Kind: "subscription", Error: "not read yet: magpie reads Claude's usage by running Claude Code's /usage"},
-		{Provider: "agy-cli", Kind: "subscription", Error: "signed out"},
+		{Provider: "agy-tui", Kind: "subscription", ReadAt: &at, Windows: []keptWindow{{Name: "Gemini · 5 hours", Pool: "Gemini", Used: &used}}},
+		{Provider: "antigravity", Kind: "subscription", Error: "signed out"},
 	} {
 		if k, ok, err := keptOf(q, "claude/x", at); ok || err != nil {
 			t.Fatalf("%+v: %+v, %v", q, k, err)
@@ -251,8 +258,7 @@ func TestKeptQuotasFormat(t *testing.T) {
 
 // A card that does not convert is logged once and left out; the other
 // cards still come, the Codex and Claude readings that stand in for
-// expired tokens included. The card of an agy-cli account, whose usage
-// Magpie withholds, is not converted at all, nor logged.
+// expired tokens included.
 func TestKeptQuotasSkipsABadCard(t *testing.T) {
 	const cards = `{"data":[
  {"provider":"agy-cli","kind":"subscription","user":"c@example.com","readAt":"2026-11-21T07:58:00Z","windows":[{"name":"Gemini · 5 hours","pool":"Gemini"}]},
@@ -270,23 +276,23 @@ func TestKeptQuotasSkipsABadCard(t *testing.T) {
 			t.Fatalf("kept %+v, %v", got, err)
 		}
 	}
-	// Only the Claude card, which has no used, is logged, once.
-	if lines := strings.Count(logged.String(), "\n"); lines != 1 || !strings.Contains(logged.String(), "claude/0f0e0d0c0b0a0908") || strings.Contains(logged.String(), "agy-cli") {
+	// The Claude and agy-cli cards, which have no used, are logged once
+	// each.
+	if lines := strings.Count(logged.String(), "\n"); lines != 2 || !strings.Contains(logged.String(), "claude/0f0e0d0c0b0a0908") || !strings.Contains(logged.String(), "agy-cli/ffeeddccbbaa9988") {
 		t.Fatalf("log:\n%s", logged.String())
 	}
 }
 
-// A card of an Antigravity provider is left out before it is decoded, so
-// one that an older Magpie gives in a shape that does not decode is not
-// logged either.
+// A card of a provider whose usage Magpie withholds, the withdrawn
+// antigravity plugin, is left out before it is decoded, so one that an
+// older Magpie gives in a shape that does not decode is not logged either.
 func TestKeptQuotasSkipsWithheldCardsBeforeDecoding(t *testing.T) {
+	accounts := strings.NewReplacer(`"agy-cli"`, `"antigravity"`, `"agy-cli/`, `"antigravity/`).Replace(accountsOnJSON)
 	const cards = `{"data":[
- {"provider":"agy-cli","kind":"subscription","user":"c@example.com","readAt":"not a time","windows":[]},
- {"provider":"agy-tui","kind":"subscription","user":"c@example.com","readAt":"2026-11-21T07:58:00Z","windows":[{"name":"5 hours","used":"ten"}]},
  {"provider":"antigravity","kind":["subscription"],"user":"c@example.com","windows":{}},
  {"provider":"codex","kind":"subscription","user":"a@example.com · Team","readAt":"2026-11-21T07:58:00Z","windows":[{"name":"5 hours","used":10,"resetsAt":"2026-11-21T10:00:00Z"}]}]}`
 	_, h := newGateway(t, map[string]string{
-		"GET /v1/magpie/accounts": accountsOnJSON,
+		"GET /v1/magpie/accounts": accounts,
 		"GET /v1/magpie/quotas":   cards,
 	})
 	var logged strings.Builder
@@ -298,33 +304,37 @@ func TestKeptQuotasSkipsWithheldCardsBeforeDecoding(t *testing.T) {
 	if logged.Len() != 0 {
 		t.Fatalf("log:\n%s", logged.String())
 	}
-	// The same cards still fail to decode as cards of another provider.
-	other := strings.NewReplacer(`"agy-cli"`, `"claude"`, `"agy-tui"`, `"claude"`, `"antigravity"`, `"claude"`).Replace(cards)
+	// The same card still fails to decode as a card of another provider.
+	other := strings.NewReplacer(`"antigravity"`, `"agy-cli"`).Replace(cards)
 	var resp struct {
 		Data []json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal([]byte(other), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if _, bad := decodeCards[keptQuota](resp.Data); len(bad) != 3 {
-		t.Fatalf("%d bad cards, want 3", len(bad))
+	if _, bad := decodeCards[keptQuota](resp.Data); len(bad) != 1 {
+		t.Fatalf("%d bad cards, want 1", len(bad))
 	}
 }
 
 // agyKeptJSON and agyRefreshJSON are an agy-cli card of GET ?kept=1 and
-// of POST /v1/magpie/quotas/refresh, as Magpie gave them before v0.1.5042.
+// of POST /v1/magpie/quotas/refresh: the refresh may answer the plugin's
+// window names without the pool, and a reset in seconds.
 const agyKeptJSON = `{"provider":"agy-cli","kind":"subscription","user":"c@example.com","plan":"Google AI Pro","readAt":"2026-11-21T07:58:00Z","windows":[
- {"name":"Gemini · 5 hours","used":0.000123,"remaining":99.999877,"resetsAt":"2026-11-21T10:00:00Z","pool":"Gemini"},
- {"name":"Claude & GPT · 5 hours","used":40,"remaining":60,"resetsAt":"2026-11-21T11:00:00Z","pool":"Claude & GPT"}]}`
+ {"name":"Gemini · 7 days","used":20,"remaining":80,"resetsAt":"2026-11-25T00:00:00Z","pool":"Gemini","aside":true},
+ {"name":"Gemini · 5 hours","used":0.000123,"remaining":99.999877,"resetsAt":"2026-11-21T10:00:00Z","pool":"Gemini","aside":true},
+ {"name":"Claude & GPT · 5 hours","used":40,"remaining":60,"resetsAt":"2026-11-21T11:00:00Z","pool":"Claude & GPT","aside":true}]}`
 
-const agyRefreshJSON = `{"provider":"agy-cli","name":"Antigravity","user":"c@example.com","readAt":"2026-11-21T07:58:00Z","windows":[
+const agyRefreshJSON = `{"provider":"agy-cli","name":"Antigravity","user":"c@example.com","plan":"Google AI Pro","readAt":"2026-11-21T07:58:00Z","windows":[
+ {"name":"7 days","used":20,"resetsAt":"2026-11-25T00:00:00Z","pool":"Gemini"},
  {"name":"5 hours","used":0.000123,"resetsAt":"2026-11-21T10:00:00Z","pool":"Gemini"},
  {"name":"5 hours","used":40,"resetSecs":10800,"pool":"Claude & GPT"}]}`
 
-// Magpie reads no usage of the Antigravity providers
-// (providers.UsageWithheld): a card of one, such as an older Magpie still
-// gives, converts to no reading, neither 0% nor 100%, and is no error.
-func TestKeptWithheldCardsAreNotRead(t *testing.T) {
+// An agy-cli card converts into one group per pool, with the keys and
+// window IDs of the history, whether GET ?kept=1 or the refresh gives it.
+// Lamplighter loads no agy-tui account, and Magpie reads no usage of the
+// withdrawn antigravity plugin: a card of either is none.
+func TestKeptAgyCards(t *testing.T) {
 	answered := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
 	var kept keptQuota
 	if err := json.Unmarshal([]byte(agyKeptJSON), &kept); err != nil {
@@ -334,7 +344,22 @@ func TestKeptWithheldCardsAreNotRead(t *testing.T) {
 	if err := json.Unmarshal([]byte(agyRefreshJSON), &refreshed); err != nil {
 		t.Fatal(err)
 	}
-	for _, provider := range []string{"agy-cli", "agy-tui", "antigravity"} {
+	want := []string{
+		"antigravity:gemini-models|Gemini",
+		"gemini-5h|" + quota.LabelFiveHour + "|5h0m0s|99.999877|2026-11-21T10:00:00Z",
+		"gemini-weekly|" + quota.LabelSevenDay + "|168h0m0s|80|2026-11-25T00:00:00Z",
+		"antigravity:claude-and-gpt-models|Claude / GPT",
+		"3p-5h|" + quota.LabelFiveHour + "|5h0m0s|60|2026-11-21T11:00:00Z",
+	}
+	k, ok, err := keptOf(kept, "agy-cli/x", answered)
+	if !ok || err != nil || !reflect.DeepEqual(shape(k.Groups), want) || k.Plan != "Google AI Pro" || k.Unreadable || k.NotRead || !k.ReadAt.Equal(time.Date(2026, 11, 21, 7, 58, 0, 0, time.UTC)) {
+		t.Fatalf("kept: %v %+v, %v, %v", shape(k.Groups), k, ok, err)
+	}
+	k, ok, err = refreshed.kept("agy-cli/x", answered)
+	if !ok || err != nil || !reflect.DeepEqual(shape(k.Groups), want) {
+		t.Fatalf("refreshed: %v, %v, %v", shape(k.Groups), ok, err)
+	}
+	for _, provider := range []string{"agy-tui", "antigravity"} {
 		kept.Provider, refreshed.Provider = provider, provider
 		if k, ok, err := keptOf(kept, provider+"/x", answered); ok || err != nil || len(k.Groups) != 0 {
 			t.Errorf("%s kept: %+v, %v, %v", provider, k, ok, err)
@@ -379,6 +404,12 @@ func TestKeptOfSignInRequired(t *testing.T) {
 			t.Errorf("%s: SignInRequired %v, Unreadable %v", tc.name, k.SignInRequired, k.Unreadable)
 		}
 	}
+	// Only a Claude card says so: an agy-cli account's sign-in counts as
+	// renewed when its fingerprint changes, which the engine checks.
+	agy := keptQuota{Provider: "agy-cli", Kind: "subscription", Error: "its sign-in is gone; sign in again"}
+	if k, ok, err := keptOf(agy, "agy-cli/x", at); err != nil || !ok || !k.Unreadable || k.SignInRequired {
+		t.Fatalf("agy-cli: %+v, %v, %v", k, ok, err)
+	}
 	// The words are matched without regard to case.
 	if !SignInRequired("CLAUDE CODE COULD NOT AUTHENTICATE THIS ACCOUNT; SIGN IN AGAIN IN MAGPIE") {
 		t.Fatal("case")
@@ -406,5 +437,151 @@ func TestClaudeKeptGroupsMatchTheProvider(t *testing.T) {
 		if !seen[key] {
 			t.Errorf("listed group %s is no group of a card", key)
 		}
+	}
+}
+
+// The agy-cli cards of GET ?kept=1 as a Magpie of December 2026 gives
+// them (testdata/agy-cli-kept.json, from a real Magpie with the accounts
+// renamed): one read account whose last reading failed while the reading
+// before it stands, and one never read. The first is Unreadable with
+// Magpie's reason and its groups: the 5-hour windows with nothing used and
+// no reset, one not started and one whose reset passed since the reading
+// (notReadSince), are full. The second is NotRead with its plan.
+func TestKeptAgyFromMagpie(t *testing.T) {
+	raw, err := os.ReadFile("testdata/agy-cli-kept.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accounts := strings.Replace(accountsOnJSON, `"deepseek","id":"k1"`, `"agy-cli","id":"0011223344556677","pin":"agy-cli/0011223344556677","kind":"account","label":"d@example.com","user":"d@example.com","on":true},
+ {"provider":"deepseek","id":"k1"`, 1)
+	_, h := newGateway(t, map[string]string{
+		"GET /v1/magpie/accounts": accounts,
+		"GET /v1/magpie/quotas":   string(raw),
+	})
+	var logged strings.Builder
+	h.Logger = log.New(&logged, "", 0)
+	got, err := h.KeptQuotas(context.Background())
+	if err != nil || len(got) != 2 || logged.Len() != 0 {
+		t.Fatalf("kept %+v, %v; log %s", got, err, logged.String())
+	}
+	read, unread := got[0], got[1]
+	want := []string{
+		"antigravity:gemini-models|Gemini",
+		"gemini-5h|" + quota.LabelFiveHour + "|5h0m0s|100|0001-01-01T00:00:00Z",
+		"gemini-weekly|" + quota.LabelSevenDay + "|168h0m0s|49.886075|2026-12-18T11:56:58Z",
+		"antigravity:claude-and-gpt-models|Claude / GPT",
+		"3p-5h|" + quota.LabelFiveHour + "|5h0m0s|100|0001-01-01T00:00:00Z",
+		"3p-weekly|" + quota.LabelSevenDay + "|168h0m0s|77.30909|2026-12-19T09:21:43Z",
+	}
+	if read.Pin != "agy-cli/ffeeddccbbaa9988" || !reflect.DeepEqual(shape(read.Groups), want) || !read.Unreadable || read.NotRead ||
+		!strings.HasPrefix(read.Reason, "agy's sign-in is due to be renewed.") || read.Plan != "Google AI Pro" || read.ReadAt.Format(time.RFC3339) != "2026-12-13T14:17:05Z" {
+		t.Fatalf("read account: %v %+v", shape(read.Groups), read)
+	}
+	// Magpie gives the Gemini 5-hour window renewed after its reset
+	// (notReadSince).
+	if five := read.Groups[0].Windows[0]; five.ID != "gemini-5h" || five.Elapsed.Format(time.RFC3339) != "2026-12-13T16:18:14Z" || read.Groups[1].Windows[0].Elapsed != (time.Time{}) {
+		t.Fatalf("elapsed: %+v", read.Groups)
+	}
+	if unread.Pin != "agy-cli/0011223344556677" || !unread.NotRead || unread.Unreadable || len(unread.Groups) != 0 || !unread.ReadAt.IsZero() || unread.Plan != "Google AI Pro" {
+		t.Fatalf("unread account: %+v", unread)
+	}
+}
+
+// An agy-cli card that is not of the format keptAgy reads is an error that
+// wraps host.ErrFormat, whatever its other windows: a window without a
+// pool, of a pool Lamplighter does not know, of another length or name,
+// without used, or given twice. A text row is no reading.
+func TestKeptAgyFormat(t *testing.T) {
+	at := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
+	used := 10.0
+	good := keptWindow{Name: "Gemini · 5 hours", Pool: "Gemini", Used: &used, ResetsAt: &at}
+	for name, bad := range map[string]keptWindow{
+		"no pool":      {Name: "5 hours", Used: &used, ResetsAt: &at},
+		"unknown pool": {Name: "Gemini 4 Argon · 5 hours", Pool: "Gemini 4 Argon", Used: &used, ResetsAt: &at},
+		"30 days":      {Name: "Gemini · 30 days", Pool: "Gemini", Used: &used, ResetsAt: &at},
+		"model window": {Name: "Gemini 3 Flash", Pool: "Gemini", Used: &used, ResetsAt: &at},
+		"other pool":   {Name: "Claude & GPT · 5 hours", Pool: "Gemini", Used: &used, ResetsAt: &at},
+		"no used":      {Name: "Gemini · 7 days", Pool: "Gemini", ResetsAt: &at},
+		"twice":        good,
+		"used since":   {Name: "Gemini · 7 days", Pool: "Gemini", Used: &used, NotReadSince: &at},
+		"reset since":  {Name: "Gemini · 7 days", Pool: "Gemini", Used: new(float64), ResetsAt: &at, NotReadSince: &at},
+	} {
+		q := keptQuota{Provider: "agy-cli", Kind: "subscription", ReadAt: &at, Windows: []keptWindow{good, bad}}
+		if k, ok, err := keptOf(q, "agy-cli/x", at); !errors.Is(err, host.ErrFormat) || ok {
+			t.Errorf("%s: %+v, %v, %v", name, k, ok, err)
+		}
+	}
+	text := keptWindow{Name: "Claude & GPT · 5 hours", Pool: "Claude & GPT", Used: &used, Text: true}
+	q := keptQuota{Provider: "agy-cli", Kind: "subscription", ReadAt: &at, Windows: []keptWindow{good, text}}
+	if k, ok, err := keptOf(q, "agy-cli/x", at); err != nil || !ok || len(k.Groups) != 1 || len(k.Groups[0].Windows) != 1 {
+		t.Fatalf("text row: %+v, %v, %v", k, ok, err)
+	}
+}
+
+// An agy-cli card without a reading is NotRead when it says no failure,
+// as Magpie words an account it has not been asked to read, and
+// Unreadable with its reason when it does, as when agy is signed in to
+// another account.
+func TestKeptAgyNotRead(t *testing.T) {
+	at := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
+	for _, q := range []keptQuota{
+		{Provider: "agy-cli", Kind: "subscription", Plan: "Google AI Pro", Error: "not read yet: magpie reads allowances only when you ask (for agy-cli, refresh the account)"},
+		{Provider: "agy-cli", Kind: "subscription", Plan: "Google AI Pro", ReadDeferred: true},
+	} {
+		k, ok, err := keptOf(q, "agy-cli/x", at)
+		if !ok || err != nil || !k.NotRead || k.Unreadable || len(k.Groups) != 0 || k.Plan != "Google AI Pro" {
+			t.Fatalf("%+v: %+v, %v, %v", q, k, ok, err)
+		}
+	}
+	q := keptQuota{Provider: "agy-cli", Kind: "subscription", Error: "agy isn't signed in to this account: magpie reads the usage of the account agy is on only"}
+	if k, ok, err := keptOf(q, "agy-cli/x", at); !ok || err != nil || k.NotRead || !k.Unreadable || !strings.HasPrefix(k.Reason, "agy isn't signed in") {
+		t.Fatalf("%+v, %v, %v", k, ok, err)
+	}
+}
+
+// An agy-cli card with windows but no reading time is not taken for an
+// account Magpie has not read: its windows are checked as those of any
+// card, and a card with good windows is a format error too, unless it says
+// that Magpie failed to read the account.
+func TestKeptAgyWindowsWithoutReadingTime(t *testing.T) {
+	at := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
+	used := 10.0
+	good := keptWindow{Name: "Gemini · 5 hours", Pool: "Gemini", Used: &used, ResetsAt: &at}
+	for name, ws := range map[string][]keptWindow{
+		"good windows": {good},
+		"unknown pool": {{Name: "Gemini 4 Argon · 5 hours", Pool: "Gemini 4 Argon", Used: &used, ResetsAt: &at}},
+		"30 days":      {{Name: "Gemini · 30 days", Pool: "Gemini", Used: &used, ResetsAt: &at}},
+		"no used":      {{Name: "Gemini · 7 days", Pool: "Gemini", ResetsAt: &at}},
+	} {
+		q := keptQuota{Provider: "agy-cli", Kind: "subscription", Plan: "Google AI Pro", Windows: ws}
+		if k, ok, err := keptOf(q, "agy-cli/x", at); !errors.Is(err, host.ErrFormat) || ok || k.NotRead {
+			t.Errorf("%s: %+v, %v, %v", name, k, ok, err)
+		}
+	}
+	bad := keptQuota{Provider: "agy-cli", Kind: "subscription", ReadError: "agy's sign-in is due to be renewed",
+		Windows: []keptWindow{{Name: "Gemini · 30 days", Pool: "Gemini", Used: &used, ResetsAt: &at}}}
+	if k, ok, err := keptOf(bad, "agy-cli/x", at); !errors.Is(err, host.ErrFormat) || ok {
+		t.Errorf("a failed card with a bad window: %+v, %v, %v", k, ok, err)
+	}
+	failed := keptQuota{Provider: "agy-cli", Kind: "subscription", ReadError: "agy's sign-in is due to be renewed", Windows: []keptWindow{good}}
+	if k, ok, err := keptOf(failed, "agy-cli/x", at); err != nil || !ok || k.NotRead || !k.Unreadable || len(k.Groups) != 0 {
+		t.Errorf("a failed card: %+v, %v, %v", k, ok, err)
+	}
+
+	// From Magpie, such a card is logged and left out, and the other card
+	// is returned.
+	raw, err := os.ReadFile("testdata/agy-cli-kept.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := strings.Replace(string(raw), `"windows":[],`, `"windows":[{"name":"Gemini · 30 days","used":10,"pool":"Gemini"}],`, 1)
+	accounts := strings.Replace(accountsOnJSON, `"deepseek","id":"k1"`, `"agy-cli","id":"0011223344556677","pin":"agy-cli/0011223344556677","kind":"account","label":"d@example.com","user":"d@example.com","on":true},
+ {"provider":"deepseek","id":"k1"`, 1)
+	_, h := newGateway(t, map[string]string{"GET /v1/magpie/accounts": accounts, "GET /v1/magpie/quotas": card})
+	var logged strings.Builder
+	h.Logger = log.New(&logged, "", 0)
+	got, err := h.KeptQuotas(context.Background())
+	if err != nil || len(got) != 1 || got[0].Pin != "agy-cli/ffeeddccbbaa9988" || !strings.Contains(logged.String(), "30 days") {
+		t.Fatalf("kept %+v, %v; log %s", got, err, logged.String())
 	}
 }

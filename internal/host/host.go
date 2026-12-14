@@ -147,6 +147,10 @@ type KeptQuota struct {
 	// such as "Claude Code could not authenticate this account; sign in
 	// again in magpie": the credential is no longer valid.
 	SignInRequired bool
+	// NotRead is set on the card of an account Magpie reads only when
+	// asked (agy-cli) and has not read yet, which says no failure: it has
+	// no groups and no ReadAt.
+	NotRead bool
 }
 
 // ModelRequest is one ignition request through the Magpie gateway.
@@ -194,7 +198,9 @@ type Host interface {
 	// fallback when its token has expired.
 	KeptQuotas(ctx context.Context) ([]KeptQuota, error)
 	// RefreshQuota asks Magpie to read one account's quota again. For
-	// Claude this can run Claude Code's /usage, so callers limit it.
+	// Claude this can run Claude Code's /usage, and for an agy-cli
+	// account agy's /usage, which sends Google a request, so callers
+	// limit it.
 	RefreshQuota(ctx context.Context, pin string) error
 	// Models lists the model ids the gateway serves.
 	Models(ctx context.Context) ([]string, error)

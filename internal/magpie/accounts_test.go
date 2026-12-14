@@ -166,16 +166,17 @@ func TestRefreshQuota(t *testing.T) {
 	}
 }
 
-// An account whose usage Magpie withholds is not refreshed: RefreshQuota
-// refuses it before it reads the kept quota or sends anything.
+// An account whose usage Magpie withholds, of the withdrawn antigravity
+// plugin, is not refreshed: RefreshQuota refuses it before it reads the
+// kept quota or sends anything.
 func TestRefreshQuotaUsageWithheld(t *testing.T) {
 	g, h := newGateway(t, map[string]string{
-		"GET /v1/magpie/accounts":        accountsJSON,
+		"GET /v1/magpie/accounts":        strings.NewReplacer(`"agy-cli"`, `"antigravity"`, `"agy-cli/`, `"antigravity/`).Replace(accountsJSON),
 		"GET /v1/magpie/quotas":          `{"object":"list","data":[]}`,
 		"POST /v1/magpie/quotas/refresh": `{"object":"list","data":[]}`,
 	})
 	for range 2 {
-		_, found, err := h.RefreshKept(context.Background(), "agy-cli/ffeeddccbbaa9988")
+		_, found, err := h.RefreshKept(context.Background(), "antigravity/ffeeddccbbaa9988")
 		var hostErr *host.Error
 		if found || !errors.As(err, &hostErr) || hostErr.Code != codeUsageWithheld || errors.Is(err, ErrRefreshLimited) {
 			t.Fatalf("found %v, err %v", found, err)
@@ -184,6 +185,39 @@ func TestRefreshQuotaUsageWithheld(t *testing.T) {
 	for _, r := range g.requests {
 		if r.URL.Path != "/v1/magpie/accounts" {
 			t.Fatalf("sent %s %s", r.Method, r.URL)
+		}
+	}
+}
+
+// An agy-cli account is refreshed by its name, at most once per
+// agyRefreshGap: each refresh has agy read its usage, which sends Google
+// a request. The card it answers converts.
+func TestRefreshQuotaAgy(t *testing.T) {
+	clock := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = time.Now })
+	g, h := newGateway(t, map[string]string{
+		"GET /v1/magpie/accounts":        accountsJSON,
+		"GET /v1/magpie/quotas":          `{"object":"list","data":[]}`,
+		"POST /v1/magpie/quotas/refresh": `{"object":"list","data":[` + agyRefreshJSON + `]}`,
+	})
+	ctx := context.Background()
+	k, found, err := h.RefreshKept(ctx, "agy-cli/ffeeddccbbaa9988")
+	if err != nil || !found || len(k.Groups) != 2 || k.Groups[0].Key != "antigravity:gemini-models" {
+		t.Fatalf("%+v, %v, %v", k, found, err)
+	}
+	last := g.requests[len(g.requests)-1]
+	if last.Method != http.MethodPost || last.URL.Query().Get("provider") != "agy-cli" || last.URL.Query().Get("user") != "c@example.com" {
+		t.Fatalf("refresh request = %s %s", last.Method, last.URL)
+	}
+	sent := len(g.requests)
+	clock = clock.Add(agyRefreshGap - time.Second)
+	if _, _, err := h.RefreshKept(ctx, "agy-cli/ffeeddccbbaa9988"); !errors.Is(err, ErrRefreshLimited) || !errors.Is(err, host.ErrRefreshUnsent) {
+		t.Fatalf("second refresh: err = %v, want ErrRefreshLimited", err)
+	}
+	for _, r := range g.requests[sent:] {
+		if r.Method == http.MethodPost {
+			t.Fatalf("sent %s %s within the gap", r.Method, r.URL)
 		}
 	}
 }

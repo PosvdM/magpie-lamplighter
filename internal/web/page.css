@@ -556,7 +556,7 @@ html[lang="en"] { --event-type-width: 140px; }
 /* Settings */
 #account-rows { position: relative; min-width: 760px; }
 .account-setting {
-  display: grid; grid-template-columns: 10px 112px minmax(140px, 1fr) minmax(140px, 1fr) 148px;
+  display: grid; grid-template-columns: 10px 112px minmax(140px, 1fr) minmax(140px, 1fr) 148px auto;
   align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid transparent; border-bottom-color: var(--border-color);
   background-color: var(--bg-primary);
 }
