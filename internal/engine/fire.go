@@ -297,16 +297,23 @@ func (e *Engine) collectTargets(cfg config.Config) []target {
 }
 
 // targetLocked returns group as an ignition target, a snapshot of it as
-// it stands, or false when it is none. The caller holds mu.
+// it stands, or false when it is none. The caller holds mu. The reset of
+// a placeholder of agy (GroupView placeholder) is made up: the target has
+// no reset, so that it plans no ignition (ignite.Schedule.Plan) and shows
+// none.
 func (e *Engine) targetLocked(cfg config.Config, group *GroupView) (target, bool) {
 	cred := e.creds[group.AuthIndex]
 	if cred == nil || !ignitionTarget(cfg, group) {
 		return target{}, false
 	}
 	w, _ := group.fiveHour()
+	reset := w.Reset
+	if group.placeholder {
+		reset = time.Time{}
+	}
 	snapshot := *group
 	snapshot.Windows = append([]WindowView(nil), group.Windows...)
-	t := target{group: snapshot, cred: cred, reset: w.Reset, source: string(w.Source), held: e.keptHeldLocked(group)}
+	t := target{group: snapshot, cred: cred, reset: reset, source: string(w.Source), held: e.keptHeldLocked(group)}
 	if group.unread {
 		t.unread, t.unreadReason = e.unreadOfLocked(group.AuthIndex)
 	}

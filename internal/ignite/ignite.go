@@ -214,6 +214,35 @@ func (s Schedule) closeHeldSlot(ts *store.TargetState, now time.Time) bool {
 	return false
 }
 
+// CloseFailedSlot closes to the target the slot that a retry gave up in
+// a state.json written before ClosedSlotEpoch was: a failure within the
+// slot's tolerance whose retry (RetryEnd) ends after the slot's sendBy
+// skipped the slot, and once that retry is over, as after a restart at
+// 12:09:31 for a failure at 12:04:30 retried at 12:09:30, nothing else
+// tells. The engine calls it once per target when it loads state.json.
+// Only the slot in whose tolerance now falls is closed, when the target
+// has no success since it began and ts has closed no slot: a state.json
+// that records ClosedSlotEpoch closed this slot already (RecordFailure).
+// It reports whether ts changed.
+func (s Schedule) CloseFailedSlot(ts *store.TargetState, now time.Time) bool {
+	if ts.ClosedSlotEpoch != 0 || ts.LastFailureEpoch <= 0 || ts.RetryAtEpoch <= 0 {
+		return false
+	}
+	failed, retry := epochTime(ts.LastFailureEpoch), s.RetryEnd(ts)
+	last := epochTime(ts.LastSuccessEpoch)
+	for _, sl := range s.slotsAround(now, now) {
+		if now.Before(sl.at) || now.After(sl.close) || failed.Before(sl.at) || failed.After(sl.close) {
+			continue
+		}
+		if !last.Before(sl.at) || !retry.After(sl.sendBy) {
+			return false
+		}
+		ts.ClosedSlotEpoch = float64(sl.at.Unix())
+		return true
+	}
+	return false
+}
+
 // slotsAround returns the slots from the day before from to the third day
 // after until, in order, each once: a slot at end_hour equal to
 // start_hour ends one day's hours and starts the next.

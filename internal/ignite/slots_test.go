@@ -532,3 +532,45 @@ func TestDueCoversALongHold(t *testing.T) {
 		t.Fatalf("due %v, want %v", due.In(shanghai), want.In(shanghai))
 	}
 }
+
+// A state.json written before closed_slot_epoch keeps the slot a retry
+// gave up: loaded at 12:09:31 after a failure at 12:04:30 retried at
+// 12:09:30, the 12:00 slot is closed and the target waits for 17:00.
+// A retry within sendBy, a slot whose tolerance is over, a success within
+// the slot, or a slot closed already leave ts as it is.
+func TestOldStateClosesTheSlotItGaveUp(t *testing.T) {
+	s := schedule()
+	old := func(failed time.Time) *store.TargetState {
+		ts := &store.TargetState{}
+		s.RecordFailure(ts, failed, errTransient)
+		ts.ClosedSlotEpoch = 0
+		return ts
+	}
+	ts := old(at(12, 4, 30))
+	if !s.CloseFailedSlot(ts, at(12, 9, 31)) || ts.ClosedSlotEpoch != epoch(at(12, 0, 0)) {
+		t.Fatalf("not closed: %+v", ts)
+	}
+	if due := s.Due(ts, time.Time{}, at(12, 9, 31)); !due.Equal(at(17, 0, 3)) {
+		t.Fatalf("due %v, want 17:00:03", due.In(shanghai))
+	}
+	if s.CloseFailedSlot(ts, at(12, 9, 32)) {
+		t.Fatal("closed again")
+	}
+	for name, c := range map[string]struct {
+		ts  *store.TargetState
+		now time.Time
+	}{
+		"retry within sendBy": {old(at(12, 0, 3)), at(12, 5, 4)},
+		"tolerance over":      {old(at(12, 4, 30)), at(12, 10, 1)},
+		"success in the slot": {func() *store.TargetState {
+			ts := old(at(12, 4, 30))
+			ts.LastSuccessEpoch = epoch(at(12, 0, 3))
+			return ts
+		}(), at(12, 9, 31)},
+		"failure before the slot": {old(at(11, 58, 0)), at(12, 9, 31)},
+	} {
+		if s.CloseFailedSlot(c.ts, c.now) || c.ts.ClosedSlotEpoch != 0 {
+			t.Fatalf("%s: closed %+v", name, c.ts)
+		}
+	}
+}
