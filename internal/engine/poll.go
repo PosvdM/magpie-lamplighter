@@ -2053,6 +2053,7 @@ func (e *Engine) queryCredWith(ctx context.Context, cfg config.Config, cred *Cre
 // (noteSignIn).
 func (e *Engine) queryKept(ctx context.Context, cfg config.Config, cred *Cred, track bool, renew context.Context, kind queryKind) error {
 	var err error
+	before := e.keptAt[cred.AuthIndex]
 	if renew != nil {
 		err = e.refreshKept(ctx, renew, cfg, cred)
 	} else {
@@ -2062,12 +2063,16 @@ func (e *Engine) queryKept(ctx context.Context, cfg config.Config, cred *Cred, t
 			e.keptRefreshWanted = true
 		}
 	}
-	if track || err == nil {
-		// The confirmation of a manual ignition (track false) that read no
-		// reading, such as a card that says Magpie cannot read the account
-		// or asks to sign in again, changes nothing (takeKept): it renews
-		// no window either, which would count a window as full that
-		// Magpie may no longer read, with history and alerts.
+	// The confirmation of a manual ignition (track false) handles the
+	// windows only with a good new reading, which applyKeptQuota marks
+	// with a later keptAt. Anything else changes nothing (takeKept): a
+	// card that says Magpie cannot read the account or asks to sign in
+	// again, one that says Magpie has not read it, no card, an old one,
+	// or a scheduled refresh of the account in progress (keptLocked),
+	// whose cards are not even looked at. It renews no window either,
+	// which would count a window as full that Magpie may no longer read,
+	// with history and alerts.
+	if fresh := err == nil && e.keptAt[cred.AuthIndex].After(before); track || fresh {
 		e.renewElapsed(ctx, cfg, cred)
 	}
 	if track {

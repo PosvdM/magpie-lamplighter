@@ -7,8 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PosvdM/magpie-lamplighter/internal/config"
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
+	"github.com/PosvdM/magpie-lamplighter/internal/notify"
 	"github.com/PosvdM/magpie-lamplighter/internal/providers"
+	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
@@ -170,5 +173,54 @@ func TestPlansGoOnlyWithTheAccount(t *testing.T) {
 		if ts.PlanDueEpoch != 0 || ts.PlanSlotEpoch != 0 || ts.ClosedSlotEpoch != 0 {
 			t.Fatalf("%s kept its plan with no account listed: %+v", k, ts)
 		}
+	}
+}
+
+// While a scheduled refresh of the Claude account runs (keptJob), the
+// confirmation of a manual ignition whose card asks to sign in again
+// renews nothing: the 5-hour window that reset at 13:00 stays as it was,
+// with no history and no recovery notification.
+func TestManualConfirmationRenewsNothingWhileARefreshRuns(t *testing.T) {
+	release := make(chan struct{})
+	e, h, _, c := jobEngine(t, func(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
+		<-release
+		return host.KeptQuota{}, false, errors.New("refresh cut short")
+	})
+	ctx := context.Background()
+	cfg := e.config()
+	cfg.RecoveryNotify = config.WindowModes{FiveHour: config.RecoveryAll}
+	e.Configure(cfg, nil)
+	e.alerts.Cfg = e.config()
+	cfg = e.config()
+	sender := e.alerts.Sender.(*fakeSender)
+	e.state.KeptRefreshFor("6").Tried = c.t.Unix()
+	e.state.KeptRefreshFor("3").Tried = c.t.Add(-20 * time.Hour).Unix()
+	if !e.startKeptRefresh(ctx) || e.keptJob == nil || e.keptJob.cred.AuthIndex != "3" {
+		t.Fatal("no refresh of account 3 runs")
+	}
+	job := e.keptJob
+	defer func() {
+		close(release)
+		<-job.result
+	}()
+	shown := statusWindow(e, "3", quota.WindowFiveHour)
+	e.flushSamples(c.t, true)
+	before := historyRecords(t, e, "3")
+	c.t = shown.Reset.Add(10 * time.Second)
+	h.mu.Lock()
+	h.kept[0] = signInLapsed()
+	h.mu.Unlock()
+	if err := e.queryCred(ctx, cfg, e.creds["3"], false); err != nil {
+		t.Logf("query: %v", err)
+	}
+	e.flushSamples(c.t, true)
+	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining != shown.Remaining || !w.Reset.Equal(shown.Reset) {
+		t.Fatalf("the window was renewed: %+v, was %+v", w, shown)
+	}
+	if after := historyRecords(t, e, "3"); after != before {
+		t.Fatalf("history %d records, was %d", after, before)
+	}
+	if got := messagesOf(sender, notify.KindRecovery); len(got) != 0 {
+		t.Fatalf("recovery notifications %+v", got)
 	}
 }
