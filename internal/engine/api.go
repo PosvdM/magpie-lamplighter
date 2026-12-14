@@ -836,6 +836,7 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	if err != nil {
 		return resp, err
 	}
+	records = store.MergeRepeatedSamples(records)
 	from := resp.From.Unix()
 	series := map[string]*Series{}
 	before := map[string][3]float64{}

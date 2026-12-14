@@ -18,13 +18,8 @@ var ErrHistoryLimit = errors.New("History query exceeds the 20000-bucket memory 
 
 // Record is one line of a history file: a quota sample or an event.
 type Record struct {
-	Kind string `json:"k"` // "s" for a sample, "e" for an event
-	Time int64  `json:"t"` // Unix seconds
-	// Nanos is the fraction of the second of Time in nanoseconds, written
-	// only for the samples of an account Magpie reads only when asked,
-	// timed by Magpie's reading, whose time has fractions of a second
-	// (SampleTime).
-	Nanos     int64   `json:"n,omitempty"`
+	Kind      string  `json:"k"`           // "s" for a sample, "e" for an event
+	Time      int64   `json:"t"`           // Unix seconds
 	Group     string  `json:"g,omitempty"` // quota group key
 	Window    string  `json:"w,omitempty"` // window ID, samples only
 	Remaining float64 `json:"r,omitempty"` // remaining percent, samples only
@@ -44,9 +39,6 @@ type Record struct {
 	Account string `json:"a,omitempty"`
 }
 
-// SampleTime is the time of r with its fraction of a second (Nanos).
-func (r Record) SampleTime() time.Time { return time.Unix(r.Time, r.Nanos) }
-
 // History stores records in one JSON Lines file per UTC day under Dir.
 type History struct {
 	Dir string
@@ -57,7 +49,11 @@ func (h *History) fileFor(t time.Time) string {
 	return filepath.Join(h.Dir, t.UTC().Format("2006-01-02")+".jsonl")
 }
 
-// Append writes records to the file of their day.
+// Append writes records to the file of their day. A file that does not
+// end a line, as a write that failed or was cut off leaves it, gets a
+// line break first, so that the records are lines of their own and the
+// scan skips only the broken one; a write that fails is cut back to the
+// size before it, as far as it can be.
 func (h *History) Append(records ...Record) error {
 	if len(records) == 0 {
 		return nil
@@ -73,8 +69,13 @@ func (h *History) Append(records ...Record) error {
 		byFile[path] = append(byFile[path], record)
 	}
 	for path, items := range byFile {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o644)
 		if err != nil {
+			return err
+		}
+		size, err := endLine(file)
+		if err != nil {
+			file.Close()
 			return err
 		}
 		writer := bufio.NewWriter(file)
@@ -87,6 +88,9 @@ func (h *History) Append(records ...Record) error {
 			writer.WriteByte('\n')
 		}
 		flushErr := writer.Flush()
+		if flushErr != nil {
+			file.Truncate(size)
+		}
 		closeErr := file.Close()
 		if flushErr != nil {
 			return flushErr
@@ -96,6 +100,48 @@ func (h *History) Append(records ...Record) error {
 		}
 	}
 	return nil
+}
+
+// endLine writes a line break at the end of file when it does not end a
+// line, and returns its size then.
+func endLine(file *os.File) (int64, error) {
+	info, err := file.Stat()
+	if err != nil || info.Size() == 0 {
+		return 0, err
+	}
+	last := make([]byte, 1)
+	if _, err := file.ReadAt(last, info.Size()-1); err != nil {
+		return 0, err
+	}
+	if last[0] == '\n' {
+		return info.Size(), nil
+	}
+	if _, err := file.Write([]byte{'\n'}); err != nil {
+		return 0, err
+	}
+	return info.Size() + 1, nil
+}
+
+// MergeRepeatedSamples leaves out of records, sorted oldest first, each
+// sample with the same time (to the second), remaining and reset as the
+// sample before it of the same window. Such a sample tells nothing new:
+// the samples of an account Magpie reads only when asked are timed by
+// Magpie's reading, and a restart may write the same reading again.
+// Samples of other times and events are kept as they are.
+func MergeRepeatedSamples(records []Record) []Record {
+	last := map[string]Record{}
+	out := records[:0:0]
+	for _, r := range records {
+		if r.Kind == "s" {
+			key := r.Group + "|" + r.Window
+			if prev, ok := last[key]; ok && prev.Time == r.Time && prev.Remaining == r.Remaining && prev.Reset == r.Reset {
+				continue
+			}
+			last[key] = r
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // Query returns the records between from and to, oldest first.
@@ -112,7 +158,7 @@ func (h *History) QueryContext(ctx context.Context, from, to time.Time) ([]Recor
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].SampleTime().Before(out[j].SampleTime()) })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Time < out[j].Time })
 	return out, ctx.Err()
 }
 
@@ -208,10 +254,7 @@ func (h *History) QuerySampled(ctx context.Context, from, to time.Time, bucket i
 		if out[i].Group != out[j].Group {
 			return out[i].Group < out[j].Group
 		}
-		if out[i].Window != out[j].Window {
-			return out[i].Window < out[j].Window
-		}
-		return out[i].Nanos < out[j].Nanos
+		return out[i].Window < out[j].Window
 	})
 	return out, ctx.Err()
 }

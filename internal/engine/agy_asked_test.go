@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -885,8 +884,8 @@ func TestAgyCardLeftOutIsNoAccountNotRead(t *testing.T) {
 	}
 }
 
-// agyRecords are the history samples of the Gemini 5-hour window, as
-// "<time to the nanosecond>=<remaining>", oldest first.
+// agyRecords are the history samples of the Gemini 5-hour window as
+// written, as "<Unix seconds>=<remaining>", oldest first.
 func agyRecords(t *testing.T, e *Engine) []string {
 	t.Helper()
 	records, err := e.history.Query(time.Time{}, e.now().Add(24*time.Hour))
@@ -896,11 +895,56 @@ func agyRecords(t *testing.T, e *Engine) []string {
 	var out []string
 	for _, r := range records {
 		if r.Kind == "s" && r.Group == agyGemini && r.Window == "gemini-5h" {
-			out = append(out, fmt.Sprintf("%s=%g", r.SampleTime().UTC().Format(time.RFC3339Nano), r.Remaining))
+			out = append(out, fmt.Sprintf("%d=%g", r.Time, r.Remaining))
 		}
 	}
-	sort.Strings(out)
 	return out
+}
+
+// agyPoints are the points of the Gemini 5-hour window in the history of
+// the page and in get_quota_history, as "<Unix seconds>=<remaining>".
+func agyPoints(t *testing.T, e *Engine) (page, mcp []string) {
+	t.Helper()
+	// Ranges up to two days have every sample as its own point
+	// (historyBucket).
+	resp, err := e.History(24*time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range resp.Series {
+		if s.Group == agyGemini && s.Window == "gemini-5h" {
+			for _, p := range s.Points {
+				page = append(page, fmt.Sprintf("%d=%g", int64(p[0]), p[1]))
+			}
+		}
+	}
+	e.mu.Lock()
+	e.running, e.lastPoll = true, e.now()
+	e.mu.Unlock()
+	result, err := NewMCPBackend(e).CallTool(context.Background(), "get_quota_history", map[string]string{"provider": "antigravity", "window": "gemini-5h", "range": "24h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(result)
+	var got struct {
+		Series []struct {
+			Points []struct {
+				Time struct {
+					At string `json:"at"`
+				} `json:"time"`
+				Remaining float64 `json:"remaining_percent"`
+			} `json:"points"`
+		} `json:"series"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range got.Series {
+		for _, p := range s.Points {
+			mcp = append(mcp, fmt.Sprintf("%g", p.Remaining))
+		}
+	}
+	return page, mcp
 }
 
 // restartAgy saves the state, restarts the engine on the same data
@@ -917,13 +961,12 @@ func restartAgy(t *testing.T, e *Engine, h *fakeHost, c *clock) *Engine {
 	return e
 }
 
-// The samples of an agy-cli account are timed by Magpie's reading, to the
-// nanosecond, and a window renewed after its reset by that reset. The
-// history itself tells which readings it has: a restart, or switching the
-// account off and on, writes neither Magpie's same reading again nor the
-// window renewed from it, and two readings within one second are both
-// written.
-func TestAgyHistoryHasEachReadingOnce(t *testing.T) {
+// The samples of an agy-cli account are timed by Magpie's reading, and a
+// window renewed after its reset by that reset. Within one run a reading
+// is written once, also when the account is switched off and on. A
+// restart may write it again, with the same time and values: the page
+// and get_quota_history show it once.
+func TestAgyHistoryShowsEachReadingOnce(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	ctx := context.Background()
@@ -932,58 +975,66 @@ func TestAgyHistoryHasEachReadingOnce(t *testing.T) {
 	reset := card.Groups[0].Windows[0].Reset
 	setKept(h, card)
 	e.pollKept(ctx)
-	want := []string{"2026-12-14T01:00:00.07107014Z=40"}
-	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
-		t.Fatalf("samples %v", got)
+	want := []string{fmt.Sprintf("%d=40", read.Unix())}
+	check := func(when string, written int) {
+		t.Helper()
+		if got := agyRecords(t, e); len(got) != written {
+			t.Fatalf("%s: written %v", when, got)
+		}
+		page, mcp := agyPoints(t, e)
+		if !reflect.DeepEqual(page, want) || len(mcp) != len(want) {
+			t.Fatalf("%s: page %v, get_quota_history %v, want %v", when, page, mcp, want)
+		}
 	}
-	e = restartAgy(t, e, h, c)
-	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
-		t.Fatalf("after a restart: %v", got)
-	}
-	// The reset passes: the renewed window is a sample at the reset.
-	c.t = reset.Add(time.Minute)
-	e.pollKept(ctx)
-	want = append(want, reset.UTC().Format(time.RFC3339Nano)+"=100")
-	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) || statusWindow(e, "4", "gemini-5h").Remaining != 100 {
-		t.Fatalf("after the reset: %v", got)
-	}
-	e = restartAgy(t, e, h, c)
-	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) || statusWindow(e, "4", "gemini-5h").Remaining != 100 {
-		t.Fatalf("after another restart: %v", got)
-	}
+	check("first reading", 1)
 	// Switched off and on in Magpie.
 	h.auths[0].Disabled = true
 	e.poll(ctx, e.config(), c.t, "", false)
 	h.auths[0].Disabled = false
 	e.poll(ctx, e.config(), c.t, "", false)
 	e.pollKept(ctx)
-	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
-		t.Fatalf("after switching the account off and on: %v", got)
-	}
-	// Two new readings within one second.
-	first := c.t.Add(-2 * time.Minute).Truncate(time.Second).Add(100 * time.Millisecond)
-	setKept(h, agyCard(first, 70))
+	check("switched off and on", 1)
+	e = restartAgy(t, e, h, c)
+	check("after a restart", 2)
+	// The reset passes: the renewed window is a sample at the reset.
+	c.t = reset.Add(time.Minute)
 	e.pollKept(ctx)
-	setKept(h, agyCard(first.Add(500*time.Millisecond), 60))
-	e.pollKept(ctx)
-	want = append(want, first.UTC().Format(time.RFC3339Nano)+"=70", first.Add(500*time.Millisecond).UTC().Format(time.RFC3339Nano)+"=60")
-	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
-		t.Fatalf("two readings within a second: %v", got)
+	want = append(want, fmt.Sprintf("%d=100", reset.Unix()))
+	check("after the reset", 3)
+	e = restartAgy(t, e, h, c)
+	if statusWindow(e, "4", "gemini-5h").Remaining != 100 {
+		t.Fatal("not renewed after the restart")
 	}
-	// The chart has each of them.
-	resp, err := e.History(24*time.Hour, "")
-	if err != nil {
-		t.Fatal(err)
+	page, _ := agyPoints(t, e)
+	if !reflect.DeepEqual(page, want) {
+		t.Fatalf("after another restart: page %v, written %v", page, agyRecords(t, e))
 	}
-	for _, s := range resp.Series {
-		if s.Group == agyGemini && s.Window == "gemini-5h" && len(s.Points) != len(want) {
-			t.Fatalf("chart points %v", s.Points)
-		}
+}
+
+// A sample before the oldest day the history keeps is not written: no
+// pruned day file is made again.
+func TestAgyHistoryLeavesOutReadingsBeforeRetention(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	old := c.t.AddDate(0, 0, -e.config().HistoryRetentionDays-2)
+	card := agyCard(old, 40)
+	card.Groups[0].Windows[0].Reset = c.t.Add(time.Hour)
+	setKept(h, card)
+	e.pollKept(context.Background())
+	e.flushSamples(c.t, true)
+	if got := agyRecords(t, e); len(got) != 0 {
+		t.Fatalf("written %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(e.history.Dir, old.UTC().Format("2006-01-02")+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("day file of the old reading: %v", err)
+	}
+	if w := statusWindow(e, "4", "gemini-5h"); w.Remaining != 40 {
+		t.Fatalf("window %+v", w)
 	}
 }
 
 // A sample that fails to be written is not taken as written: it is
-// written by a later call, or after a restart, once.
+// written by a later call.
 func TestAgyHistoryWriteFailureIsWrittenLater(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
@@ -994,33 +1045,64 @@ func TestAgyHistoryWriteFailureIsWrittenLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	read := c.t.Add(-time.Hour)
-	want := []string{read.UTC().Format(time.RFC3339Nano) + "=40"}
-	// Fails, then is written by the next flush.
+	want := []string{fmt.Sprintf("%d=40", read.Unix())}
 	e.history.Dir = blocked
 	setKept(h, agyCard(read, 40))
 	e.pollKept(ctx)
+	e.flushSamples(c.t, true)
 	e.history.Dir = dir
 	if got := agyRecords(t, e); len(got) != 0 {
 		t.Fatalf("written while the history failed: %v", got)
 	}
-	e.flushSamples(c.t, false)
-	e.flushSamples(c.t, false)
-	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
-		t.Fatalf("after the flush: %v", got)
-	}
-	// Fails until a restart, which writes it once.
+	// The next reading is written with the one that failed.
 	c.add(time.Minute)
 	read2 := c.t.Add(-time.Second)
-	want = append(want, read2.UTC().Format(time.RFC3339Nano)+"=30")
-	e.history.Dir = blocked
+	want = append(want, fmt.Sprintf("%d=30", read2.Unix()))
 	setKept(h, agyCard(read2, 30))
 	e.pollKept(ctx)
-	e.flushSamples(c.t, true)
-	e.history.Dir = dir
-	e = restartAgy(t, e, h, c)
-	e = restartAgy(t, e, h, c)
 	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
-		t.Fatalf("after restarts: %v", got)
+		t.Fatalf("after the next reading: %v", got)
+	}
+	e.flushSamples(c.t, true)
+	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after a flush: %v", got)
+	}
+}
+
+// Claude's samples are timed as before, when applied: a restart that
+// applies Magpie's same reading again writes a sample at another time,
+// and the page shows both.
+func TestClaudeHistoryUnchangedByMerging(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	card := claudeCard("3", c.t.Add(-time.Hour), c.t.Add(2*time.Hour), 60)
+	e, h, _ := newKeptClaudeEngine(t, c, card)
+	ctx := context.Background()
+	e.poll(ctx, e.config(), c.t, "", false)
+	e.pollKept(ctx)
+	first := c.t
+	e.saveState()
+	c.add(10 * time.Minute)
+	e, _ = newTestEngineIn(t, h, c, e.defaultDataDir)
+	cfg := e.config()
+	cfg.Providers["codex"] = config.Provider{Monitor: true}
+	e.Configure(cfg, nil)
+	e.poll(ctx, e.config(), c.t, "", false)
+	e.pollKept(ctx)
+	e.flushSamples(c.t, true)
+	resp, err := e.History(24*time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var times []int64
+	for _, s := range resp.Series {
+		if strings.HasPrefix(s.Group, "claude:3:") && s.Window == quota.WindowFiveHour {
+			for _, p := range s.Points {
+				times = append(times, int64(p[0]))
+			}
+		}
+	}
+	if !reflect.DeepEqual(times, []int64{first.Unix(), c.t.Unix()}) {
+		t.Fatalf("Claude points at %v", times)
 	}
 }
 

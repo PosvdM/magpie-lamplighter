@@ -2320,25 +2320,43 @@ func askedSampleTime(w WindowView) time.Time {
 	return w.ReadAt
 }
 
+// historyCutoff is the start of the oldest day the history keeps
+// (store.History Prune): a sample before it is not written, as it would
+// make again a day file pruned.
+func historyCutoff(cfg config.Config, now time.Time) time.Time {
+	return now.UTC().Add(-time.Duration(cfg.HistoryRetentionDays) * 24 * time.Hour).Truncate(24 * time.Hour)
+}
+
 // recordAskedSamples writes the history samples of group, a group of an
-// account Magpie reads only when asked, applied now. The history itself
-// tells which readings it has: each sample is timed by its reading
-// (askedSampleTime, to the nanosecond, store.Record Nanos), and a window
-// gets a sample only when that time is after that of its last sample in
-// the history (askedLast). Magpie may give the same reading for days, and
-// the engine applies it again after each restart; it is written once.
-// The samples wait in askedUnwritten until written (writeAsked).
+// account Magpie reads only when asked, applied now. Each sample is timed
+// by its reading (askedSampleTime), and a window gets a sample only when
+// that time is after that of the last sample this process took of it
+// (askedLast): Magpie may give the same reading for days. Nothing of it is
+// kept over a restart, which applies Magpie's reading again and may write
+// the same sample again, with the same time and values; the history read
+// for the page and get_quota_history merges such repeats
+// (store.MergeRepeatedSamples). A sample before the oldest day the history
+// keeps (historyCutoff) is left out. The samples wait in askedUnwritten
+// until written (writeAsked).
 func (e *Engine) recordAskedSamples(group *GroupView, source quota.Source, now time.Time) {
+	cutoff := historyCutoff(e.config(), now)
 	for _, w := range group.Windows {
 		if w.Source != source || !w.ObservedAt.Equal(now) {
 			continue
 		}
+		key := group.Key + "|" + w.ID
 		at := askedSampleTime(w)
-		if at.IsZero() || !at.After(e.askedQueued(group.Key, w.ID)) {
+		if at.IsZero() || !at.After(e.askedLast[key]) {
 			continue
 		}
-		record := store.Record{Kind: "s", Time: at.Unix(), Nanos: int64(at.Nanosecond()), Group: group.Key, Window: w.ID,
-			Remaining: w.Remaining, Source: string(source)}
+		if e.askedLast == nil {
+			e.askedLast = map[string]time.Time{}
+		}
+		e.askedLast[key] = at
+		if at.Before(cutoff) {
+			continue
+		}
+		record := store.Record{Kind: "s", Time: at.Unix(), Group: group.Key, Window: w.ID, Remaining: w.Remaining, Source: string(source)}
 		if !w.Reset.IsZero() {
 			record.Reset = w.Reset.Unix()
 		}
@@ -2347,76 +2365,17 @@ func (e *Engine) recordAskedSamples(group *GroupView, source quota.Source, now t
 	e.writeAsked()
 }
 
-// askedQueued is the time of the last sample of the window id of the
-// group key waiting in askedUnwritten, zero for none.
-func (e *Engine) askedQueued(key, id string) time.Time {
-	var last time.Time
-	for _, r := range e.askedUnwritten {
-		if r.Group == key && r.Window == id && r.SampleTime().After(last) {
-			last = r.SampleTime()
-		}
-	}
-	return last
-}
-
-// askedGroup reports whether the quota group key, "<provider>:<pin>:
-// <group>", is of a provider whose accounts Magpie reads only when asked.
-func askedGroup(key string) bool {
-	provider, _, _ := strings.Cut(key, ":")
-	p := providers.Lookup(provider)
-	return p != nil && p.ReadWhenAsked
-}
-
-// loadAskedLast reads, once, the time of the last sample in the history of
-// each window of the providers read only when asked (askedLast).
-func (e *Engine) loadAskedLast() error {
-	if e.askedLoaded {
-		return nil
-	}
-	last := map[string]time.Time{}
-	err := e.history.Scan(context.Background(), time.Time{}, e.now().Add(48*time.Hour), func(r store.Record) error {
-		if r.Kind == "s" && askedGroup(r.Group) {
-			key := r.Group + "|" + r.Window
-			if t := r.SampleTime(); t.After(last[key]) {
-				last[key] = t
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	e.askedLast, e.askedLoaded = last, true
-	return nil
-}
-
-// writeAsked writes the samples waiting in askedUnwritten, oldest first,
-// one at a time, leaving out those whose time is not after the last
-// sample of their window in the history. A sample that fails to be
-// written stays, with those after it, and is written by the next call:
-// recordAskedSamples and flushSamples call it.
+// writeAsked writes the samples waiting in askedUnwritten. When writing
+// fails they stay and are written by the next call: recordAskedSamples
+// and flushSamples call it. A sample written twice so is merged when the
+// history is read (store.MergeRepeatedSamples).
 func (e *Engine) writeAsked() {
 	if len(e.askedUnwritten) == 0 || e.history == nil {
 		return
 	}
-	if err := e.loadAskedLast(); err != nil {
-		e.logf("warn", "读取历史记录失败，Antigravity 的额度样本稍后再写：%v", err)
+	if err := e.history.Append(e.askedUnwritten...); err != nil {
+		e.logf("warn", "写入历史记录失败，稍后重试：%v", err)
 		return
-	}
-	sort.SliceStable(e.askedUnwritten, func(i, j int) bool {
-		return e.askedUnwritten[i].SampleTime().Before(e.askedUnwritten[j].SampleTime())
-	})
-	for len(e.askedUnwritten) > 0 {
-		r := e.askedUnwritten[0]
-		key := r.Group + "|" + r.Window
-		if r.SampleTime().After(e.askedLast[key]) {
-			if err := e.history.Append(r); err != nil {
-				e.logf("warn", "写入历史记录失败，稍后重试：%v", err)
-				return
-			}
-			e.askedLast[key] = r.SampleTime()
-		}
-		e.askedUnwritten = e.askedUnwritten[1:]
 	}
 	e.askedUnwritten = nil
 }
