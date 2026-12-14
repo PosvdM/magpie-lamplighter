@@ -2,8 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/PosvdM/magpie-lamplighter/internal/host"
 )
 
 // A window that is not running between slots, as after a restart or once
@@ -43,10 +46,10 @@ func TestIgnitionWaitsForTheNextSlot(t *testing.T) {
 	}
 }
 
-// The daily hours that admit an automatic request run from start_hour to
-// the end of the last slot's tolerance, end_hour plus 10 minutes. Manual
-// ignition is not bound to them.
-func TestDailyHoursAdmitTheLastSlotsTolerance(t *testing.T) {
+// An automatic request is admitted only from a slot to the end of its
+// tolerance, 10 minutes after it, not between slots: the last slot keeps
+// its tolerance after end_hour. Manual ignition is not bound to them.
+func TestRequestsAreAdmittedOnlyWithinASlot(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 22, 5, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, time.Time{}, 100))
 	ctx := context.Background()
@@ -59,7 +62,10 @@ func TestDailyHoursAdmitTheLastSlotsTolerance(t *testing.T) {
 	}{
 		{time.Date(2026, 12, 1, 6, 59, 59, 0, shanghai), false},
 		{time.Date(2026, 12, 1, 7, 0, 0, 0, shanghai), true},
-		{time.Date(2026, 12, 1, 15, 30, 0, 0, shanghai), true},
+		{time.Date(2026, 12, 1, 11, 59, 59, 800000000, shanghai), false},
+		{time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai), true},
+		{time.Date(2026, 12, 1, 12, 10, 1, 0, shanghai), false},
+		{time.Date(2026, 12, 1, 15, 30, 0, 0, shanghai), false},
 		{time.Date(2026, 12, 1, 22, 0, 0, 0, shanghai), true},
 		{time.Date(2026, 12, 1, 22, 10, 0, 0, shanghai), true},
 		{time.Date(2026, 12, 1, 22, 10, 1, 0, shanghai), false},
@@ -99,5 +105,51 @@ func TestDailyHoursAdmitTheLastSlotsTolerance(t *testing.T) {
 	_, day, dayErr := manual(time.Date(2026, 12, 1, 15, 30, 0, 0, shanghai))
 	if nightAuto != 0 || night != 1 || day != 1 || nightErr != dayErr {
 		t.Fatalf("automatic at 23:30 %d; manual at 23:30 %d (%q), at 15:30 %d (%q)", nightAuto, night, nightErr, day, dayErr)
+	}
+}
+
+// An automatic request goes out only within the tolerance of a slot, read
+// right before it is sent: a model list that takes the ignition past
+// 12:10 sends nothing, records no failure and leaves the target for the
+// next slot; so does a refused candidate, whose next one would go out
+// after 12:10.
+func TestRequestAfterTheToleranceIsNotSent(t *testing.T) {
+	ctx := context.Background()
+	start := time.Date(2026, 12, 1, 12, 9, 59, 0, shanghai)
+
+	c := &clock{t: start}
+	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, time.Time{}, 100))
+	cfg := e.config()
+	e.poll(ctx, cfg, c.t, "", false)
+	h.listModels = func() ([]string, error) {
+		c.add(3 * time.Second)
+		return []string{"claude-haiku-4-5-20251001", "claude-3-5-haiku-20241022"}, nil
+	}
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 0 {
+		t.Fatalf("sent at 12:10:02: %+v", h.executed)
+	}
+	ts := e.state.Target("claude:3:claude:main")
+	if ts.ConsecutiveFailures != 0 || ts.RetryAtEpoch != 0 {
+		t.Fatalf("a request not sent is no failure: %+v", ts)
+	}
+	e.refreshTargets(cfg)
+	if view, _ := statusTarget(e, "claude:3:claude:main"); !view.NextDue.Equal(time.Date(2026, 12, 1, 17, 0, 0, 0, shanghai)) {
+		t.Fatalf("next due %v, want 17:00", view.NextDue.In(shanghai))
+	}
+
+	c = &clock{t: start}
+	e, h, _ = newKeptClaudeEngine(t, c, claudeCard("3", c.t, time.Time{}, 100))
+	e.poll(ctx, cfg, c.t, "", false)
+	h.execute = func(req host.ModelRequest) (host.ModelResponse, error) {
+		c.add(2 * time.Second)
+		return host.ModelResponse{}, errors.New("X-Magpie-Account: claude/3's plan doesn't list " + req.Model)
+	}
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 1 {
+		t.Fatalf("the second candidate went out after 12:10: %+v", h.executed)
+	}
+	if ts := e.state.Target("claude:3:claude:main"); ts.ConsecutiveFailures != 0 || ts.RetryAtEpoch != 0 {
+		t.Fatalf("a candidate not sent is no failure: %+v", ts)
 	}
 }

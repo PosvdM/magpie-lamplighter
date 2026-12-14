@@ -517,11 +517,13 @@ func TestIgnitionFallsBackWhenProviderRefusesNewestModel(t *testing.T) {
 			target = candidate
 		}
 	}
-	c.add(23 * time.Hour)
+	// Automatic requests go out only at ignition times: 07:00 and 12:00
+	// the next day.
+	c.add(19 * time.Hour)
 	if model, _, err := e.execute(ctx, cfg, target, false); err != nil || model != "claude-3-5-haiku-20241022" || len(h.executed) != 3 {
 		t.Fatalf("a refused model is skipped for a day: %s %v %+v", model, err, h.executed)
 	}
-	c.add(time.Hour)
+	c.add(5 * time.Hour)
 	if model, _, err := e.execute(ctx, cfg, target, false); err != nil || model != "claude-haiku-4-5-20251001" {
 		t.Fatalf("a refused model is tried again after a day: %s %v", model, err)
 	}

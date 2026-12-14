@@ -235,3 +235,118 @@ func TestSlotsKeepLocalHoursAcrossDST(t *testing.T) {
 		}
 	}
 }
+
+// slotHourCases are the hours of the slots for some settings, as the
+// settings page lists them too (ignitionSlots in internal/web/page.js,
+// whose test page_test.cjs holds the same table).
+var slotHourCases = []struct {
+	start, end int
+	want       []int
+}{
+	{7, 22, []int{7, 12, 17, 22}},
+	{7, 21, []int{7, 12, 17}},
+	{1, 2, []int{1}},
+	{22, 7, []int{22, 27}},
+	{7, 7, []int{7, 12, 17, 22, 27}},
+	{0, 23, []int{0, 5, 10, 15, 20}},
+	{23, 0, []int{23}},
+}
+
+func TestSlotHours(t *testing.T) {
+	for _, c := range slotHourCases {
+		s := schedule()
+		s.Cfg.StartHour, s.Cfg.EndHour = c.start, c.end
+		got := s.SlotHours()
+		if len(got) != len(c.want) {
+			t.Fatalf("%d-%d: %v, want %v", c.start, c.end, got, c.want)
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Fatalf("%d-%d: %v, want %v", c.start, c.end, got, c.want)
+			}
+		}
+	}
+}
+
+// A daylight saving change that skips end_hour does not carry the hours
+// into the next day: 01:00-02:00 on the day New York skips 02:00 has the
+// one slot at 01:00, as every other day.
+func TestSkippedEndHourKeepsTheHours(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip("no time zone database")
+	}
+	s := Schedule{Cfg: schedule().Cfg, Loc: loc}
+	s.Cfg.StartHour, s.Cfg.EndHour = 1, 2
+	day := time.Date(2026, 3, 8, 12, 0, 0, 0, loc)
+	slots := s.Slots(day)
+	if len(slots) != 1 || slots[0].In(loc).Hour() != 1 {
+		t.Fatalf("slots %v", slots)
+	}
+	// The next due time after the slot is the next day's 01:00.
+	got := s.DueAt(&store.TargetState{}, time.Time{}, time.Date(2026, 3, 8, 1, 30, 0, 0, loc)).In(loc)
+	if want := time.Date(2026, 3, 9, 1, 0, 0, 0, loc); !got.Equal(want) {
+		t.Fatalf("due %v, want %v", got, want)
+	}
+	if s.InSlot(time.Date(2026, 3, 8, 6, 0, 0, 0, loc)) || s.InWindow(time.Date(2026, 3, 8, 6, 0, 0, 0, loc)) {
+		t.Fatal("06:00 is outside the hours")
+	}
+}
+
+// A slot whose hour a daylight saving change skips has none that day; the
+// other slots keep their hours. One the change repeats has one slot.
+func TestSkippedSlotHourHasNoSlot(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip("no time zone database")
+	}
+	s := Schedule{Cfg: schedule().Cfg, Loc: loc}
+	s.Cfg.StartHour, s.Cfg.EndHour = 2, 23
+	hours := func(day time.Time) []int {
+		var out []int
+		for _, sl := range s.Slots(day) {
+			out = append(out, sl.In(loc).Hour())
+		}
+		return out
+	}
+	// 2026-03-08: 02:00 does not exist.
+	if got := hours(time.Date(2026, 3, 8, 12, 0, 0, 0, loc)); len(got) != 4 || got[0] != 7 || got[3] != 22 {
+		t.Fatalf("spring forward: %v", got)
+	}
+	// 2026-11-01: 01:00 repeats; 2026-11-01 with start 1 keeps one 01:00.
+	s.Cfg.StartHour, s.Cfg.EndHour = 1, 23
+	if got := hours(time.Date(2026, 11, 1, 12, 0, 0, 0, loc)); len(got) != 5 || got[0] != 1 || got[4] != 21 {
+		t.Fatalf("fall back: %v", got)
+	}
+	// Other days keep every hour.
+	if got := hours(time.Date(2026, 3, 9, 12, 0, 0, 0, loc)); len(got) != 5 || got[0] != 1 {
+		t.Fatalf("next day: %v", got)
+	}
+}
+
+// InSlot holds from a slot to the end of its tolerance, and not just
+// before the slot or after the tolerance.
+func TestInSlot(t *testing.T) {
+	s := schedule()
+	for _, c := range []struct {
+		at   time.Time
+		want bool
+	}{
+		{local(11, 59).Add(59*time.Second + 800*time.Millisecond), false},
+		{local(12, 0), true},
+		{local(12, 10), true},
+		{local(12, 10).Add(time.Second), false},
+		{local(14, 0), false},
+		{local(22, 10), true},
+		{local(22, 11), false},
+	} {
+		if got := s.InSlot(c.at); got != c.want {
+			t.Fatalf("InSlot(%v) = %v", c.at.In(shanghai), got)
+		}
+	}
+	// A slot of the hours that started yesterday.
+	s.Cfg.StartHour, s.Cfg.EndHour = 22, 7
+	if !s.InSlot(nextDay(local(3, 5))) || s.InSlot(nextDay(local(4, 0))) {
+		t.Fatal("overnight slot at 03:00")
+	}
+}

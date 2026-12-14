@@ -49,15 +49,24 @@ const (
 	SlotTolerance = 10 * time.Minute
 )
 
+// endHour is end_hour counted from the start of the day of start_hour:
+// end_hour, or end_hour plus 24 when it is not after start_hour, so that
+// the hours run on into the next day. The hours, not the times they fall
+// at, decide: on a day when a daylight saving change skips end_hour, the
+// hours still end on that day.
+func (s Schedule) endHour() int {
+	if s.Cfg.EndHour <= s.Cfg.StartHour {
+		return s.Cfg.EndHour + 24
+	}
+	return s.Cfg.EndHour
+}
+
 // window returns the ignition window that starts on the local date of day,
-// from start_hour to end_hour. An end_hour not after start_hour carries
-// the end into the next day.
+// from start_hour to end_hour (endHour). An hour a daylight saving change
+// skips falls at the time time.Date gives it, the hour after.
 func (s Schedule) window(day time.Time) (start, end time.Time) {
 	start = time.Date(day.Year(), day.Month(), day.Day(), s.Cfg.StartHour, 0, 0, 0, s.Loc)
-	end = time.Date(day.Year(), day.Month(), day.Day(), s.Cfg.EndHour, 0, 0, 0, s.Loc)
-	if !end.After(start) {
-		end = time.Date(day.Year(), day.Month(), day.Day()+1, s.Cfg.EndHour, 0, 0, 0, s.Loc)
-	}
+	end = time.Date(day.Year(), day.Month(), day.Day(), s.endHour(), 0, 0, 0, s.Loc)
 	return start, end
 }
 
@@ -83,17 +92,35 @@ type slot struct {
 	at, close time.Time
 }
 
-// daySlots returns the slots of the ignition window that starts on the
-// local date of day, in order. Each slot is a wall-clock hour, so a
-// daylight saving change keeps the slots at the same local times.
-func (s Schedule) daySlots(day time.Time) []slot {
-	start, end := s.window(day)
-	var out []slot
+// SlotHours returns the hours of the slots of a day, counted from the
+// start of the day of start_hour: start_hour and every SlotInterval after
+// it, not after end_hour (endHour, plus 24 when the hours run into the
+// next day) and before the next day's start_hour, which starts the next
+// day's slots. An hour of 24 or more is on the next day. The settings
+// page lists the same hours (ignitionSlots in internal/web/page.js).
+func (s Schedule) SlotHours() []int {
+	var out []int
 	step := int(SlotInterval / time.Hour)
-	for hour := s.Cfg.StartHour; ; hour += step {
-		at := time.Date(start.Year(), start.Month(), start.Day(), hour, 0, 0, 0, s.Loc)
-		if at.After(end) || (len(out) > 0 && !at.After(out[len(out)-1].at)) {
-			break
+	for hour := s.Cfg.StartHour; hour <= s.endHour() && hour < s.Cfg.StartHour+24; hour += step {
+		out = append(out, hour)
+	}
+	return out
+}
+
+// daySlots returns the slots of the ignition window that starts on the
+// local date of day, in order: the local wall-clock hours of SlotHours, so
+// a daylight saving change keeps the slots at the same local times. An
+// hour the change skips on that date has no slot; an hour it repeats has
+// one, at the time time.Date gives it.
+func (s Schedule) daySlots(day time.Time) []slot {
+	var out []slot
+	for _, hour := range s.SlotHours() {
+		at := time.Date(day.Year(), day.Month(), day.Day(), hour, 0, 0, 0, s.Loc)
+		if at.Hour() != hour%24 {
+			continue
+		}
+		if len(out) > 0 && !at.After(out[len(out)-1].at) {
+			continue
 		}
 		out = append(out, slot{at: at, close: at.Add(SlotTolerance)})
 	}
@@ -178,12 +205,28 @@ func epoch(t time.Time) float64 {
 }
 
 // InWindow reports whether now lies within the daily ignition hours, from
-// start_hour to end_hour plus SlotTolerance. An automatic ignition starts
-// only within the tolerance of a slot (DueAt); the hours bound the
-// requests of a round that runs on, with candidate models and retries.
+// start_hour to end_hour plus SlotTolerance.
 func (s Schedule) InWindow(now time.Time) bool {
 	localNow, start, end := s.bounds(now)
 	return !localNow.Before(start) && !localNow.After(end)
+}
+
+// InSlot reports whether now lies within the tolerance of a slot: from the
+// slot to SlotTolerance after it, both included. An automatic ignition
+// sends a request only then, checked right before each request goes out
+// (the engine's admit), after the model list and a refused candidate too.
+func (s Schedule) InSlot(now time.Time) bool {
+	local := now.In(s.Loc)
+	// A slot of the hours that started yesterday can fall today.
+	for offset := -1; offset <= 0; offset++ {
+		day := time.Date(local.Year(), local.Month(), local.Day()+offset, 12, 0, 0, 0, s.Loc)
+		for _, sl := range s.daySlots(day) {
+			if !now.Before(sl.at) && !now.After(sl.close) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // HeldUntil returns the end of the post-success hold or of the retry delay,

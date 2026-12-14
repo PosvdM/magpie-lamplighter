@@ -582,6 +582,14 @@ test("the ignition note lists the slots of the day", () => {
   assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 7, end_hour: 21 })), [7, 12, 17]);
   assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 20, end_hour: 2 })), [20, 1]);
   assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 0, end_hour: 0 })), [0, 5, 10, 15, 20]);
+  // The table of TestSlotHours in internal/ignite/slots_test.go: the
+  // engine's hours (an hour of 24 or more is on the next day).
+  for (const [start, end, want] of [
+    [7, 22, [7, 12, 17, 22]], [7, 21, [7, 12, 17]], [1, 2, [1]], [22, 7, [22, 27]],
+    [7, 7, [7, 12, 17, 22, 27]], [0, 23, [0, 5, 10, 15, 20]], [23, 0, [23]]
+  ]) {
+    assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: start, end_hour: end })), want.map((h) => h % 24), start + "-" + end);
+  }
 });
 
 // The ignition times under the hours follow the fields as typed, with the

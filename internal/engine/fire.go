@@ -440,6 +440,12 @@ func (e *Engine) performDue(ctx context.Context, cfg config.Config) bool {
 // qualifying before its next request; see mayIgnite.
 var errIgnitionWithdrawn = errors.New("点火条件已不满足，未发送的请求已放弃")
 
+// errSlotClosed ends an automatic ignition whose next request would go out
+// outside the tolerance of a slot (ignite.Schedule.InSlot), as after a
+// slow model list or a refused candidate: the target waits for the next
+// slot. It is errIgnitionWithdrawn, no failure.
+var errSlotClosed = fmt.Errorf("%w：已过这个点火时刻的 10 分钟容差，等下一个点火时刻", errIgnitionWithdrawn)
+
 // mayIgnite reports whether an automatic ignition of t may start. See
 // mayIgniteLocked.
 func (e *Engine) mayIgnite(t target) bool {
@@ -452,13 +458,16 @@ func (e *Engine) mayIgnite(t target) bool {
 // next request under the current settings. The caller holds mu. The
 // settings are read again for every request: a round runs for minutes with
 // candidate models and confirmations, and the user can turn ignition off
-// meanwhile. The target must still qualify: ignition.enabled, the daily
-// ignition hours, a loaded account, ignitionTarget, which includes
+// meanwhile. The target must still qualify: ignition.enabled, the
+// tolerance of a slot (ignite.Schedule.InSlot: a request goes out from a
+// slot to 10 minutes after it, not before the slot nor after the
+// tolerance, however long the model list or a refused candidate took), a
+// loaded account, ignitionTarget, which includes
 // monitoring and ignition of its provider and the quota group, and no
 // reason to wait for Magpie (keptHeldLocked).
 func (e *Engine) mayIgniteLocked(t target) bool {
 	cfg := e.cfg
-	if !cfg.Ignition.Enabled || !e.schedule(cfg).InWindow(e.now()) {
+	if !cfg.Ignition.Enabled || !e.schedule(cfg).InSlot(e.now()) {
 		return false
 	}
 	group := e.groups[t.group.Key]
