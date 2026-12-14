@@ -1348,6 +1348,9 @@ test("manual ignition failures show no retry, and credential pauses no end time"
   view = ctx.eventView(event("ignite_failed", 0, { label: "GPT", params: { retry_seconds: "900", retry_at: "2026-11-17T09:00:00Z", error: "x" } }));
   assert.equal(view.detail, "ev_retry_slot(11-17T09:00|x)");
   assert.equal(view.tip, "ev_retry_slot(11-17T09:00|x)");
+  // No slot found for the retry.
+  view = ctx.eventView(event("ignite_failed", 0, { label: "GPT", params: { retry_seconds: "900", retry_unknown: "1", error: "x" } }));
+  assert.match(view.detail, /^ev_retry_unknown\(/);
   assert.equal(ctx.eventView(event("ignite_failed", 0, { label: "GPT", detail: "点火失败：x" })).detail, "点火失败：x");
 
   const paused = (params) => ctx.eventView(event("ignite_paused", 0, { level: "error", label: "Gemini", params }));
