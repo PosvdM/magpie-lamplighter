@@ -585,3 +585,18 @@ func TestKeptAgyWindowsWithoutReadingTime(t *testing.T) {
 		t.Fatalf("kept %+v, %v; log %s", got, err, logged.String())
 	}
 }
+
+// The history knows a window of a Claude group other than the main one by
+// its ID alone once the group shows no windows (providers.WindowKind,
+// providers.WindowLabel): the same kind and label as claudeKept gives it.
+func TestClaudeWindowsAreKnownByID(t *testing.T) {
+	for name, k := range claudeKept {
+		if k.group == "claude:main" {
+			continue
+		}
+		w := quota.Window{ID: k.id, Label: k.label, Period: k.period}
+		if providers.WindowKind(k.id) != quota.Kind(w) || providers.WindowLabel(k.id) != k.label {
+			t.Errorf("%s: kind %q, label %q", name, providers.WindowKind(k.id), providers.WindowLabel(k.id))
+		}
+	}
+}

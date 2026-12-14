@@ -3137,10 +3137,36 @@ test("an account Magpie cannot read keeps its row in its label, out of the total
   // Alone in its label, the account has its own row, still not inactive.
   const alone = make({ accounts: accounts("unreadable").slice(1), group_order: [] }, both.slice(1)).chartRows();
   assert.deepEqual(plain(alone.map((r) => [r.group, !!r.inactive, r.unread, !!r.children])), [["claude:2:main", false, "unreadable", false]]);
-  // Without its history in the range it is still listed.
-  const empty = make({ accounts: accounts("unreadable").slice(1), group_order: [] },
-    [series("claude:2:main", "Claude#b", "2", [[now - 30 * H, 80, 0]])]).chartRows();
-  assert.equal(empty.length, 1);
+  // Without its history in the range it is still listed: the history
+  // gives its series with the sample before the range within a day, or
+  // without points.
+  const lead = make({ accounts: accounts("unreadable").slice(1), group_order: [] },
+    [series("claude:2:main", "Claude#b", "2", [[now - 20 * H, 80, 0]])]).chartRows();
+  assert.deepEqual(plain(lead.map((r) => [r.group, r.unread, r.last])), [["claude:2:main", "unreadable", 80]]);
+  const none = make({ accounts: accounts("unreadable").slice(1), group_order: [] }, [series("claude:2:main", "Claude#b", "2", [])]).chartRows();
+  assert.deepEqual(plain(none.map((r) => [r.group, r.unread, r.last, r.lastAt])), [["claude:2:main", "unreadable", null, null]]);
+  // An empty series of a readable window that no longer shows is not.
+  assert.equal(make({ accounts: accounts("unreadable").slice(0, 1), group_order: [] },
+    [both[0], series("claude:1:other", "Claude#a", "1", [])]).chartRows().length, 1);
+
+  // With the other account, it stays in the total without samples.
+  const pair = make({ accounts: accounts("sign_in"), group_order: [] }, [both[0], series("claude:2:main", "Claude#b", "2", [])]).chartRows();
+  assert.equal(pair.length, 1);
+  assert.deepEqual(plain(pair[0].children.map((c) => [c.group, c.unread])), [["claude:1:main", ""], ["claude:2:main", "sign_in"]]);
+  assert.deepEqual(plain(pair[0].counted.map((c) => c.group)), ["claude:1:main"]);
+
+  // Neither account can be read: one total of both, without a value.
+  const unreadBoth = accounts("sign_in");
+  unreadBoth[0].unread = "sign_in";
+  Object.assign(unreadBoth[0].groups[0], { unread: true, windows: [] });
+  const ctx2 = make({ accounts: unreadBoth, group_order: [] }, [series("claude:1:main", "Claude#a", "1", [[now - 20 * H, 62, 0]]), series("claude:2:main", "Claude#b", "2", [])]);
+  const pooledBoth = ctx2.chartRows();
+  assert.equal(pooledBoth.length, 1);
+  const t = pooledBoth[0];
+  assert.deepEqual(plain([t.unread, t.last, t.lastAt, t.counted.length, t.children.map((c) => c.group), t.name]),
+    ["sign_in", null, now - 20 * H, 0, ["claude:1:main", "claude:2:main"], "Claude"]);
+  assert.equal(ctx2.ended(t), true);
+  assert.equal(ctx2.rowAt(t, now - 60, 1050), null);
 });
 
 // ---- Page state kept in the config ----
@@ -4280,6 +4306,30 @@ test("hiding the detail row while masked and remembering selects the first row s
   assert.deepEqual(writes, []);
 });
 
+test("a total counts only the accounts Magpie can read, and one of accounts it cannot read has no count", () => {
+  const { ctx, nodes, texts, draw } = hiddenChartContext();
+  const unread = (account) => {
+    account.unread = "unreadable";
+    account.groups.filter((g) => g.source_label === "Claude / GPT").forEach((g) => { g.unread = true; g.windows = []; });
+  };
+  const counts = () => texts(nodes.chart).filter((t) => /^×/.test(t.textContent)).map((t) => t.textContent);
+  unread(ctx.status.accounts[1]);
+  ctx.chartSelected = "group:antigravity|Claude / GPT";
+  draw();
+  assert.deepEqual(counts(), ["×1"]);
+  assert.match(nodes["chart-detail-head"].textContent, /pooled_note 1/);
+
+  // Neither account can be read: one total without a value or a count.
+  unread(ctx.status.accounts[0]);
+  draw();
+  assert.equal(ctx.chartSelected, "group:antigravity|Claude / GPT");
+  assert.deepEqual(counts(), []);
+  assert.match(nodes["chart-detail-head"].textContent, /pooled_unread_note 2/);
+  // It shows as its accounts do: its last value, no pace.
+  assert.match(nodes["chart-detail-head"].textContent, /stat_last/);
+  assert.doesNotMatch(nodes["chart-detail-head"].textContent, /stat_pace/);
+});
+
 test("a remembered expanded total shown again is drawn expanded", async () => {
   const { ctx, nodes, texts, draw, writes } = hiddenChartContext();
   ctx.status.config = { hidden_groups: ["antigravity|Claude / GPT"] };
@@ -4659,6 +4709,15 @@ test("a target whose ignition waits for Magpie says why", () => {
   assert.deepEqual(plain(ctx.targetStatus({ held: "reset_unknown", consecutive_failures: 0 })),
     { kind: "muted", text: "held_reset_unknown", title: "held_reset_unknown_note" });
   assert.equal(ctx.targetStatus({ consecutive_failures: 0 }).text, "normal");
+});
+
+test("a target paused while Magpie cannot read the account says so over earlier failures", () => {
+  const ctx = context(["targetStatus"], { translate: (key) => key, parseTime: (v) => (v ? new Date(v) : null), fmtDateTime: String });
+  assert.deepEqual(plain(ctx.targetStatus({ unread: "sign_in", unread_reason: "sign in again in magpie", consecutive_failures: 1, last_error: "HTTP 500" })),
+    { kind: "muted", text: "paused_sign_in", title: "sign in again in magpie · paused_sign_in_note" });
+  assert.equal(ctx.targetStatus({ unread: "unreadable", consecutive_failures: 3, circuit_until: "2026-12-01T12:00:00Z" }).text, "paused_unreadable");
+  // Readable again: the failures show.
+  assert.equal(ctx.targetStatus({ consecutive_failures: 1, last_error: "HTTP 500" }).text, "failures");
 });
 
 test("an agy-cli account Magpie reads only when asked shows its reading, says when it has none, and its refresh says what it costs", () => {

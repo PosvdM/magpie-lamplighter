@@ -19,6 +19,23 @@ const FableGroupKey = "claude:" + quota.WindowFable
 // headers Magpie's gateway writes on a Claude response come from the limits
 // it keeps for the account, which may be those of a window another request
 // started.
+// claudeWindows holds the labels of the windows of Claude's groups other
+// than the main one, by ID, as claudeKept in internal/magpie/kept.go names
+// them; all are 7-day windows. The history knows them by ID once a group
+// shows no windows, as while Magpie cannot read the account (WindowKind,
+// WindowLabel).
+var claudeWindows = map[string]string{
+	"seven-day-opus":   "7 Day Opus",
+	"seven-day-sonnet": "7 Day Sonnet",
+	quota.WindowFable:  quota.LabelFable,
+}
+
+// WindowLabel returns the label of a window known by its ID alone, one of
+// claudeWindows, and "" for another ID.
+func WindowLabel(id string) string {
+	return claudeWindows[id]
+}
+
 var claude = &Provider{
 	ID:      "claude",
 	Title:   "Claude",

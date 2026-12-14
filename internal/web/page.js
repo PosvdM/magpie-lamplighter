@@ -356,7 +356,7 @@
       overview_aria: "各额度剩余百分比总览",
       ignition_lane: "点火", lane_ok: "{0} 成功", lane_failed: " · {0} 失败",
       total: "合计", total_suffix: " 合计", estimated_suffix: "（估算）", more_accounts: "　… 另 {0} 个账号",
-      pooled_note: "{0} 个账号合计",
+      pooled_note: "{0} 个账号合计", pooled_unread_note: "{0} 个账号都读不到额度",
       stat_total: "合计", stat_current: "当前", stat_pace: "匀速", stat_diff: "差值", stat_to_reset: "距重置",
       projected_5h: "按当前速度", projected_7d: "按本周期日均",
       legend_projection_5h: "按当前速度的延长线", legend_projection_7d: "按本周期日均的延长线", legend_hatch: "无数据或尚未到来",
@@ -567,7 +567,7 @@
       overview_aria: "Remaining quota overview",
       ignition_lane: "Ignition", lane_ok: "{0} succeeded", lane_failed: " · {0} failed",
       total: "Total", total_suffix: " total", estimated_suffix: " (estimated)", more_accounts: "　… {0} more accounts",
-      pooled_note: "Total of {0} accounts",
+      pooled_note: "Total of {0} accounts", pooled_unread_note: "Magpie cannot read any of the {0} accounts",
       stat_total: "Total", stat_current: "Now", stat_pace: "Even pace", stat_diff: "Difference", stat_to_reset: "Until reset",
       projected_5h: "At the current rate", projected_7d: "At this cycle's daily average",
       legend_projection_5h: "Projection at the current rate", legend_projection_7d: "Projection at this cycle's daily average", legend_hatch: "No data, or not yet",
@@ -1687,14 +1687,15 @@
       var blocked = t.blocked_window === "5h" || t.blocked_window === "7d" ? tr("blocked_" + t.blocked_window) : tr("blocked_other", t.blocked_window);
       return { kind: "muted", text: blocked, title: until ? tr("blocked_until", fmtDateTime(until)) : tr("blocked_wait") };
     }
-    var circuit = parseTime(t.circuit_until);
-    if (circuit) return { kind: "failure", text: tr("paused_until", fmtDateTime(circuit)), title: t.circuit_reason };
-    if (t.consecutive_failures > 0) return { kind: "warning", text: tr("failures", t.consecutive_failures), title: t.last_error };
-    // A group kept without windows while Magpie cannot read the account.
+    // A group kept without windows while Magpie cannot read the account:
+    // its ignition waits for that, whatever failures came before.
     if (t.unread === "unreadable" || t.unread === "sign_in") {
       var note = tr(t.unread === "sign_in" ? "paused_sign_in_note" : "paused_unread_note");
       return { kind: "muted", text: tr("paused_" + t.unread), title: t.unread_reason ? t.unread_reason + " · " + note : note };
     }
+    var circuit = parseTime(t.circuit_until);
+    if (circuit) return { kind: "failure", text: tr("paused_until", fmtDateTime(circuit)), title: t.circuit_reason };
+    if (t.consecutive_failures > 0) return { kind: "warning", text: tr("failures", t.consecutive_failures), title: t.last_error };
     if (t.held === "unread" || t.held === "reset_unknown") return { kind: "muted", text: tr("held_" + t.held), title: tr("held_" + t.held + "_note") };
     if (t.rolling) return { kind: "muted", text: tr("rolling") };
     if (t.usage_withheld) return { kind: "success", text: tr("normal"), title: tr("withheld_due") };
@@ -3026,7 +3027,11 @@
   // unread) keeps its place among the label's accounts, with its name. It
   // has no data after its last sample, like an inactive window, and is
   // left out of the total, its projection and its even pace; a label with
-  // one other account still shows a total that expands into both.
+  // one other account still shows a total that expands into both. The
+  // history gives such a window its series also when no sample falls in
+  // the range, with the sample before it or no point at all. A label
+  // whose accounts Magpie cannot read at all, more than one, keeps a total
+  // row too, without a value, that expands into them.
   //
   // Quota groups of hiddenGroups get no rows, so they count in no total
   // and not in "lowest first". A series without a current account is left
@@ -3061,7 +3066,7 @@
     // A window the status reports without samples in the history, such as
     // one not queried within the range, still gets its row, with the current
     // reading and no data on the time axis.
-    var series = history.series.filter(function (s) { return s.points && s.points.length; });
+    var series = history.series.filter(function (s) { return s.points && (s.points.length || unreadOf[s.group]); });
     series.forEach(function (s) { seen[s.group + "|" + s.window] = true; });
     history.series.forEach(function (s) { if (!seen[s.group + "|" + s.window]) seen[s.group + "|" + s.window] = s; });
     series = series.concat(current.filter(function (s) { return seen[s.group + "|" + s.window] !== true; }).map(function (s) {
@@ -3093,7 +3098,7 @@
         total: { name: total.name + extra, prefix: total.prefix, short: total.short },
         sub: meta ? meta.email : emailOf[s.auth_index] || s.auth_index || "", group: s.group, inactive: !meta && !unread, unread: unread, lastAt: lastPoint ? lastPoint[0] : null,
         points: points, floor: cycleFloor(points), samples: s.points, sampleFloor: cycleFloor(s.points), resets: resets,
-        reset: meta ? meta.reset : null, weight: meta ? meta.weight : 1, last: lastPoint ? lastPoint[1] : meta.remaining,
+        reset: meta ? meta.reset : null, weight: meta ? meta.weight : 1, last: lastPoint ? lastPoint[1] : meta ? meta.remaining : null,
         account: account === undefined ? status.accounts.length + seq : account, seq: seq,
         // No current account: the name, often the internal group key, is
         // sensitive as a whole.
@@ -3112,15 +3117,15 @@
       var rank = groupOrder.indexOf(kids[0].source);
       if (rank < 0) rank = groupOrder.length + index;
       var first = (shown.length ? shown : gone).reduce(function (min, k) { return Math.min(min, k.account); }, Infinity);
-      var main = shown.length === 1 ? shown[0] : live.length ? pooledRow(id, live, limit, unread) : null;
-      // Without an account to total, the accounts Magpie cannot read get
-      // rows of their own.
-      if (!main) gone = unread.concat(gone);
+      var main = shown.length === 1 ? shown[0] : shown.length ? pooledRow(id, live, limit, unread) : null;
       return { main: main, gone: gone, account: first, rank: rank };
     });
+    // "lowest first" puts the rows without a value, such as a total of
+    // accounts Magpie cannot read, after those with one.
+    var valued = function (u) { return !!u.main && u.main.last != null; };
     units.sort(function (a, b) {
-      if (lowFirst && (a.main || b.main)) {
-        if (!a.main || !b.main) return a.main ? -1 : 1;
+      if (lowFirst && (valued(a) || valued(b))) {
+        if (!valued(a) || !valued(b)) return valued(a) ? -1 : 1;
         if (a.main.last !== b.main.last) return a.main.last - b.main.last;
       }
       return (a.account - b.account) || (a.rank - b.rank);
@@ -3135,8 +3140,11 @@
 
   // The total of the active accounts of a label. unread, the accounts
   // Magpie cannot read, are among its children, but not in the total
-  // (counted).
+  // (counted). Without active accounts the row has no value and is marked
+  // unread, "sign_in" when every account has to be signed in again, so
+  // that it shows as their rows do (ended).
   function pooledRow(id, kids, limit, unread) {
+    unread = unread || [];
     // The next reset of the accounts; a reset that has passed, of a window
     // not opened again or not queried since, is not the next one.
     var now = Date.now() / 1000;
@@ -3144,12 +3152,19 @@
     var weights = kids.reduce(function (sum, k) { return sum + k.weight; }, 0);
     // The title of the total, as groupName gives it for the label the
     // accounts share; an account that names its service decides.
-    var title = (kids.filter(function (k) { return k.total.prefix; })[0] || kids[0]).total;
-    return { id: "group:" + id, name: title.name, prefix: title.prefix, short: title.short, children: kids.concat(unread || []), counted: kids,
+    var named = kids.length ? kids : unread;
+    var title = (named.filter(function (k) { return k.total.prefix; })[0] || named[0]).total;
+    var row = { id: "group:" + id, name: title.name, prefix: title.prefix, short: title.short, children: kids.concat(unread), counted: kids,
       points: pooled(kids, limit, "points"), floor: pooled(kids, limit, "floor"),
       sampleFloor: pooledSamples(kids),
-      last: kids.reduce(function (sum, k) { return sum + k.weight * k.last; }, 0) / weights,
-      reset: resets.length ? Math.min.apply(null, resets) : null, groups: kids.map(function (k) { return k.group; }) };
+      last: weights ? kids.reduce(function (sum, k) { return sum + k.weight * k.last; }, 0) / weights : null,
+      reset: resets.length ? Math.min.apply(null, resets) : null, groups: named.map(function (k) { return k.group; }) };
+    if (!kids.length) {
+      row.unread = unread.every(function (k) { return k.unread === "sign_in"; }) ? "sign_in" : "unreadable";
+      var times = unread.map(function (k) { return k.lastAt; }).filter(function (t) { return t != null; });
+      row.lastAt = times.length ? Math.max.apply(null, times) : null;
+    }
+    return row;
   }
 
   function findRow(rows, id) {
@@ -3268,7 +3283,7 @@
   // sample, and the rest is hatched as missing data.
   function drawBand(root, g, row, y0, limit) {
     var cursor = g.from, points = row.floor, inactive = ended(row);
-    runs(points, limit, inactive ? points[points.length - 1][0] : g.now).forEach(function (run) {
+    runs(points, limit, inactive && points.length ? points[points.length - 1][0] : g.now).forEach(function (run) {
       if (run.start > cursor + limit) hatchRect(root, g, cursor, run.start, y0, LANE);
       cursor = run.end;
       var segments = [];
@@ -3351,7 +3366,9 @@
       // Row names are semibold (.row-name in page.css); a pooled row keeps
       // room for its account count after the name.
       var size = f.depth ? 12 : 13, measure = function (text) { return textWidth(text, size, 600); };
-      var count = r.children ? "×" + r.children.length : "", countW = count ? textWidth(count, 11, 400) + 6 : 0;
+      // The accounts in the total; none for a total of accounts Magpie
+      // cannot read.
+      var count = r.children && counted(r).length ? "×" + counted(r).length : "", countW = count ? textWidth(count, 11, 400) + 6 : 0;
       var room = g.labelW - nameX - 6 - countW;
       var name = f.depth ? fitName(r.sub, "", room, "", measure) : fitName(r.name, r.prefix, room, r.short, measure);
       root.appendChild(svgSensitive(svgText({ x: nameX, y: y0 + 15, "font-size": f.depth ? 12 : 13, "font-weight": f.depth ? 400 : 600,
@@ -3886,11 +3903,11 @@
     head.appendChild(el("span", { class: "detail-name" }, (row.orphan ? [el("span", { class: SENSITIVE, text: row.name })] : maskedNodes(row.name)).concat([" · " + translate(historyWindow === "5h" ? "quota_5h" : "quota_7d")])));
     if (row.inactive) head.appendChild(badge("muted", translate("inactive")));
     if (row.unread) head.appendChild(badge(row.unread === "sign_in" ? "failure" : "muted", translate("unread_" + row.unread)));
-    head.appendChild(el("span", { class: "muted" + (group ? "" : " " + SENSITIVE), text: group ? translate("pooled_note", row.children.length) : row.sub }));
+    head.appendChild(el("span", { class: "muted" + (group ? "" : " " + SENSITIVE), text: group ? (counted(row).length ? translate("pooled_note", counted(row).length) : translate("pooled_unread_note", row.children.length)) : row.sub }));
     head.appendChild(el("span", { class: "detail-tools" }, [maskButton(), snapshotButton("snapshot_detail", function () { return [$("chart-detail-wrap")]; })]));
     if (ended(row)) {
       head.appendChild(el("span", { class: "detail-stat" }, [document.createTextNode(translate("stat_last")),
-        el("strong", { text: pct(row.last) + " · " + fmtDateTime(unixDate(row.lastAt)) })]));
+        el("strong", { text: pct(row.last) + (row.lastAt != null ? " · " + fmtDateTime(unixDate(row.lastAt)) : "") })]));
     }
     // The difference from the even pace: green with more left than the pace
     // leaves, red with less.

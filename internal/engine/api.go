@@ -815,8 +815,10 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	dataDir := e.dataDir
 	labels := map[string]GroupView{}
 	withheld := map[string]bool{}
+	unread := map[string]bool{}
 	for key, group := range e.groups {
 		withheld[key] = group.withheld
+		unread[key] = group.unread
 		labels[key] = GroupView{Key: key, Provider: group.Provider, AuthIndex: group.AuthIndex, SourceLabel: group.SourceLabel, Label: group.Label, Windows: append([]WindowView(nil), group.Windows...)}
 	}
 	e.mu.Unlock()
@@ -854,6 +856,43 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	resetEvents := map[string][][2]int64{}
 	knownReset := window.KnownReset
 	previousReset := map[string]int64{}
+	// newSeries starts the series of record's window, with the sample
+	// before the span as its first point.
+	newSeries := func(record store.Record) *Series {
+		key := record.Group + "|" + record.Window
+		// Windows no longer reported are known by their ID.
+		kind := quota.Kind(quota.Window{ID: record.Window})
+		if kind == "" {
+			kind = providers.WindowKind(record.Window)
+		}
+		s := &Series{Group: record.Group, Window: record.Window, WindowLabel: record.Window, Kind: kind, Points: [][3]float64{}}
+		if label := providers.WindowLabel(record.Window); label != "" {
+			s.WindowLabel = quota.ShortLabel(label)
+		} else if kind != "" {
+			s.WindowLabel = kind
+		}
+		if group, ok := labels[record.Group]; ok {
+			s.Label = group.Label
+			s.SourceLabel = group.SourceLabel
+			s.Provider = group.Provider
+			s.AuthIndex = group.AuthIndex
+			for _, w := range group.Windows {
+				if w.ID == record.Window {
+					s.WindowLabel = quota.ShortLabel(w.Label)
+					s.Kind = quota.Kind(w.Window)
+				}
+			}
+		} else {
+			s.Label = record.Group
+			s.SourceLabel = record.Group
+		}
+		if lead, ok := before[key]; ok {
+			s.Points = append(s.Points, lead)
+		}
+		series[key] = s
+		order = append(order, key)
+		return s
+	}
 	visit := func(record store.Record) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -901,35 +940,7 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		}
 		s, ok := series[key]
 		if !ok {
-			// Windows no longer reported are known by their ID.
-			kind := quota.Kind(quota.Window{ID: record.Window})
-			if kind == "" {
-				kind = providers.WindowKind(record.Window)
-			}
-			s = &Series{Group: record.Group, Window: record.Window, WindowLabel: record.Window, Kind: kind}
-			if kind != "" {
-				s.WindowLabel = kind
-			}
-			if group, ok := labels[record.Group]; ok {
-				s.Label = group.Label
-				s.SourceLabel = group.SourceLabel
-				s.Provider = group.Provider
-				s.AuthIndex = group.AuthIndex
-				for _, w := range group.Windows {
-					if w.ID == record.Window {
-						s.WindowLabel = quota.ShortLabel(w.Label)
-						s.Kind = quota.Kind(w.Window)
-					}
-				}
-			} else {
-				s.Label = record.Group
-				s.SourceLabel = record.Group
-			}
-			if lead, ok := before[key]; ok {
-				s.Points = append(s.Points, lead)
-			}
-			series[key] = s
-			order = append(order, key)
+			s = newSeries(record)
 		}
 		// The sample before the span stays its own point.
 		if resp.Bucket > 0 && len(s.Points) > 0 {
@@ -951,6 +962,23 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	for _, record := range records {
 		if err := visit(record); err != nil {
 			return resp, err
+		}
+	}
+	if !bounded {
+		// A group kept without windows while Magpie cannot read the
+		// account keeps its rows in the chart, in its label's total, also
+		// when no sample of it falls in the span: each window it has in
+		// the history gets a series, whose only point is the sample
+		// before the span within historyLead, or none.
+		var keys []string
+		for key, record := range window.Before {
+			if series[key] == nil && record.Kind == "s" && unread[record.Group] {
+				keys = append(keys, key)
+			}
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			newSeries(window.Before[key])
 		}
 	}
 	filter := kind == quota.KindFiveHour || kind == quota.KindSevenDay

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -458,5 +459,65 @@ func TestManualConfirmationLeavesTheCredential(t *testing.T) {
 	e.pollKept(ctx)
 	if len(eventsOf(e, "credential_invalid")) != 1 {
 		t.Fatal("the tracked reading did not report the problem")
+	}
+}
+
+// The history of an account Magpie cannot read, with no sample in the
+// range: each window of its kept groups still has a series, of the kind
+// and label its ID tells (Opus a 7-day window of its own), whose only
+// point is the sample before the range within a day, or none. The MCP
+// tools' window=7d keeps the Opus samples of the group without windows.
+func TestUnreadGroupsKeepTheirHistorySeries(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
+	card := claudeCard("3", c.t, c.t.Add(5*time.Hour), 40)
+	card.Groups = append(card.Groups, quota.RawGroup{Key: "claude:seven-day-opus", SourceLabel: "Claude", Windows: []quota.Window{
+		{ID: "seven-day-opus", Label: "7 Day Opus", Remaining: 60, Reset: c.t.Add(48 * time.Hour), Period: quota.SevenDays}}})
+	e, h, _ := newKeptClaudeEngine(t, c, card)
+	ctx := context.Background()
+	e.poll(ctx, e.config(), c.t, "", false)
+	e.flushSamples(c.t, true)
+	h.kept = []host.KeptQuota{{Pin: "3", Unreadable: true, Reason: "Claude Code's /usage failed"}}
+	c.add(time.Minute)
+	e.pollKept(ctx)
+
+	opus := "claude:3:claude:seven-day-opus"
+	describe := func(resp HistoryResponse) map[string]string {
+		out := map[string]string{}
+		for _, s := range resp.Series {
+			out[s.Group+"|"+s.Window] = s.Kind + "|" + s.WindowLabel + "|" + s.SourceLabel + "|" + strconv.Itoa(len(s.Points))
+		}
+		return out
+	}
+	// 10 hours later, the samples are before the 6-hour range: lead points.
+	c.add(10 * time.Hour)
+	resp, err := e.History(6*time.Hour, "7d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := describe(resp); len(got) != 2 || got[claudeMain+"|seven-day"] != "7d|7d|Claude|1" || got[opus+"|seven-day-opus"] != "7d|7 Day Opus|Claude|1" {
+		t.Fatalf("7d series %v", got)
+	}
+	if resp, _ = e.History(6*time.Hour, "5h"); describe(resp)[claudeMain+"|five-hour"] != "5h|5h|Claude|1" || len(resp.Series) != 1 {
+		t.Fatalf("5h series %v", describe(resp))
+	}
+	// Two days later, older than the lead: series without points.
+	c.add(38 * time.Hour)
+	resp, _ = e.History(6*time.Hour, "7d")
+	if got := describe(resp); len(got) != 2 || got[opus+"|seven-day-opus"] != "7d|7 Day Opus|Claude|0" {
+		t.Fatalf("7d series %v", got)
+	}
+	raw, _ := json.Marshal(resp.Series)
+	if strings.Contains(string(raw), `"points":null`) {
+		t.Fatalf("series %s", raw)
+	}
+
+	// The MCP tools' 7-day history has the Opus window.
+	e.running, e.lastPoll = true, c.t
+	out, err := NewMCPBackend(e).CallTool(ctx, "get_quota_history", map[string]string{"provider": "claude", "window": "7d", "range": "4d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := json.Marshal(out); !strings.Contains(string(raw), "seven-day-opus") {
+		t.Fatalf("history %s", raw)
 	}
 }
