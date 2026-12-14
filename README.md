@@ -6,7 +6,7 @@
 
 > 当他点燃路灯时，就像他又创造了一颗星星，或者一朵花——《小王子》
 
-Lamplighter（点灯人）是 [Magpie](https://github.com/yetone/magpie) 的插件，npm 包名为 `magpie-lamplighter`，在 Magpie 中显示为 **Lamplighter**。它监控 Magpie 中 ChatGPT（Codex）和 Claude 订阅账号的额度，通过 [Bark](https://github.com/Finb/Bark) 或通用 webhook 推送提醒，并在 5 小时额度窗口重置后经 Magpie 发送一个极小的请求，让下一个窗口立即开始计时；Antigravity 账号显示 Magpie 已有的额度读数，并且可以点火。编码 Agent 可以通过 MCP 查询额度。
+Lamplighter（点灯人）是 [Magpie](https://github.com/yetone/magpie) 的插件，npm 包名为 `magpie-lamplighter`，在 Magpie 中显示为 **Lamplighter**。它监控 Magpie 中 ChatGPT（Codex）和 Claude 订阅账号的额度，通过 [Bark](https://github.com/Finb/Bark) 或通用 webhook 推送提醒，并在每天固定的点火时刻经 Magpie 向每个账号发送一个极小的请求，让 5 小时额度窗口连续滚动（窗口已在计时时，这个请求不改变它）；Antigravity 账号显示 Magpie 已有的额度读数，并且可以点火。编码 Agent 可以通过 MCP 查询额度。
 
 ![管理页面：各账号额度和自动点火计划](./docs/images/overview.png)
 
@@ -94,7 +94,7 @@ Lamplighter 原先是 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI
 
 ## 自动点火
 
-5 小时额度窗口从重置后的第一个请求开始计时，重置后没人使用时窗口不会开始。自动点火默认关闭；开启后，Lamplighter 按“设置”视图中的时区，默认每天在 `07:00`、`12:00`、`17:00`、`22:00` 向每个要点火的账号发一次点火请求，不管 5 小时窗口这时是否在计时：窗口已在计时时，这个请求不改变它的重置时间，代价只是一个很小的请求；窗口没在计时时，它开始一个新窗口。请求在时刻后 3 秒发出；窗口在时刻之后 10 分钟内重置时（例如上一个时刻点出的窗口），在重置后 3 秒发出。一个时刻成功一次就结束，重启后也不重复。时刻之后 10 分钟内没点上（例如 Lamplighter 没在运行、Magpie 读不到 Claude 账号），就等下一个时刻，不补点。第一个时刻和最后一个时刻可以修改，设置页列出由它们算出的点火时刻；夏令时跳过的钟点当天没有这个时刻，见[配置文档](./docs/configuration.md#自动点火)。
+5 小时额度窗口从重置后的第一个请求开始计时，重置后没人使用时窗口不会开始。自动点火默认关闭；开启后，Lamplighter 按“设置”视图中的时区，默认每天在 `07:00`、`12:00`、`17:00`、`22:00` 向每个要点火的账号发一次点火请求，不管 5 小时窗口这时是否在计时：窗口已在计时时，这个请求不改变它的重置时间，代价只是一个很小的请求；窗口没在计时时，它开始一个新窗口。请求在时刻后 3 秒发出；窗口在时刻之后约 9 分钟内重置时（例如上一个时刻点出的窗口），在重置后 3 秒发出。一个时刻成功一次就结束，重启后也不重复。时刻之后 10 分钟内没点上（例如 Lamplighter 没在运行、Magpie 读不到 Claude 账号），就等下一个时刻，不补点。第一个时刻和最后一个时刻可以修改，设置页列出由它们算出的点火时刻；夏令时跳过的钟点当天没有这个时刻，见[配置文档](./docs/configuration.md#自动点火)。
 
 请求经 Magpie 网关发送，并锁定到这个账号，网关不会改用其他账号；Claude 的请求在 Magpie 中经过 Claude Code 转发，带有 Claude Code 的系统提示词，输入 token 比直接请求多。自动点火遇到临时错误时先重试，多次失败或遇到限流、模型不可用等错误时暂停到第二天并推送通知；凭证失效或账号停用时暂停，在 Magpie 中重新登录或“立即点火”成功后恢复。“立即点火”失败只显示错误。规则见[点火](./docs/architecture.md#点火)。
 
