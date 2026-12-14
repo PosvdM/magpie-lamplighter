@@ -2405,7 +2405,7 @@ test("a redraw reads the font once and sets the canvas font only when it changes
 // tooltips and rates that read it.
 const LINE_FUNCTIONS = ["valueAt", "estimateLine", "resetTimes", "isReset", "lineAt", "pooled", "pooledAt", "pooledSamples", "rowAt",
   "readingsOf", "cycleFloor", "lineParts", "drawnRuns", "declining", "curvePoints", "straightPath", "monotonePath", "estimatedRuns", "lineEnd",
-  "estimatedSpan", "runs"];
+  "estimatedSpan", "runs", "counted", "ended"];
 function lineContext(names = [], globals = {}) {
   return context(LINE_FUNCTIONS.concat(names), { RESET_JUMP: 5, ...globals });
 }
@@ -2966,7 +2966,7 @@ test("the pointer snaps to readings, and within an estimated stretch only to one
 
 test("the end of a line has a dot only where every value is measured", () => {
   const detail = source.match(/  function renderDetail\([^]*?\n  \}\n/)[0];
-  assert.match(detail, /if \(last && !last\[5\] && !row\.inactive/);
+  assert.match(detail, /if \(last && !last\[5\] && !ended\(row\)/);
   assert.match(source.match(/  function projection\([^]*?\n  \}\n/)[0], /if \(last\[5\]\) return null;/);
 });
 
@@ -3021,6 +3021,53 @@ test("chart rows estimate their gaps up to now, an inactive window's only betwee
   vm.runInContext(source.match(/  function renderChartTable\([^]*?\n  }/)[0], ctx);
   ctx.renderChartTable(rows);
   assert.deepEqual(plain(cells.map((c) => c[5])), ["2", "2", "2"]);
+});
+
+test("an account Magpie cannot read keeps its row in its label, out of the total", () => {
+  const now = 1795280100, H = 3600;
+  const win = (remaining) => [{ id: "five-hour", kind: "5h", short: "5h", remaining, reset: "" }];
+  const accounts = (unread) => [
+    { auth_index: "1", provider: "claude", email: "a@example.com", groups: [{ key: "claude:1:main", label: "Claude#a", source_label: "Claude", windows: win(57) }] },
+    { auth_index: "2", provider: "claude", email: "b@example.com", unread,
+      groups: [{ key: "claude:2:main", label: "Claude#b", source_label: "Claude", unread: true, windows: [] }] },
+  ];
+  const series = (group, label, auth, points) => ({ group, label, source_label: "Claude", provider: "claude", auth_index: auth,
+    window: "five-hour", window_label: "5h", kind: "5h", points, resets: [] });
+  const make = (status, list) => {
+    const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "estimateLine", "resetTimes", "lineAt",
+      "pooledSamples", "valueAt", "pooled", "pooledAt", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime",
+      "counted", "ended", "rowAt"], {
+      status, providerTitle: (id) => id, rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5,
+      gapLimit: () => 1050, sampleStep: () => 300,
+    });
+    vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
+    ctx.history = { from: new Date((now - 6 * H) * 1000).toISOString(), to: new Date(now * 1000).toISOString(), series: list };
+    return ctx;
+  };
+  const both = [series("claude:1:main", "Claude#a", "1", [[now - 4 * H, 62, 0], [now - 600, 57, 0]]),
+    series("claude:2:main", "Claude#b", "2", [[now - 5 * H, 80, 0], [now - 3 * H, 40, 0]])];
+  const ctx = make({ accounts: accounts("sign_in"), group_order: [] }, both);
+  const rows = ctx.chartRows();
+  assert.equal(rows.length, 1);
+  const total = rows[0], b = total.children.find((c) => c.group === "claude:2:main");
+  // Both accounts are under the label, the unread one with its name; the
+  // total is the readable account alone.
+  assert.deepEqual(plain(total.children.map((c) => [c.group, !!c.inactive, c.unread])),
+    [["claude:1:main", false, ""], ["claude:2:main", false, "sign_in"]]);
+  assert.equal(b.name, "Claude#b");
+  assert.deepEqual(plain(total.counted.map((c) => c.group)), ["claude:1:main"]);
+  assert.equal(total.last, 57);
+  assert.equal(ctx.ended(b), true);
+  assert.equal(ctx.rowAt(b, now - 3 * H + 60, 1050), null);
+  assert.equal(ctx.rowAt(total, now - 600, 1050)[1], 57);
+
+  // Alone in its label, the account has its own row, still not inactive.
+  const alone = make({ accounts: accounts("unreadable").slice(1), group_order: [] }, both.slice(1)).chartRows();
+  assert.deepEqual(plain(alone.map((r) => [r.group, !!r.inactive, r.unread, !!r.children])), [["claude:2:main", false, "unreadable", false]]);
+  // Without its history in the range it is still listed.
+  const empty = make({ accounts: accounts("unreadable").slice(1), group_order: [] },
+    [series("claude:2:main", "Claude#b", "2", [[now - 30 * H, 80, 0]])]).chartRows();
+  assert.equal(empty.length, 1);
 });
 
 // ---- Page state kept in the config ----
@@ -4115,7 +4162,7 @@ function hiddenChartContext() {
   ctx.$ = (id) => id === "settings" ? { elements: state.form } : (nodes[id] = nodes[id] || node("div", { id }));
   for (const name of ["drawChart", "renderOverview", "renderDetail", "renderChartTable", "svgText", "svgSensitive", "maskedNodes", "hasSecret", "accountSecrets",
     "accountAlias", "findRow", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden", "sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName",
-    "groupTitle", "windowKind", "historyKey", "recentSamples", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime"]) {
+    "groupTitle", "windowKind", "historyKey", "recentSamples", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "counted", "ended"]) {
     vm.runInContext(source.match(new RegExp("  function " + name + "\\([^]*?\\n  }"))[0], ctx);
   }
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);

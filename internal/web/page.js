@@ -314,6 +314,13 @@
       withheld_due: "没有额度读数，在上次点火成功 5 小时后的下一格点火",
       held_unread: "等待 Magpie 读到额度", held_unread_note: "Magpie 上次没有读到这个账号的额度，读到之前不自动点火，可以手动点火",
       held_reset_unknown: "重置时间未知", held_reset_unknown_note: "读数没有重置时间，5 小时窗口可能仍在使用。读到重置时间或上次读到的重置时间过去之前不自动点火，可以手动点火",
+      paused_unreadable: "暂停（读不到）", paused_sign_in: "暂停（登录失效）",
+      paused_unread_note: "Magpie 读不到这个账号的额度，读到之后按时刻表点火，可以手动点火",
+      paused_sign_in_note: "在 Magpie 中重新登录这个账号后按时刻表点火",
+      unread_unreadable: "读不到", unread_sign_in: "登录失效",
+      unread_unreadable_note: "Magpie 读不到这个账号的额度，不计入合计。",
+      unread_sign_in_note: "Magpie 需要重新登录这个账号，不计入合计。",
+      unread_suffix_unreadable: "（读不到）", unread_suffix_sign_in: "（登录失效）",
       ignition_note: "每天在 {0} 点火：5 小时窗口在这一格没在计时就点火，在重置后 {1} 秒、格后 10 分钟内；赶不上就等下一格，不补点。",
       no_targets: "没有启用点火的额度组。",
       ignite_now: "立即点火",
@@ -510,6 +517,13 @@
       withheld_due: "No quota reading; ignited at the first slot 5 hours after the last success",
       held_unread: "Waiting for Magpie to read the quota", held_unread_note: "Magpie could not read this account's quota last time. No automatic ignition until it does; you can still ignite manually.",
       held_reset_unknown: "Reset time unknown", held_reset_unknown_note: "The reading has no reset time, and the 5-hour window may still be in use. No automatic ignition until a reading has one or the last reset read has passed; you can still ignite manually.",
+      paused_unreadable: "Paused (unreadable)", paused_sign_in: "Paused (signed out)",
+      paused_unread_note: "Magpie cannot read this account's quota. Ignition follows the slots once it can; you can still ignite manually.",
+      paused_sign_in_note: "Ignition follows the slots once the account is signed in again in Magpie.",
+      unread_unreadable: "Unreadable", unread_sign_in: "Signed out",
+      unread_unreadable_note: "Magpie cannot read this account's quota; it is left out of the total.",
+      unread_sign_in_note: "Magpie needs this account signed in again; it is left out of the total.",
+      unread_suffix_unreadable: " (unreadable)", unread_suffix_sign_in: " (signed out)",
       ignition_note: "Ignites at {0} every day: a 5-hour window not running at a slot is ignited {1} seconds after its reset, within 10 minutes of the slot; a slot missed is not made up for.",
       no_targets: "No quota group has ignition enabled.",
       ignite_now: "Ignite now",
@@ -1568,8 +1582,9 @@
     var hidden = hiddenGroups();
     status.accounts.forEach(function (account, index) {
       // A group without windows is a retired pool the plugin keeps so old
-      // readings cannot bring it back; it has nothing to show.
-      var live = (account.groups || []).filter(function (g) { return (g.windows || []).length; });
+      // readings cannot bring it back; it has nothing to show. A group kept
+      // while Magpie cannot read the account (unread) shows why.
+      var live = (account.groups || []).filter(function (g) { return (g.windows || []).length || g.unread; });
       var groups = live.filter(function (g) { return !groupHidden(hidden, account.provider, g.source_label); });
       // An account whose quota groups are all hidden shows no card.
       if (!groups.length && live.length) return;
@@ -1591,6 +1606,7 @@
           block.appendChild(el("div", { class: "group-title", text: group.source_label }));
         }
         (group.windows || []).forEach(function (w) { block.appendChild(quotaRow(group, w, meterIndex++, index)); });
+        if (group.unread) block.appendChild(unreadNote(account));
         var foot = freshness(group);
         if (foot) block.appendChild(foot);
         card.appendChild(block);
@@ -1609,6 +1625,15 @@
     });
   }
 
+  // The badge and note of a quota group kept while Magpie cannot read its
+  // account: "Signed out" when Magpie says the account has to be signed in
+  // again.
+  function unreadNote(account) {
+    var kind = account.unread === "sign_in" ? "sign_in" : "unreadable";
+    // Magpie's reason shows in the account's error below.
+    return el("div", { class: "cell-note" }, [badge(kind === "sign_in" ? "failure" : "muted", translate("unread_" + kind)), " " + translate("unread_" + kind + "_note")]);
+  }
+
   function targetStatus(t) {
     var tr = translate;
     if (t.blocked_window) {
@@ -1619,6 +1644,11 @@
     var circuit = parseTime(t.circuit_until);
     if (circuit) return { kind: "failure", text: tr("paused_until", fmtDateTime(circuit)), title: t.circuit_reason };
     if (t.consecutive_failures > 0) return { kind: "warning", text: tr("failures", t.consecutive_failures), title: t.last_error };
+    // A group kept without windows while Magpie cannot read the account.
+    if (t.unread === "unreadable" || t.unread === "sign_in") {
+      var note = tr(t.unread === "sign_in" ? "paused_sign_in_note" : "paused_unread_note");
+      return { kind: "muted", text: tr("paused_" + t.unread), title: t.unread_reason ? t.unread_reason + " · " + note : note };
+    }
     if (t.held === "unread" || t.held === "reset_unknown") return { kind: "muted", text: tr("held_" + t.held), title: tr("held_" + t.held + "_note") };
     if (t.rolling) return { kind: "muted", text: tr("rolling") };
     if (t.usage_withheld) return { kind: "success", text: tr("normal"), title: tr("withheld_due") };
@@ -2844,6 +2874,18 @@
     return out;
   }
 
+  // The accounts a pooled row's total is made of: those of its children
+  // Magpie can read (see chartRows).
+  function counted(row) {
+    return row.counted || row.children;
+  }
+
+  // Whether row has no data after its last sample: an inactive window, or
+  // the window of an account Magpie cannot read (unread).
+  function ended(row) {
+    return !!(row.inactive || row.unread);
+  }
+
   // The value of row at time t, as a point whose time is where the hover
   // dot goes: an account's lineAt, a total's pooledAt. Tooltips, the
   // detail line, the band and the pointer all read a row through it, and
@@ -2852,8 +2894,8 @@
   // t. Null where the row has no data at t.
   function rowAt(row, t, limit, key, before) {
     key = key || "points";
-    if (row.children) return pooledAt(row.children, t, limit, key, before);
-    if (row.inactive && t > row.lastAt) return null;
+    if (row.children) return pooledAt(counted(row), t, limit, key, before);
+    if (ended(row) && t > row.lastAt) return null;
     return lineAt(row[key], t, limit, before);
   }
 
@@ -2862,7 +2904,7 @@
   function readingsOf(row) {
     if (!row.children) return row.points.filter(function (p) { return p[5] !== 2; });
     var at = {};
-    row.children.forEach(function (c) { c.points.forEach(function (p) { if (p[5] !== 2) at[p[0]] = true; }); });
+    counted(row).forEach(function (c) { c.points.forEach(function (p) { if (p[5] !== 2) at[p[0]] = true; }); });
     return row.points.filter(function (p) { return at[p[0]]; });
   }
 
@@ -2898,6 +2940,12 @@
   // first account, and labels of the same account keep the group_order of
   // the status API, so Gemini stays before Claude / GPT within Antigravity.
   //
+  // The window of an account Magpie cannot read (a group the status marks
+  // unread) keeps its place among the label's accounts, with its name. It
+  // has no data after its last sample, like an inactive window, and is
+  // left out of the total, its projection and its even pace; a label with
+  // one other account still shows a total that expands into both.
+  //
   // Quota groups of hiddenGroups get no rows, so they count in no total
   // and not in "lowest first". A series without a current account is left
   // out too when the history still knows its provider and source label.
@@ -2905,8 +2953,9 @@
   // (usage_withheld), whose old samples the plugin leaves out of the
   // history too.
   function chartRows() {
-    var info = {}, accountOf = {}, emailOf = {}, current = [], shared = sharedGroups(status.accounts), hidden = hiddenGroups(), withheld = {};
+    var info = {}, accountOf = {}, emailOf = {}, current = [], shared = sharedGroups(status.accounts), hidden = hiddenGroups(), withheld = {}, unreadOf = {};
     status.accounts.forEach(function (a, index) {
+      (a.groups || []).forEach(function (g) { if (g.unread) unreadOf[g.key] = a.unread === "sign_in" ? "sign_in" : "unreadable"; });
       if (a.usage_withheld) {
         withheld["auth|" + a.auth_index] = true;
         (a.groups || []).forEach(function (g) { withheld["group|" + g.key] = true; });
@@ -2941,11 +2990,11 @@
     series.forEach(function (s, seq) {
       if (windowKind(s) !== historyWindow || groupHidden(hidden, s.provider, s.source_label)) return;
       if (withheld["group|" + s.group] || withheld["auth|" + s.auth_index]) return;
-      var meta = info[s.group + "|" + s.window];
+      var meta = info[s.group + "|" + s.window], unread = unreadOf[s.group] || "";
       var lastPoint = s.points[s.points.length - 1];
       // Only the sample before the range can lie before it, so the last
       // sample tells whether any falls in the range.
-      if (!meta && lastPoint[0] < from) return;
+      if (!meta && !unread && lastPoint[0] < from) return;
       // A window with its own label, such as "7 Day Opus" next to the
       // 7-day window of the same group label, gets a row of its own.
       var extra = s.window_label && s.window_label !== historyWindow ? " · " + s.window_label : "";
@@ -2960,7 +3009,7 @@
       var points = estimateLine(s.points, resets, limit, step, from - step, meta ? to : null);
       byLabel[id].push({ id: s.group + "|" + s.window, name: title.name + extra, prefix: title.prefix, short: title.short, source: source,
         total: { name: total.name + extra, prefix: total.prefix, short: total.short },
-        sub: meta ? meta.email : emailOf[s.auth_index] || s.auth_index || "", group: s.group, inactive: !meta, lastAt: lastPoint ? lastPoint[0] : null,
+        sub: meta ? meta.email : emailOf[s.auth_index] || s.auth_index || "", group: s.group, inactive: !meta && !unread, unread: unread, lastAt: lastPoint ? lastPoint[0] : null,
         points: points, floor: cycleFloor(points), samples: s.points, sampleFloor: cycleFloor(s.points), resets: resets,
         reset: meta ? meta.reset : null, weight: meta ? meta.weight : 1, last: lastPoint ? lastPoint[1] : meta.remaining,
         account: account === undefined ? status.accounts.length + seq : account, seq: seq,
@@ -2974,12 +3023,17 @@
     var byLast = function (a, b) { return (a.last - b.last) || byAccount(a, b); };
     var units = order.map(function (id, index) {
       var kids = byLabel[id];
-      var live = kids.filter(function (k) { return !k.inactive; }).sort(lowFirst ? byLast : byAccount);
+      var live = kids.filter(function (k) { return !k.inactive && !k.unread; }).sort(lowFirst ? byLast : byAccount);
+      var unread = kids.filter(function (k) { return k.unread; }).sort(byAccount);
       var gone = kids.filter(function (k) { return k.inactive; }).sort(byAccount);
+      var shown = live.concat(unread);
       var rank = groupOrder.indexOf(kids[0].source);
       if (rank < 0) rank = groupOrder.length + index;
-      var first = (live.length ? live : gone).reduce(function (min, k) { return Math.min(min, k.account); }, Infinity);
-      var main = live.length === 1 ? live[0] : live.length ? pooledRow(id, live, limit) : null;
+      var first = (shown.length ? shown : gone).reduce(function (min, k) { return Math.min(min, k.account); }, Infinity);
+      var main = shown.length === 1 ? shown[0] : live.length ? pooledRow(id, live, limit, unread) : null;
+      // Without an account to total, the accounts Magpie cannot read get
+      // rows of their own.
+      if (!main) gone = unread.concat(gone);
       return { main: main, gone: gone, account: first, rank: rank };
     });
     units.sort(function (a, b) {
@@ -2997,8 +3051,10 @@
     return rows;
   }
 
-  // The total of the active accounts of a label.
-  function pooledRow(id, kids, limit) {
+  // The total of the active accounts of a label. unread, the accounts
+  // Magpie cannot read, are among its children, but not in the total
+  // (counted).
+  function pooledRow(id, kids, limit, unread) {
     // The next reset of the accounts; a reset that has passed, of a window
     // not opened again or not queried since, is not the next one.
     var now = Date.now() / 1000;
@@ -3007,7 +3063,8 @@
     // The title of the total, as groupName gives it for the label the
     // accounts share; an account that names its service decides.
     var title = (kids.filter(function (k) { return k.total.prefix; })[0] || kids[0]).total;
-    return { id: "group:" + id, name: title.name, prefix: title.prefix, short: title.short, children: kids, points: pooled(kids, limit, "points"), floor: pooled(kids, limit, "floor"),
+    return { id: "group:" + id, name: title.name, prefix: title.prefix, short: title.short, children: kids.concat(unread || []), counted: kids,
+      points: pooled(kids, limit, "points"), floor: pooled(kids, limit, "floor"),
       sampleFloor: pooledSamples(kids),
       last: kids.reduce(function (sum, k) { return sum + k.weight * k.last; }, 0) / weights,
       reset: resets.length ? Math.min.apply(null, resets) : null, groups: kids.map(function (k) { return k.group; }) };
@@ -3128,7 +3185,7 @@
   // reading to the first estimated point of a gap. The band of an inactive window ends at its last
   // sample, and the rest is hatched as missing data.
   function drawBand(root, g, row, y0, limit) {
-    var cursor = g.from, points = row.floor, inactive = row.inactive;
+    var cursor = g.from, points = row.floor, inactive = ended(row);
     runs(points, limit, inactive ? points[points.length - 1][0] : g.now).forEach(function (run) {
       if (run.start > cursor + limit) hatchRect(root, g, cursor, run.start, y0, LANE);
       cursor = run.end;
@@ -3221,13 +3278,13 @@
       root.appendChild(svg("rect", { x: g.labelW, y: y0, width: g.plotW, height: LANE, rx: 4, fill: cssVar("--chart-lane") }));
       drawBand(root, g, r, y0, limit);
       var rx = g.width - g.rightW + 14;
-      if (r.inactive) {
-        root.appendChild(svgText({ x: rx, y: y0 + 15, "font-size": 12, fill: cssVar("--text-tertiary"), "class": "row-name" }, translate("inactive")));
+      if (ended(r)) {
+        root.appendChild(svgText({ x: rx, y: y0 + 15, "font-size": 12, fill: cssVar("--text-tertiary"), "class": "row-name" }, translate(r.unread ? "unread_" + r.unread : "inactive")));
       } else {
         levelRect(root, { x: rx, y: y0 + 7, width: 8, height: 8, rx: 2 }, quotaLevel(r.last));
         root.appendChild(svgText({ x: rx + 14, y: y0 + 15, "font-size": 13, "font-weight": 650, fill: cssVar("--text-primary") }, pct(r.last)));
       }
-      if (r.reset && !r.inactive) root.appendChild(svgText({ x: g.width - 2, y: y0 + 15, "font-size": 11, "text-anchor": "end", fill: cssVar("--text-tertiary") },
+      if (r.reset && !ended(r)) root.appendChild(svgText({ x: g.width - 2, y: y0 + 15, "font-size": 11, "text-anchor": "end", fill: cssVar("--text-tertiary") },
         "↻" + fmtCountdown(r.reset * 1000 - Date.now())));
       var hit = svg("rect", { x: 0, y: y0 - 3, width: g.width, height: LANE + 6, fill: "transparent", style: "cursor:pointer" });
       hit.addEventListener("click", function () {
@@ -3296,13 +3353,13 @@
       // An estimated value (see estimateLine and pooled) is marked as such.
       function account(row, strong) {
         var p = rowAt(row, t, limit);
-        tipRow(tip, "　" + row.sub + (p && p[5] ? translate("estimated_suffix") : ""), p ? p[1] : null, strong);
+        tipRow(tip, "　" + row.sub + (row.unread ? translate("unread_suffix_" + row.unread) : "") + (p && p[5] ? translate("estimated_suffix") : ""), p ? p[1] : null, strong);
       }
       flat.forEach(function (f) {
         var r = f.row;
         if (f.depth) { account(r, r.id === rowId); return; }
         var p = rowAt(r, t, limit);
-        var suffix = (r.children ? translate("total_suffix") : r.inactive ? translate("inactive_suffix") : "") + (p && p[5] ? translate("estimated_suffix") : "");
+        var suffix = (r.children ? translate("total_suffix") : r.inactive ? translate("inactive_suffix") : r.unread ? translate("unread_suffix_" + r.unread) : "") + (p && p[5] ? translate("estimated_suffix") : "");
         tipRow(tip, r.name + suffix, p ? p[1] : null, r.id === rowId);
         if (r.children && !chartExpanded[r.id]) {
           r.children.slice(0, 5).forEach(function (c) { account(c, false); });
@@ -3597,7 +3654,7 @@
   // combines the even pace of its accounts, each from its own resets.
   function rowPace(row, now) {
     var length = WINDOW_SECONDS[historyWindow];
-    var parts = !length ? [] : (row.children || [row]).map(function (r) {
+    var parts = !length ? [] : (row.children ? counted(row) : [row]).map(function (r) {
       var segments = paceSegments(r.resets, length, r.reset, now, r.samples);
       return { weight: row.children ? r.weight : 1, segments: segments, extensions: paceExtensions(segments, r.samples, length) };
     });
@@ -3672,7 +3729,7 @@
   // there is none.
   function cycleRate(row, now) {
     var length = WINDOW_SECONDS[historyWindow], sum = 0, total = 0;
-    (row.children || [row]).forEach(function (r) {
+    (row.children ? counted(row) : [row]).forEach(function (r) {
       var floor = r.sampleFloor, start = r.reset - length, low = floor[floor.length - 1];
       if (!low || !r.reset || start >= now || r.reset <= now || low[0] < start) return;
       sum += r.weight * (100 - low[1]) / (now - start);
@@ -3722,9 +3779,9 @@
     var group = !!row.children;
     // An inactive window ends at its last sample, without projection or
     // even pace.
-    var stretches = runs(row.points, limit, row.inactive ? row.lastAt : g.now);
+    var stretches = runs(row.points, limit, ended(row) ? row.lastAt : g.now);
     var lastRun = stretches[stretches.length - 1];
-    var ahead = row.inactive ? null : projection(row, g, lastRun, limit);
+    var ahead = ended(row) ? null : projection(row, g, lastRun, limit);
     // The line and the band of a total, in parts that break at resets
     // (lineParts). One account resetting raises a total by its share; the
     // total line breaks there as the account's does. Each stretch holds
@@ -3742,20 +3799,21 @@
     });
     var resets = [];
     pieces.forEach(function (piece) { resets = resets.concat(piece.line.resets); });
-    var even = row.inactive ? { breaks: [], at: function () { return null; }, extended: function () { return null; } } : rowPace(row, g.now);
+    var even = ended(row) ? { breaks: [], at: function () { return null; }, extended: function () { return null; } } : rowPace(row, g.now);
 
     head.appendChild(el("span", { class: "detail-name" }, (row.orphan ? [el("span", { class: SENSITIVE, text: row.name })] : maskedNodes(row.name)).concat([" · " + translate(historyWindow === "5h" ? "quota_5h" : "quota_7d")])));
     if (row.inactive) head.appendChild(badge("muted", translate("inactive")));
+    if (row.unread) head.appendChild(badge(row.unread === "sign_in" ? "failure" : "muted", translate("unread_" + row.unread)));
     head.appendChild(el("span", { class: "muted" + (group ? "" : " " + SENSITIVE), text: group ? translate("pooled_note", row.children.length) : row.sub }));
     head.appendChild(el("span", { class: "detail-tools" }, [maskButton(), snapshotButton("snapshot_detail", function () { return [$("chart-detail-wrap")]; })]));
-    if (row.inactive) {
+    if (ended(row)) {
       head.appendChild(el("span", { class: "detail-stat" }, [document.createTextNode(translate("stat_last")),
         el("strong", { text: pct(row.last) + " · " + fmtDateTime(unixDate(row.lastAt)) })]));
     }
     // The difference from the even pace: green with more left than the pace
     // leaves, red with less.
     var pace = even.at(g.now), diff = pace == null ? null : Math.round(row.last - pace);
-    (row.inactive ? [] : [[translate(group ? "stat_total" : "stat_current"), pct(row.last)], [translate("stat_pace"), pct(pace)],
+    (ended(row) ? [] : [[translate(group ? "stat_total" : "stat_current"), pct(row.last)], [translate("stat_pace"), pct(pace)],
       [translate("stat_diff"), fmtDiff(diff), diff > 0 ? "ahead" : diff < 0 ? "behind" : ""],
       [translate("stat_to_reset"), row.reset ? fmtCountdown(row.reset * 1000 - Date.now()) : "—"]]).forEach(function (stat) {
       head.appendChild(el("span", { class: "detail-stat" }, [document.createTextNode(stat[0]), el("strong", { class: stat[2] || null, text: stat[1] })]));
@@ -3811,7 +3869,7 @@
       cursor = run.end;
     });
     // With a projection, the hatching starts where it does, the end of the line.
-    hatchRect(root, g, ahead ? ahead.t0 : row.inactive ? cursor : dataEnd(g, cursor, limit), g.to, top, plotH);
+    hatchRect(root, g, ahead ? ahead.t0 : ended(row) ? cursor : dataEnd(g, cursor, limit), g.to, top, plotH);
     // The first stretch on the axis: a sample before it, from before the
     // range, can form a stretch of its own that ends left of the axis.
     // A window without samples on the axis has no data up to now.
@@ -3922,14 +3980,14 @@
     // there, also of some accounts of a total, ends the line without one,
     // as without a projection.
     var last = row.points[row.points.length - 1];
-    if (last && !last[5] && !row.inactive && lastRun.end >= g.now - limit) {
+    if (last && !last[5] && !ended(row) && lastRun.end >= g.now - limit) {
       root.appendChild(svg("circle", { cx: g.x(ahead ? ahead.t0 : lastRun.end), cy: y(last[1]), r: 4, fill: cssVar("--text-primary"), stroke: cssVar("--bg-primary"), "stroke-width": 2 }));
     }
     // An axis that ends now shows the current value and the even pace at the
     // ends of their lines, with the difference between them. The difference
     // sits halfway, and values too close to it move apart. The current value
     // is where the line ends (lineEnd).
-    if (g.to <= g.now && !row.inactive) {
+    if (g.to <= g.now && !ended(row)) {
       var endValue = lineEnd(row);
       var endDiff = pace == null ? null : Math.round(endValue - pace);
       var yNow = y(endValue), yPace = pace == null ? null : y(pace);
@@ -4129,7 +4187,7 @@
           el("td", { class: "num", text: pct(values.length ? Math.min.apply(null, values) : null) }),
           el("td", { class: "num", text: pct(values.length ? Math.max.apply(null, values) : null) }),
           el("td", { class: "num", text: String(values.length) }),
-          el("td", { class: "num", text: c.inactive ? translate("inactive") : c.reset ? fmtCountdown(c.reset * 1000 - Date.now()) : "—" })
+          el("td", { class: "num", text: c.inactive ? translate("inactive") : c.unread ? translate("unread_" + c.unread) : c.reset ? fmtCountdown(c.reset * 1000 - Date.now()) : "—" })
         ]));
       });
     });
