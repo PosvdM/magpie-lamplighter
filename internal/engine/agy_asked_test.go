@@ -4,12 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/PosvdM/magpie-lamplighter/internal/config"
 	"github.com/PosvdM/magpie-lamplighter/internal/failure"
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
+	"github.com/PosvdM/magpie-lamplighter/internal/notify"
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
@@ -879,52 +885,166 @@ func TestAgyCardLeftOutIsNoAccountNotRead(t *testing.T) {
 	}
 }
 
-// A restart does not write Magpie's same reading again to the history,
-// nor the window renewed from it.
-func TestAgyRestartWritesNoSampleOfTheSameReading(t *testing.T) {
+// agyRecords are the history samples of the Gemini 5-hour window, as
+// "<time to the nanosecond>=<remaining>", oldest first.
+func agyRecords(t *testing.T, e *Engine) []string {
+	t.Helper()
+	records, err := e.history.Query(time.Time{}, e.now().Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, r := range records {
+		if r.Kind == "s" && r.Group == agyGemini && r.Window == "gemini-5h" {
+			out = append(out, fmt.Sprintf("%s=%g", r.SampleTime().UTC().Format(time.RFC3339Nano), r.Remaining))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// restartAgy saves the state, restarts the engine on the same data
+// directory, and runs a round and a reading of the kept quotas.
+func restartAgy(t *testing.T, e *Engine, h *fakeHost, c *clock) *Engine {
+	t.Helper()
+	e.saveState()
+	c.add(10 * time.Minute)
+	e, _ = newTestEngineIn(t, h, c, e.defaultDataDir)
+	monitorAgy(e)
+	ctx := context.Background()
+	e.poll(ctx, e.config(), c.t, "", false)
+	e.pollKept(ctx)
+	return e
+}
+
+// The samples of an agy-cli account are timed by Magpie's reading, to the
+// nanosecond, and a window renewed after its reset by that reset. The
+// history itself tells which readings it has: a restart, or switching the
+// account off and on, writes neither Magpie's same reading again nor the
+// window renewed from it, and two readings within one second are both
+// written.
+func TestAgyHistoryHasEachReadingOnce(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	ctx := context.Background()
-	setKept(h, agyCard(c.t.Add(-time.Hour), 40))
+	read := time.Date(2026, 12, 14, 1, 0, 0, 71070140, time.UTC)
+	card := agyCard(read, 40)
+	reset := card.Groups[0].Windows[0].Reset
+	setKept(h, card)
 	e.pollKept(ctx)
-	if n := agySamples(t, e); n != 1 {
-		t.Fatalf("%d samples", n)
+	want := []string{"2026-12-14T01:00:00.07107014Z=40"}
+	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
+		t.Fatalf("samples %v", got)
 	}
-	restart := func() {
-		t.Helper()
-		e.saveState()
-		c.add(10 * time.Minute)
-		e, _ = newTestEngineIn(t, h, c, e.defaultDataDir)
-		monitorAgy(e)
-		e.poll(ctx, e.config(), c.t, "", false)
-		e.pollKept(ctx)
+	e = restartAgy(t, e, h, c)
+	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after a restart: %v", got)
 	}
-	restart()
-	if n := agySamples(t, e); n != 1 {
-		t.Fatalf("%d samples after a restart", n)
-	}
-	// The reset passes: the renewed window is a sample, once.
-	c.add(2 * time.Hour)
+	// The reset passes: the renewed window is a sample at the reset.
+	c.t = reset.Add(time.Minute)
 	e.pollKept(ctx)
-	if n := agySamples(t, e); n != 2 || statusWindow(e, "4", "gemini-5h").Remaining != 100 {
-		t.Fatalf("%d samples after the reset", n)
+	want = append(want, reset.UTC().Format(time.RFC3339Nano)+"=100")
+	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) || statusWindow(e, "4", "gemini-5h").Remaining != 100 {
+		t.Fatalf("after the reset: %v", got)
 	}
-	restart()
-	if n := agySamples(t, e); n != 2 || statusWindow(e, "4", "gemini-5h").Remaining != 100 {
-		t.Fatalf("%d samples after another restart, window %+v", n, statusWindow(e, "4", "gemini-5h"))
+	e = restartAgy(t, e, h, c)
+	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) || statusWindow(e, "4", "gemini-5h").Remaining != 100 {
+		t.Fatalf("after another restart: %v", got)
 	}
-	// A newer reading is written.
-	c.add(time.Minute)
-	setKept(h, agyCard(c.t, 70))
-	e.pollKept(ctx)
-	if n := agySamples(t, e); n != 3 {
-		t.Fatalf("%d samples after a new reading", n)
-	}
-	// The samples of an account no longer loaded are forgotten.
+	// Switched off and on in Magpie.
 	h.auths[0].Disabled = true
 	e.poll(ctx, e.config(), c.t, "", false)
-	if len(e.state.Samples) != 0 {
-		t.Fatalf("samples kept %+v", e.state.Samples)
+	h.auths[0].Disabled = false
+	e.poll(ctx, e.config(), c.t, "", false)
+	e.pollKept(ctx)
+	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after switching the account off and on: %v", got)
+	}
+	// Two new readings within one second.
+	first := c.t.Add(-2 * time.Minute).Truncate(time.Second).Add(100 * time.Millisecond)
+	setKept(h, agyCard(first, 70))
+	e.pollKept(ctx)
+	setKept(h, agyCard(first.Add(500*time.Millisecond), 60))
+	e.pollKept(ctx)
+	want = append(want, first.UTC().Format(time.RFC3339Nano)+"=70", first.Add(500*time.Millisecond).UTC().Format(time.RFC3339Nano)+"=60")
+	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
+		t.Fatalf("two readings within a second: %v", got)
+	}
+	// The chart has each of them.
+	resp, err := e.History(24*time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range resp.Series {
+		if s.Group == agyGemini && s.Window == "gemini-5h" && len(s.Points) != len(want) {
+			t.Fatalf("chart points %v", s.Points)
+		}
+	}
+}
+
+// A sample that fails to be written is not taken as written: it is
+// written by a later call, or after a restart, once.
+func TestAgyHistoryWriteFailureIsWrittenLater(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	dir := e.history.Dir
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	read := c.t.Add(-time.Hour)
+	want := []string{read.UTC().Format(time.RFC3339Nano) + "=40"}
+	// Fails, then is written by the next flush.
+	e.history.Dir = blocked
+	setKept(h, agyCard(read, 40))
+	e.pollKept(ctx)
+	e.history.Dir = dir
+	if got := agyRecords(t, e); len(got) != 0 {
+		t.Fatalf("written while the history failed: %v", got)
+	}
+	e.flushSamples(c.t, false)
+	e.flushSamples(c.t, false)
+	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the flush: %v", got)
+	}
+	// Fails until a restart, which writes it once.
+	c.add(time.Minute)
+	read2 := c.t.Add(-time.Second)
+	want = append(want, read2.UTC().Format(time.RFC3339Nano)+"=30")
+	e.history.Dir = blocked
+	setKept(h, agyCard(read2, 30))
+	e.pollKept(ctx)
+	e.flushSamples(c.t, true)
+	e.history.Dir = dir
+	e = restartAgy(t, e, h, c)
+	e = restartAgy(t, e, h, c)
+	if got := agyRecords(t, e); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after restarts: %v", got)
+	}
+}
+
+// A state.json written with the samples of 0.1.16's first build loads,
+// and the samples are left out.
+func TestAgyOldStateSamplesAreIgnored(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	h := standardHost(c)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"version":1,"groups":{},"scheduler":{},"samples":{"`+agyGemini+`|gemini-5h":{"time":1797213600,"remaining":40,"read":1797213600}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := newTestEngineIn(t, h, c, dir)
+	monitorAgy(e)
+	h.kept = []host.KeptQuota{agyCard(c.t.Add(-time.Hour), 40)}
+	e.poll(context.Background(), e.config(), c.t, "", false)
+	e.pollKept(context.Background())
+	if got := agyRecords(t, e); len(got) != 1 {
+		t.Fatalf("samples %v", got)
+	}
+	e.saveState()
+	raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil || strings.Contains(string(raw), `"samples"`) {
+		t.Fatalf("state.json %s, %v", raw, err)
 	}
 }
 
@@ -981,4 +1101,100 @@ func TestAgyHistoryKindWithoutCurrentWindows(t *testing.T) {
 	h.auths[0].Disabled = true
 	e.poll(ctx, e.config(), c.t, "", false)
 	check("no longer loaded")
+}
+
+// statusSender records, with each notification it sends, what the status
+// gives as the time Magpie read the Gemini 5-hour window.
+type statusSender struct {
+	e    *Engine
+	read []time.Time
+}
+
+func (s *statusSender) Send(context.Context, notify.Message) error {
+	s.read = append(s.read, statusWindow(s.e, "4", "gemini-5h").ReadAt)
+	return nil
+}
+
+// While the window renewed after its reset is applied, as its recovery is
+// notified, the status already gives the time Magpie read the window, not
+// the reset.
+func TestAgyRenewalShowsMagpiesReadingTimeWhileApplied(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	cfg := e.config()
+	cfg.RecoveryNotify = config.WindowModes{FiveHour: config.RecoveryAll, SevenDay: config.RecoveryAll}
+	e.Configure(cfg, nil)
+	e.alerts.Cfg = e.config()
+	sender := &statusSender{e: e}
+	e.alerts.Sender = sender
+	read := c.t.Add(-time.Hour)
+	card := agyCard(read, 40)
+	setKept(h, card)
+	e.pollKept(ctx)
+	c.t = card.Groups[0].Windows[0].Reset.Add(time.Minute)
+	e.pollKept(ctx)
+	if len(sender.read) == 0 {
+		t.Fatal("no recovery was notified")
+	}
+	for _, at := range sender.read {
+		if !at.Equal(read) {
+			t.Fatalf("read at %v while applied, want %v", at, read)
+		}
+	}
+}
+
+// Magpie gives a window whose reset passed since its reading renewed
+// (notReadSince, quota.Window Elapsed): read first after a restart between
+// the reset and the end of the grace, it is ignited at the reset plus
+// grace_seconds within the daily hours, as the window Lamplighter renews
+// itself.
+func TestAgyWindowMagpieRenewedKeepsGraceAndCutoff(t *testing.T) {
+	at := func(hour, minute, second int) time.Time {
+		return time.Date(2026, 12, 14, hour, minute, second, 0, shanghai)
+	}
+	for _, tc := range []struct {
+		name         string
+		reset, now   time.Time
+		due          time.Time
+		ignitedAtDue bool
+	}{
+		{"within the grace", at(14, 0, 0), at(14, 0, 10), at(14, 1, 0), true},
+		{"at the end of the hours", at(22, 29, 30), at(22, 29, 40), time.Date(2026, 12, 15, 7, 0, 0, 0, shanghai), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &clock{t: tc.now}
+			h := standardHost(c)
+			h.auths = []authEntry{h.auths[4]}
+			h.execute = func(host.ModelRequest) (host.ModelResponse, error) { return host.ModelResponse{StatusCode: 200}, nil }
+			read := tc.reset.Add(-2 * time.Hour)
+			card := agyCard(read, 100)
+			card.Groups[0].Windows[0].Reset, card.Groups[0].Windows[0].Elapsed = time.Time{}, tc.reset
+			h.kept = []host.KeptQuota{card}
+			dir := t.TempDir()
+			e, _ := newTestEngineIn(t, h, c, dir)
+			monitorAgy(e)
+			cfg := e.config()
+			cfg.Ignition.GraceSeconds = 60
+			e.Configure(cfg, nil)
+			e.state.Target(agyGemini).LastSuccessEpoch = float64(tc.reset.Add(-quota.FiveHours).Unix())
+			ctx := context.Background()
+			e.poll(ctx, e.config(), c.t, "", false)
+			e.pollKept(ctx)
+			e.performDue(ctx, e.config())
+			if v := agyView(t, e); len(h.executed) != 0 || !v.NextDue.Equal(tc.due.UTC()) || v.FromLastSuccess {
+				t.Fatalf("%d requests, target %+v", len(h.executed), v)
+			}
+			if w := statusWindow(e, "4", "gemini-5h"); w.Remaining != 100 || !w.ReadAt.Equal(read) {
+				t.Fatalf("window %+v", w)
+			}
+			if tc.ignitedAtDue {
+				c.t = tc.due
+				e.performDue(ctx, e.config())
+				if len(h.executed) != 1 {
+					t.Fatalf("%d requests at the due time", len(h.executed))
+				}
+			}
+		})
+	}
 }

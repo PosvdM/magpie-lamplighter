@@ -246,21 +246,6 @@ type State struct {
 	// for, so that their limits hold across restarts. A state without it
 	// has none.
 	KeptRefresh map[string]*KeptRefreshState `json:"kept_refresh,omitempty"`
-	// Samples maps "<group key>|<window ID>" of each window of an account
-	// Magpie reads only when asked (agy-cli) to the history sample last
-	// written of it. Magpie may give the same reading for days, and a
-	// restart, which forgets the samples written, would write it again.
-	Samples map[string]*SampleState `json:"samples,omitempty"`
-}
-
-// SampleState is a history sample written of a window: when, in Unix
-// seconds, with its remaining percent, its reset in Unix seconds (0 for
-// none) and the time of the reading it was written of, in Unix seconds.
-type SampleState struct {
-	Time      int64   `json:"time"`
-	Remaining float64 `json:"remaining"`
-	Reset     int64   `json:"reset,omitempty"`
-	Read      int64   `json:"read,omitempty"`
 }
 
 // KeptRefreshState is what limits Lamplighter's refreshes of one account

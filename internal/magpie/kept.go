@@ -69,6 +69,11 @@ type keptWindow struct {
 	// Pool is the Antigravity quota pool the window draws on, such as
 	// "Gemini" (keptAgy).
 	Pool string `json:"pool"`
+	// NotReadSince is set on a window of a reading whose reset has passed
+	// since it was read: that reset. Magpie then gives used 0 and no
+	// resetsAt (elapsed in its internal/provider/subscription_usage.go).
+	// keptAgy reads it into quota.Window Elapsed.
+	NotReadSince *time.Time `json:"notReadSince"`
 }
 
 // KeptQuotas returns Magpie's last readings of the Codex, Claude and
@@ -528,7 +533,14 @@ func keptAgy(ws []keptWindow) ([]quota.RawGroup, error) {
 		if slices.ContainsFunc(groups[i].Windows, func(x quota.Window) bool { return x.ID == id }) {
 			return nil, fmt.Errorf("%w: pool %q window %q appears twice", host.ErrFormat, pool, name)
 		}
-		groups[i].Windows = append(groups[i].Windows, keptWindowOf(w, id, span.label, span.period))
+		out := keptWindowOf(w, id, span.label, span.period)
+		if w.NotReadSince != nil {
+			if w.ResetsAt != nil || *w.Used != 0 {
+				return nil, fmt.Errorf("%w: pool %q window %q is used or resets after the reset that passed since its reading", host.ErrFormat, pool, name)
+			}
+			out.Elapsed = w.NotReadSince.UTC()
+		}
+		groups[i].Windows = append(groups[i].Windows, out)
 	}
 	for i := range groups {
 		slices.SortStableFunc(groups[i].Windows, func(a, b quota.Window) int { return int(a.Period - b.Period) })

@@ -85,11 +85,9 @@ type WindowView struct {
 	// MagpieReadAt is when Magpie read the window, for a reading of
 	// Magpie's kept quota: ReadAt, but for a window renewElapsed renewed,
 	// that of the reading it renewed, as the renewal is no reading of
-	// Magpie's.
+	// Magpie's. Such a window has the reset that passed in Elapsed, as
+	// has one Magpie gives renewed (quota.Window Elapsed).
 	MagpieReadAt time.Time
-	// Elapsed is the reset that passed for a window renewElapsed renewed,
-	// zero for a reading.
-	Elapsed time.Time
 }
 
 // GroupView is the current state of one quota group.
@@ -146,8 +144,6 @@ type sampleMark struct {
 	at        time.Time
 	remaining float64
 	reset     int64
-	// read is when the reading the sample was written of was taken.
-	read time.Time
 }
 
 // ObservePassive queues a passive reading of one account: groups read
@@ -318,7 +314,7 @@ func (e *Engine) applyUsage(ctx context.Context, ev usageEvent) {
 	if ev.kept {
 		origin = fromMagpie
 	}
-	e.applyGroupsFrom(ctx, cfg, cred, groups, quota.SourcePassive, origin, now, readAt, true)
+	e.applyGroupsFrom(ctx, cfg, cred, groups, quota.SourcePassive, origin, now, readAt, true, nil)
 }
 
 func maskedSuffix(email string, ordinal int) string {
@@ -439,18 +435,6 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 	for pin := range e.keptNotRead {
 		if byIndex[pin] == nil {
 			delete(e.keptNotRead, pin)
-		}
-	}
-	if e.state != nil {
-		// The samples kept of the windows of an account no longer loaded
-		// (recordSamples).
-		for key := range e.state.Samples {
-			_, rest, _ := strings.Cut(key, ":")
-			pin, _, _ := strings.Cut(rest, ":")
-			if cred := byIndex[pin]; cred == nil || !cred.askedOnly() {
-				delete(e.state.Samples, key)
-				e.dirty = true
-			}
 		}
 	}
 	for key, group := range e.groups {
@@ -1420,8 +1404,10 @@ func (e *Engine) keptAlerts(ctx context.Context, cfg config.Config, cred *Cred) 
 //
 // A renewed window keeps the time Magpie read the window it renews
 // (WindowView MagpieReadAt), which the page and list_quotas show for an
-// account Magpie reads only when asked, and the reset that passed
-// (WindowView Elapsed), by which askedReset ignites it.
+// account Magpie reads only when asked, and has the reset that passed in
+// quota.Window Elapsed, by which askedReset ignites it and by which the
+// history times its sample (askedSampleTime). Both are set as the window
+// is applied.
 func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred) {
 	if e.keptTroubleOf(cred.AuthIndex) != "" {
 		return
@@ -1429,8 +1415,7 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 	now := e.now()
 	prefix := cred.Provider + ":" + cred.AuthIndex + ":"
 	renewed := map[time.Time]map[string]*quota.RawGroup{}
-	type origin struct{ at, magpieRead, elapsed time.Time }
-	origins := map[string]origin{}
+	readBy := map[string]time.Time{}
 	e.mu.Lock()
 	for key, g := range e.groups {
 		if g.AuthIndex != cred.AuthIndex || !strings.HasPrefix(key, prefix) || g.withheld {
@@ -1453,28 +1438,16 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 				renewed[at][key] = rg
 			}
 			full := w.Window
-			full.Remaining, full.Reset = 100, time.Time{}
+			full.Remaining, full.Reset, full.Elapsed = 100, time.Time{}, w.Reset
 			rg.Windows = append(rg.Windows, full)
 			magpieRead := w.MagpieReadAt
 			if magpieRead.IsZero() {
 				magpieRead = w.ReadAt
 			}
-			origins[key+"|"+w.ID] = origin{at: at, magpieRead: magpieRead, elapsed: w.Reset}
+			readBy[key+"|"+w.ID] = magpieRead
 		}
 	}
 	e.mu.Unlock()
-	defer func() {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		for key, g := range e.groups {
-			for i := range g.Windows {
-				w := &g.Windows[i]
-				if o, ok := origins[key+"|"+w.ID]; ok && w.ReadAt.Equal(o.at) && w.Reset.IsZero() {
-					w.MagpieReadAt, w.Elapsed = o.magpieRead, o.elapsed
-				}
-			}
-		}
-	}()
 	times := make([]time.Time, 0, len(renewed))
 	for at := range renewed {
 		times = append(times, at)
@@ -1490,7 +1463,7 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 		for _, key := range keys {
 			groups = append(groups, *renewed[at][key])
 		}
-		e.applyGroupsFrom(ctx, cfg, cred, groups, quota.SourcePassive, fromMagpie, now, at, true)
+		e.applyGroupsFrom(ctx, cfg, cred, groups, quota.SourcePassive, fromMagpie, now, at, true, readBy)
 	}
 }
 
@@ -2034,7 +2007,7 @@ func (e *Engine) applyGroups(ctx context.Context, cfg config.Config, cred *Cred,
 	if source == quota.SourcePassive {
 		origin = fromHeaders
 	}
-	e.applyGroupsFrom(ctx, cfg, cred, raw, source, origin, now, readAt, alerts)
+	e.applyGroupsFrom(ctx, cfg, cred, raw, source, origin, now, readAt, alerts, nil)
 }
 
 // readingOrigin is where the readings that applyGroupsFrom applies come
@@ -2054,8 +2027,10 @@ const (
 )
 
 // applyGroupsFrom is applyGroups, with origin telling where the readings
-// come from.
-func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *Cred, raw []quota.RawGroup, source quota.Source, origin readingOrigin, now, readAt time.Time, alerts bool) {
+// come from. readBy gives, by "<group key>|<window ID>", the time Magpie
+// read a window renewElapsed renews (WindowView MagpieReadAt); nil for
+// readings.
+func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *Cred, raw []quota.RawGroup, source quota.Source, origin readingOrigin, now, readAt time.Time, alerts bool, readBy map[string]time.Time) {
 	requested := origin == fromHeaders
 	keptOnly := cred.keptOnly()
 	var changed []*GroupView
@@ -2140,6 +2115,9 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 			view := WindowView{Window: w, Source: source, ObservedAt: now, ReadAt: readAt}
 			if origin == fromMagpie {
 				view.MagpieReadAt = readAt
+				if at, ok := readBy[key+"|"+w.ID]; ok {
+					view.MagpieReadAt = at
+				}
 			}
 			replaced := false
 			for i := range group.Windows {
@@ -2281,12 +2259,13 @@ func windowOrder(w quota.Window) int {
 // recordSamples writes history samples. Active samples are always written.
 // Passive samples are written when the value changes, at most once per
 // minute per window; a newer value inside that minute waits in pendingSamp.
-// With kept, the group is of an account Magpie reads only when asked, and
-// the last sample of each window is also kept in state.json
-// (store.State Samples): a reading no newer than the one of that sample,
-// such as Magpie's same card, or the window renewElapsed renews from it,
-// applied again after a restart, is not written again.
-func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.Time, kept bool) {
+// The samples of a group of an account Magpie reads only when asked
+// (asked) are written by recordAskedSamples instead.
+func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.Time, asked bool) {
+	if asked {
+		e.recordAskedSamples(group, source, now)
+		return
+	}
 	var records []store.Record
 	for _, w := range group.Windows {
 		if w.Source != source || !w.ObservedAt.Equal(now) {
@@ -2305,13 +2284,6 @@ func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.T
 			record.Reset = w.Reset.Unix()
 		}
 		last, seen := e.lastSample[key]
-		if m := e.keptSample(key); !seen && kept && m != nil {
-			last, seen = sampleMark{at: time.Unix(m.Time, 0), remaining: m.Remaining, reset: m.Reset, read: time.Unix(m.Read, 0)}, true
-		}
-		if kept && seen && !last.read.IsZero() && w.ReadAt.Unix() <= last.read.Unix() {
-			delete(e.pendingSamp, key)
-			continue
-		}
 		if source == quota.SourcePassive && seen {
 			unchanged := last.remaining == record.Remaining && absInt64(last.reset-record.Reset) <= 10
 			if unchanged {
@@ -2320,12 +2292,11 @@ func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.T
 			}
 			if now.Sub(last.at) < time.Minute {
 				e.pendingSamp[key] = record
-				e.pendingRead[key] = w.ReadAt
 				continue
 			}
 		}
 		delete(e.pendingSamp, key)
-		e.noteSample(key, sampleMark{at: now, remaining: record.Remaining, reset: record.Reset, read: w.ReadAt}, kept)
+		e.lastSample[key] = sampleMark{at: now, remaining: record.Remaining, reset: record.Reset}
 		records = append(records, record)
 	}
 	if len(records) > 0 && e.history != nil {
@@ -2335,9 +2306,126 @@ func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.T
 	}
 }
 
+// askedSampleTime is the time of the history sample of w, a window of an
+// account Magpie reads only when asked: the reset that passed for a
+// window renewed after it (quota.Window Elapsed), else the time Magpie
+// read it.
+func askedSampleTime(w WindowView) time.Time {
+	if !w.Elapsed.IsZero() {
+		return w.Elapsed
+	}
+	if !w.MagpieReadAt.IsZero() {
+		return w.MagpieReadAt
+	}
+	return w.ReadAt
+}
+
+// recordAskedSamples writes the history samples of group, a group of an
+// account Magpie reads only when asked, applied now. The history itself
+// tells which readings it has: each sample is timed by its reading
+// (askedSampleTime, to the nanosecond, store.Record Nanos), and a window
+// gets a sample only when that time is after that of its last sample in
+// the history (askedLast). Magpie may give the same reading for days, and
+// the engine applies it again after each restart; it is written once.
+// The samples wait in askedUnwritten until written (writeAsked).
+func (e *Engine) recordAskedSamples(group *GroupView, source quota.Source, now time.Time) {
+	for _, w := range group.Windows {
+		if w.Source != source || !w.ObservedAt.Equal(now) {
+			continue
+		}
+		at := askedSampleTime(w)
+		if at.IsZero() || !at.After(e.askedQueued(group.Key, w.ID)) {
+			continue
+		}
+		record := store.Record{Kind: "s", Time: at.Unix(), Nanos: int64(at.Nanosecond()), Group: group.Key, Window: w.ID,
+			Remaining: w.Remaining, Source: string(source)}
+		if !w.Reset.IsZero() {
+			record.Reset = w.Reset.Unix()
+		}
+		e.askedUnwritten = append(e.askedUnwritten, record)
+	}
+	e.writeAsked()
+}
+
+// askedQueued is the time of the last sample of the window id of the
+// group key waiting in askedUnwritten, zero for none.
+func (e *Engine) askedQueued(key, id string) time.Time {
+	var last time.Time
+	for _, r := range e.askedUnwritten {
+		if r.Group == key && r.Window == id && r.SampleTime().After(last) {
+			last = r.SampleTime()
+		}
+	}
+	return last
+}
+
+// askedGroup reports whether the quota group key, "<provider>:<pin>:
+// <group>", is of a provider whose accounts Magpie reads only when asked.
+func askedGroup(key string) bool {
+	provider, _, _ := strings.Cut(key, ":")
+	p := providers.Lookup(provider)
+	return p != nil && p.ReadWhenAsked
+}
+
+// loadAskedLast reads, once, the time of the last sample in the history of
+// each window of the providers read only when asked (askedLast).
+func (e *Engine) loadAskedLast() error {
+	if e.askedLoaded {
+		return nil
+	}
+	last := map[string]time.Time{}
+	err := e.history.Scan(context.Background(), time.Time{}, e.now().Add(48*time.Hour), func(r store.Record) error {
+		if r.Kind == "s" && askedGroup(r.Group) {
+			key := r.Group + "|" + r.Window
+			if t := r.SampleTime(); t.After(last[key]) {
+				last[key] = t
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	e.askedLast, e.askedLoaded = last, true
+	return nil
+}
+
+// writeAsked writes the samples waiting in askedUnwritten, oldest first,
+// one at a time, leaving out those whose time is not after the last
+// sample of their window in the history. A sample that fails to be
+// written stays, with those after it, and is written by the next call:
+// recordAskedSamples and flushSamples call it.
+func (e *Engine) writeAsked() {
+	if len(e.askedUnwritten) == 0 || e.history == nil {
+		return
+	}
+	if err := e.loadAskedLast(); err != nil {
+		e.logf("warn", "读取历史记录失败，Antigravity 的额度样本稍后再写：%v", err)
+		return
+	}
+	sort.SliceStable(e.askedUnwritten, func(i, j int) bool {
+		return e.askedUnwritten[i].SampleTime().Before(e.askedUnwritten[j].SampleTime())
+	})
+	for len(e.askedUnwritten) > 0 {
+		r := e.askedUnwritten[0]
+		key := r.Group + "|" + r.Window
+		if r.SampleTime().After(e.askedLast[key]) {
+			if err := e.history.Append(r); err != nil {
+				e.logf("warn", "写入历史记录失败，稍后重试：%v", err)
+				return
+			}
+			e.askedLast[key] = r.SampleTime()
+		}
+		e.askedUnwritten = e.askedUnwritten[1:]
+	}
+	e.askedUnwritten = nil
+}
+
 // flushSamples writes pending passive samples whose minute has passed, or
-// all of them when force is set.
+// all of them when force is set, and the samples of accounts read only
+// when asked still to be written (writeAsked).
 func (e *Engine) flushSamples(now time.Time, force bool) {
+	e.writeAsked()
 	var records []store.Record
 	for key, record := range e.pendingSamp {
 		last := e.lastSample[key]
@@ -2345,40 +2433,13 @@ func (e *Engine) flushSamples(now time.Time, force bool) {
 			continue
 		}
 		record.Time = now.Unix()
-		e.noteSample(key, sampleMark{at: now, remaining: record.Remaining, reset: record.Reset, read: e.pendingRead[key]}, e.keptSample(key) != nil)
-		delete(e.pendingRead, key)
+		e.lastSample[key] = sampleMark{at: now, remaining: record.Remaining, reset: record.Reset}
 		records = append(records, record)
 		delete(e.pendingSamp, key)
 	}
 	if len(records) > 0 && e.history != nil {
 		e.history.Append(records...)
 	}
-}
-
-// keptSample is the last sample of the window key that state.json keeps
-// (store.State Samples), nil for none.
-func (e *Engine) keptSample(key string) *store.SampleState {
-	if e.state == nil {
-		return nil
-	}
-	return e.state.Samples[key]
-}
-
-// noteSample records m as the last sample written of the window key, also
-// in state.json with kept.
-func (e *Engine) noteSample(key string, m sampleMark, kept bool) {
-	e.lastSample[key] = m
-	if !kept || e.state == nil {
-		return
-	}
-	if e.state.Samples == nil {
-		e.state.Samples = map[string]*store.SampleState{}
-	}
-	e.state.Samples[key] = &store.SampleState{Time: m.at.Unix(), Remaining: m.remaining, Reset: m.reset}
-	if !m.read.IsZero() {
-		e.state.Samples[key].Read = m.read.Unix()
-	}
-	e.dirty = true
 }
 
 func absInt64(v int64) int64 {

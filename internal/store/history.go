@@ -18,8 +18,13 @@ var ErrHistoryLimit = errors.New("History query exceeds the 20000-bucket memory 
 
 // Record is one line of a history file: a quota sample or an event.
 type Record struct {
-	Kind      string  `json:"k"`           // "s" for a sample, "e" for an event
-	Time      int64   `json:"t"`           // Unix seconds
+	Kind string `json:"k"` // "s" for a sample, "e" for an event
+	Time int64  `json:"t"` // Unix seconds
+	// Nanos is the fraction of the second of Time in nanoseconds, written
+	// only for the samples of an account Magpie reads only when asked,
+	// timed by Magpie's reading, whose time has fractions of a second
+	// (SampleTime).
+	Nanos     int64   `json:"n,omitempty"`
 	Group     string  `json:"g,omitempty"` // quota group key
 	Window    string  `json:"w,omitempty"` // window ID, samples only
 	Remaining float64 `json:"r,omitempty"` // remaining percent, samples only
@@ -38,6 +43,9 @@ type Record struct {
 	// group, events only.
 	Account string `json:"a,omitempty"`
 }
+
+// SampleTime is the time of r with its fraction of a second (Nanos).
+func (r Record) SampleTime() time.Time { return time.Unix(r.Time, r.Nanos) }
 
 // History stores records in one JSON Lines file per UTC day under Dir.
 type History struct {
@@ -104,7 +112,7 @@ func (h *History) QueryContext(ctx context.Context, from, to time.Time) ([]Recor
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].SampleTime().Before(out[j].SampleTime()) })
 	return out, ctx.Err()
 }
 
@@ -200,7 +208,10 @@ func (h *History) QuerySampled(ctx context.Context, from, to time.Time, bucket i
 		if out[i].Group != out[j].Group {
 			return out[i].Group < out[j].Group
 		}
-		return out[i].Window < out[j].Window
+		if out[i].Window != out[j].Window {
+			return out[i].Window < out[j].Window
+		}
+		return out[i].Nanos < out[j].Nanos
 	})
 	return out, ctx.Err()
 }

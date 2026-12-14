@@ -407,6 +407,11 @@ func TestKeptAgyFromMagpie(t *testing.T) {
 		!strings.HasPrefix(read.Reason, "agy's sign-in is due to be renewed.") || read.Plan != "Google AI Pro" || read.ReadAt.Format(time.RFC3339) != "2026-12-13T14:17:05Z" {
 		t.Fatalf("read account: %v %+v", shape(read.Groups), read)
 	}
+	// Magpie gives the Gemini 5-hour window renewed after its reset
+	// (notReadSince).
+	if five := read.Groups[0].Windows[0]; five.ID != "gemini-5h" || five.Elapsed.Format(time.RFC3339) != "2026-12-13T16:18:14Z" || read.Groups[1].Windows[0].Elapsed != (time.Time{}) {
+		t.Fatalf("elapsed: %+v", read.Groups)
+	}
 	if unread.Pin != "agy-cli/0011223344556677" || !unread.NotRead || unread.Unreadable || len(unread.Groups) != 0 || !unread.ReadAt.IsZero() || unread.Plan != "Google AI Pro" {
 		t.Fatalf("unread account: %+v", unread)
 	}
@@ -428,6 +433,8 @@ func TestKeptAgyFormat(t *testing.T) {
 		"other pool":   {Name: "Claude & GPT · 5 hours", Pool: "Gemini", Used: &used, ResetsAt: &at},
 		"no used":      {Name: "Gemini · 7 days", Pool: "Gemini", ResetsAt: &at},
 		"twice":        good,
+		"used since":   {Name: "Gemini · 7 days", Pool: "Gemini", Used: &used, NotReadSince: &at},
+		"reset since":  {Name: "Gemini · 7 days", Pool: "Gemini", Used: new(float64), ResetsAt: &at, NotReadSince: &at},
 	} {
 		q := keptQuota{Provider: "agy-cli", Kind: "subscription", ReadAt: &at, Windows: []keptWindow{good, bad}}
 		if k, ok, err := keptOf(q, "agy-cli/x", at); !errors.Is(err, host.ErrFormat) || ok {
