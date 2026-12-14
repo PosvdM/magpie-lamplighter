@@ -317,10 +317,8 @@
       blocked_5h: "5 小时额度已用完", blocked_7d: "7 天额度已用完", blocked_other: "{0}额度已用完",
       blocked_until: "{0} 重置后恢复点火", blocked_wait: "额度恢复后恢复点火",
       paused_until: "暂停至 {0}", failures: "失败 {0} 次", rolling: "窗口未开始", normal: "正常",
-      withheld_due: "没有额度读数，在上次点火成功 5 小时后的第一个点火时刻点火",
-      last_success_due: "没有 5 小时窗口的当前读数，在上次点火成功 5 小时后的第一个点火时刻点火",
+      withheld_due: "没有额度读数，每个点火时刻照常点火",
       held_unread: "等待 Magpie 读到额度", held_unread_note: "Magpie 上次没有读到这个账号的额度，读到之前不自动点火，可以手动点火",
-      held_reset_unknown: "重置时间未知", held_reset_unknown_note: "读数没有重置时间，5 小时窗口可能仍在使用。读到重置时间或上次读到的重置时间过去之前不自动点火，可以手动点火",
       paused_unreadable: "暂停（读不到）", paused_sign_in: "暂停（登录失效）",
       paused_unread_note: "Magpie 读不到这个账号的额度，读到之后按时刻表点火，可以手动点火",
       paused_sign_in_note: "在 Magpie 中重新登录这个账号后按时刻表点火",
@@ -328,12 +326,12 @@
       unread_unreadable_note: "Magpie 读不到这个账号的额度，不计入合计。",
       unread_sign_in_note: "Magpie 需要重新登录这个账号，不计入合计。",
       unread_suffix_unreadable: "（读不到）", unread_suffix_sign_in: "（登录失效）",
-      ignition_note: "每天在 {0} 点火：5 小时窗口在这一格没在计时就点火，在重置后 {1} 秒、格后 10 分钟内；赶不上就等下一格，不补点。",
+      ignition_note: "每天在 {0} 向每个目标发一次点火请求，不管 5 小时窗口是否在计时：窗口已在计时时，这个请求不改变它的重置时间。窗口在时刻后 10 分钟内重置时（如上一个时刻开始的窗口），等到重置后 {1} 秒再发。时刻后 10 分钟内没点上就等下一个时刻，不补点。",
       no_targets: "没有启用点火的额度组。",
       ignite_now: "立即点火",
-      ignite_confirm: "立即向 {0} 发送一次点火请求？这会开始一个新的 5 小时窗口。",
+      ignite_confirm: "立即向 {0} 发送一次点火请求？5 小时窗口没在计时时，这会开始一个新窗口；已在计时时不改变它。",
       ignite_confirm_withheld: "立即向 {0} 发送一次点火请求？Lamplighter 看不到 Antigravity 的窗口：5 小时窗口已经开始时，这次请求不会开始新窗口。",
-      ignite_confirm_unread: "立即向 {0} 发送一次点火请求？Lamplighter 没有这个 5 小时窗口的当前读数：窗口已经开始时，这次请求不会开始新窗口。",
+      ignite_confirm_unread: "立即向 {0} 发送一次点火请求？Magpie 只在要求时读取这个账号，读数可能早于当前的 5 小时窗口：窗口已经开始时，这次请求不会开始新窗口。",
       ignited: "{0} 点火成功",
       ev_ignite: "点火成功", ev_ignite_manual: "手动点火", ev_ignite_failed: "点火失败", ev_ignite_paused: "点火暂停", ev_model_refused: "模型被拒",
       ev_plan_change: "套餐变化", ev_notify: "已推送", ev_notify_failed: "推送失败", ev_codex_reset: "重置信号", ev_error: "错误",
@@ -528,10 +526,8 @@
       blocked_5h: "5-hour quota used up", blocked_7d: "7-day quota used up", blocked_other: "{0} quota used up",
       blocked_until: "Ignition resumes after the reset at {0}", blocked_wait: "Ignition resumes when the quota recovers",
       paused_until: "Paused until {0}", failures: "{0} failures", rolling: "Window not started", normal: "Normal",
-      withheld_due: "No quota reading; ignited at the first ignition time 5 hours after the last success",
-      last_success_due: "No current reading of the 5-hour window; ignited at the first ignition time 5 hours after the last success",
+      withheld_due: "No quota reading; ignited at every ignition time all the same",
       held_unread: "Waiting for Magpie to read the quota", held_unread_note: "Magpie could not read this account's quota last time. No automatic ignition until it does; you can still ignite manually.",
-      held_reset_unknown: "Reset time unknown", held_reset_unknown_note: "The reading has no reset time, and the 5-hour window may still be in use. No automatic ignition until a reading has one or the last reset read has passed; you can still ignite manually.",
       paused_unreadable: "Paused (unreadable)", paused_sign_in: "Paused (signed out)",
       paused_unread_note: "Magpie cannot read this account's quota. Ignition follows the slots once it can; you can still ignite manually.",
       paused_sign_in_note: "Ignition follows the slots once the account is signed in again in Magpie.",
@@ -539,12 +535,12 @@
       unread_unreadable_note: "Magpie cannot read this account's quota; it is left out of the total.",
       unread_sign_in_note: "Magpie needs this account signed in again; it is left out of the total.",
       unread_suffix_unreadable: " (unreadable)", unread_suffix_sign_in: " (signed out)",
-      ignition_note: "Ignites at {0} every day: a 5-hour window not running at a slot is ignited {1} seconds after its reset, within 10 minutes of the slot; a slot missed is not made up for.",
+      ignition_note: "Sends every target one ignition request at {0} every day, whether its 5-hour window is running or not: a request into a running window does not change its reset. A window that resets within 10 minutes after the time (such as the one the previous time started) gets the request {1} seconds after its reset. A time missed by more than 10 minutes is not made up for.",
       no_targets: "No quota group has ignition enabled.",
       ignite_now: "Ignite now",
-      ignite_confirm: "Send an ignition request to {0} now? This starts a new 5-hour window.",
+      ignite_confirm: "Send an ignition request to {0} now? It starts a new 5-hour window when none is running, and leaves a running one as it is.",
       ignite_confirm_withheld: "Send an ignition request to {0} now? Lamplighter cannot see the Antigravity window: if a 5-hour window has already started, this request does not start a new one.",
-      ignite_confirm_unread: "Send an ignition request to {0} now? Lamplighter has no current reading of the 5-hour window: if it has already started, this request does not start a new one.",
+      ignite_confirm_unread: "Send an ignition request to {0} now? Magpie reads this account only when asked, so its reading may be older than the current 5-hour window: if it has already started, this request does not start a new one.",
       ignited: "{0} ignited",
       ev_ignite: "Ignited", ev_ignite_manual: "Manual ignition", ev_ignite_failed: "Ignition failed", ev_ignite_paused: "Ignition paused", ev_model_refused: "Model refused",
       ev_plan_change: "Plan changed", ev_notify: "Notified", ev_notify_failed: "Notification failed", ev_codex_reset: "Reset signal", ev_error: "Error",
@@ -1696,10 +1692,9 @@
     var circuit = parseTime(t.circuit_until);
     if (circuit) return { kind: "failure", text: tr("paused_until", fmtDateTime(circuit)), title: t.circuit_reason };
     if (t.consecutive_failures > 0) return { kind: "warning", text: tr("failures", t.consecutive_failures), title: t.last_error };
-    if (t.held === "unread" || t.held === "reset_unknown") return { kind: "muted", text: tr("held_" + t.held), title: tr("held_" + t.held + "_note") };
+    if (t.held === "unread") return { kind: "muted", text: tr("held_unread"), title: tr("held_unread_note") };
     if (t.rolling) return { kind: "muted", text: tr("rolling") };
     if (t.usage_withheld) return { kind: "success", text: tr("normal"), title: tr("withheld_due") };
-    if (t.from_last_success) return { kind: "success", text: tr("normal"), title: tr("last_success_due") };
     return { kind: "success", text: tr("normal") };
   }
 
@@ -1759,9 +1754,10 @@
       var st = targetStatus(t), title = groupTitle(t.key, t.label);
       var button = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: translate("ignite_now"), onclick: function () {
         // Lamplighter cannot see the window of an account whose usage Magpie
-        // withholds, nor one it has no current reading of
-        // (from_last_success), so their confirmation promises no new window.
-        var confirm = t.usage_withheld ? "ignite_confirm_withheld" : t.from_last_success ? "ignite_confirm_unread" : "ignite_confirm";
+        // withholds, and the reading of one Magpie reads only when asked
+        // (read_when_asked) may be older than it, so their confirmation
+        // promises no new window.
+        var confirm = t.usage_withheld ? "ignite_confirm_withheld" : t.read_when_asked ? "ignite_confirm_unread" : "ignite_confirm";
         if (!confirmed(button, translate(confirm, title))) return;
         runAction(button, API + "/ignite", { target: t.key }, translate("ignited", title));
       } });

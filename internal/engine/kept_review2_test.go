@@ -122,11 +122,11 @@ func TestErrorOnlyClaudeCardShowsAtOnceAndTheSameReadingReturns(t *testing.T) {
 }
 
 // A full 5-hour window without a reset, read while the reset of the
-// window's last reading with one is still to come, waits for that reset:
-// Magpie failed to read the reset, and the window shown stays (see
-// TestFullClaudeWindowOfAnUnknownResetIsNoReset). After it, or without
-// such a reading, the window has not started and is ignited.
-func TestFullClaudeWindowBeforeItsKnownResetWaits(t *testing.T) {
+// window's last reading with one is still to come, is left out: Magpie
+// failed to read the reset, and the window shown stays (see
+// TestFullClaudeWindowOfAnUnknownResetIsNoReset). Ignition does not wait
+// for it: every slot ignites the target, as at 17:00 here.
+func TestFullClaudeWindowBeforeItsKnownResetKeepsTheWindow(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(5*time.Hour), 40))
 	ctx := context.Background()
@@ -138,9 +138,8 @@ func TestFullClaudeWindowBeforeItsKnownResetWaits(t *testing.T) {
 	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining != 40 {
 		t.Fatalf("window %+v", w)
 	}
-	e.performDue(ctx, cfg)
-	if len(h.executed) != 0 {
-		t.Fatalf("ignited %+v", h.executed)
+	if held := claudeHeld(t, e); held != "" {
+		t.Fatalf("held %q", held)
 	}
 	// After the reset, on the 17:00 slot.
 	c.add(5 * time.Hour)

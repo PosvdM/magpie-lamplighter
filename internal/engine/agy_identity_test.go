@@ -152,7 +152,14 @@ func TestAgyIgnitionNeedsAnIdentityChecker(t *testing.T) {
 	ec.host = plainHost{hc}
 	ec.poll(ctx, ec.config(), c.t, "", false)
 	ec.performDue(ctx, ec.config())
-	if len(hc.executed) != 1 || hc.executed[0].Account != "3" {
+	// Every target is ignited at the slot, the Codex accounts too.
+	claude := 0
+	for _, req := range hc.executed {
+		if req.Account == "3" {
+			claude++
+		}
+	}
+	if claude != 1 {
 		t.Fatalf("automatic Claude: %+v", hc.executed)
 	}
 }

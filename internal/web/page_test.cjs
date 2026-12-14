@@ -4706,8 +4706,8 @@ test("a target whose ignition waits for Magpie says why", () => {
   const ctx = context(["targetStatus"], { translate: (key) => key, parseTime: () => null, fmtDateTime: String });
   assert.deepEqual(plain(ctx.targetStatus({ held: "unread", consecutive_failures: 0 })),
     { kind: "muted", text: "held_unread", title: "held_unread_note" });
-  assert.deepEqual(plain(ctx.targetStatus({ held: "reset_unknown", consecutive_failures: 0 })),
-    { kind: "muted", text: "held_reset_unknown", title: "held_reset_unknown_note" });
+  // A reset that is not known holds nothing back: every slot ignites.
+  assert.equal(ctx.targetStatus({ held: "reset_unknown", consecutive_failures: 0 }).text, "normal");
   assert.equal(ctx.targetStatus({ consecutive_failures: 0 }).text, "normal");
 });
 
@@ -4776,14 +4776,14 @@ test("the foot of a group Magpie reads only when asked gives the time Magpie rea
   assert.equal(ctx.freshness({ windows: [{ observed_at: "2026-12-14T10:00:00Z", source: "active" }] }).textContent, "source_activeupdated: 2026-12-14T10:00:00.000Z");
 });
 
-test("a target without a current reading of its window says how it is scheduled, and its confirmation promises no new window", () => {
+test("a target of an account Magpie reads only when asked is normal, and its confirmation promises no new window", () => {
   const ctx = context(["targetStatus"], { translate: (key) => key, parseTime: () => null, fmtDateTime: String });
-  assert.deepEqual(plain(ctx.targetStatus({ from_last_success: true, consecutive_failures: 0 })),
-    { kind: "success", text: "normal", title: "last_success_due" });
+  assert.deepEqual(plain(ctx.targetStatus({ read_when_asked: true, consecutive_failures: 0 })),
+    { kind: "success", text: "normal" });
   const vmCtx = vm.createContext({});
   vm.runInContext(pageVar("I18N"), vmCtx);
   for (const lang of ["zh", "en"]) {
-    for (const key of ["read_at", "usage_not_read", "usage_not_read_note", "refresh_asked", "refresh_all_asked", "last_success_due"]) {
+    for (const key of ["read_at", "usage_not_read", "usage_not_read_note", "refresh_asked", "refresh_all_asked"]) {
       assert.ok(vm.runInContext("I18N." + lang + "." + key, vmCtx), lang + " " + key);
     }
     const confirm = vm.runInContext("I18N." + lang + ".ignite_confirm_unread", vmCtx);

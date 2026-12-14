@@ -22,8 +22,8 @@ func local(hour, minute int) time.Time {
 }
 
 func TestWaitsForDailyStart(t *testing.T) {
-	due := schedule().DueAt(&store.TargetState{}, time.Time{}, local(5, 0))
-	if !due.Equal(local(7, 0)) {
+	due := schedule().Due(&store.TargetState{}, time.Time{}, local(5, 0))
+	if !due.Equal(local(7, 0).Add(3 * time.Second)) {
 		t.Fatalf("due %v", due.In(shanghai))
 	}
 }
@@ -38,7 +38,7 @@ func TestRollingResetIsDetectedFromTwoObservations(t *testing.T) {
 	if !Observe(ts, second.Add(5*time.Hour), second, false) {
 		t.Fatal("reset moving with time must be rolling")
 	}
-	if due := schedule().DueAt(ts, second.Add(5*time.Hour), second); !due.Equal(local(12, 0)) {
+	if due := schedule().Due(ts, second.Add(5*time.Hour), second); !due.Equal(local(12, 0).Add(3 * time.Second)) {
 		t.Fatalf("rolling window should be due at the next slot, got %v", due.In(shanghai))
 	}
 }
@@ -223,58 +223,6 @@ func TestPinHeld(t *testing.T) {
 		}
 		if c.want && (Classify(c.err) != Transient || failure.Diagnose(c.err).Reason != "") {
 			t.Errorf("%v: a held account must be retried and is no rate limit", c.err)
-		}
-	}
-}
-
-func TestInWindow(t *testing.T) {
-	s := schedule()
-	for _, c := range []struct {
-		at   time.Time
-		want bool
-	}{
-		{local(6, 59), false}, {local(7, 0), true}, {local(22, 10), true}, {local(22, 11), false},
-	} {
-		if got := s.InWindow(c.at); got != c.want {
-			t.Errorf("%v: got %v want %v", c.at, got, c.want)
-		}
-	}
-}
-
-func overnight() Schedule {
-	s := schedule()
-	s.Cfg.StartHour, s.Cfg.EndHour = 22, 2
-	return s
-}
-
-func TestInWindowAcrossMidnight(t *testing.T) {
-	s := overnight()
-	for _, c := range []struct {
-		at   time.Time
-		want bool
-	}{
-		{local(21, 59), false}, {local(22, 0), true}, {local(23, 59), true},
-		{local(0, 0), true}, {local(1, 0), true}, {local(2, 10), true},
-		{local(2, 11), false}, {local(12, 0), false},
-	} {
-		if got := s.InWindow(c.at); got != c.want {
-			t.Errorf("%v: got %v want %v", c.at, got, c.want)
-		}
-	}
-}
-
-// The tolerance of a slot at end_hour can carry the hours past midnight.
-func TestInWindowWhenToleranceCrossesMidnight(t *testing.T) {
-	s := schedule()
-	s.Cfg.StartHour, s.Cfg.EndHour = 7, 0
-	for _, c := range []struct {
-		at   time.Time
-		want bool
-	}{
-		{local(0, 5), true}, {local(0, 10), true}, {local(0, 11), false}, {local(6, 59), false},
-	} {
-		if got := s.InWindow(c.at); got != c.want {
-			t.Errorf("%v: got %v want %v", c.at, got, c.want)
 		}
 	}
 }

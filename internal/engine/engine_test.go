@@ -178,6 +178,10 @@ func newTestEngineIn(t *testing.T, h *fakeHost, c *clock, dir string) (*Engine, 
 	cfg.Timezone = "Asia/Shanghai"
 	// The tests run with ignition on; a new installation has it off.
 	cfg.Ignition.Enabled = true
+	// A slot ignites at the slot plus grace_seconds (ignite.Schedule.Due);
+	// most tests run the engine at the slot itself. A test of the grace
+	// sets it.
+	cfg.Ignition.GraceSeconds = 0
 	if h.now == nil {
 		h.now = c.now
 	}
@@ -441,7 +445,7 @@ func TestIgnitionIsConfirmedFromResponseHeaders(t *testing.T) {
 	}
 	e.refreshTargets(cfg)
 	for _, target := range e.Status().Targets {
-		if target.Key == "claude:3:claude:main" && !target.NextDue.Equal(c.t.Add(5*time.Hour+3*time.Second).UTC()) {
+		if target.Key == "claude:3:claude:main" && !target.NextDue.Equal(c.t.Add(5*time.Hour+time.Duration(cfg.Ignition.GraceSeconds)*time.Second).UTC()) {
 			t.Fatalf("next due %v", target.NextDue)
 		}
 	}

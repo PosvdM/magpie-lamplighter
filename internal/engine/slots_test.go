@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PosvdM/magpie-lamplighter/internal/config"
+	"github.com/PosvdM/magpie-lamplighter/internal/failure"
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/providers"
+	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 )
 
 // A window that is not running between slots, as after a restart or once
@@ -199,61 +202,205 @@ func TestFailureEventNamesTheRetryThatRuns(t *testing.T) {
 	}
 }
 
-// A Claude window renewed after its reset passed (renewElapsed) keeps the
-// reset for ignition: reset 12:09:30 plus 60 seconds of grace falls after
-// the 12:00 slot's tolerance, so the window is ignited at 17:00, not as
-// one whose reset is unknown at 12:09:40.
-func TestRenewedClaudeWindowKeepsTheGrace(t *testing.T) {
-	ctx := context.Background()
-	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
-	reset := time.Date(2026, 12, 1, 12, 9, 30, 0, shanghai)
-	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, reset, 40))
-	cfg := e.config()
-	cfg.Ignition.GraceSeconds = 60
-	e.Configure(cfg, nil)
-	e.poll(ctx, cfg, c.t, "", false)
-	c.t = time.Date(2026, 12, 1, 12, 9, 40, 0, shanghai)
-	e.pollKept(ctx)
-	if group := claudeTarget(t, e).group; true {
-		w, _ := group.fiveHour()
-		if !w.Reset.IsZero() || !w.Elapsed.Equal(reset) {
-			t.Fatalf("window not renewed: %+v", w)
+// claudeSlotEngine is newKeptClaudeEngine whose Claude account 3 shows the
+// 5-hour window reset ends, with remaining left, and whose ignitions show
+// in Magpie's card the window they hit, read a second after the request:
+// a running window keeps its reset, and after its reset the request
+// starts a new one that ends 5 hours later.
+func claudeSlotEngine(t *testing.T, c *clock, reset time.Time, remaining float64) (*Engine, *fakeHost) {
+	t.Helper()
+	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, reset, remaining))
+	current := reset
+	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
+		if !current.After(c.t) {
+			current = c.t.Add(5 * time.Hour)
+		}
+		setKept(h, claudeCard("3", c.t.Add(time.Second), current, 99))
+		return host.ModelResponse{StatusCode: 200}, nil
+	}
+	return e, h
+}
+
+// claudeRequests counts the requests sent to the Claude account 3.
+func claudeRequests(h *fakeHost) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, req := range h.executed {
+		if req.Account == "3" {
+			n++
 		}
 	}
-	e.performDue(ctx, cfg)
-	if len(h.executed) != 0 {
-		t.Fatalf("ignited at 12:09:40: %+v", h.executed)
-	}
-	e.refreshTargets(cfg)
-	if view, _ := statusTarget(e, "claude:3:claude:main"); !view.NextDue.Equal(time.Date(2026, 12, 1, 17, 0, 0, 0, shanghai)) {
-		t.Fatalf("next due %v, want 17:00", view.NextDue.In(shanghai))
-	}
+	return n
+}
 
-	// A reset within the tolerance with its grace is ignited after the
-	// grace.
-	c.t = time.Date(2026, 12, 1, 17, 0, 0, 0, shanghai)
-	reset = time.Date(2026, 12, 1, 17, 2, 0, 0, shanghai)
-	e, h, _ = newKeptClaudeEngine(t, c, claudeCard("3", c.t, reset, 40))
-	e.Configure(cfg, nil)
-	e.poll(ctx, cfg, c.t, "", false)
-	c.t = time.Date(2026, 12, 1, 17, 2, 10, 0, shanghai)
-	e.pollKept(ctx)
-	e.performDue(ctx, cfg)
-	if len(h.executed) != 0 {
-		t.Fatalf("ignited within the grace: %+v", h.executed)
+// claudeNextDue is next_due of the Claude target.
+func claudeNextDue(t *testing.T, e *Engine) time.Time {
+	t.Helper()
+	e.refreshTargets(e.config())
+	view, ok := statusTarget(e, "claude:3:claude:main")
+	if !ok {
+		t.Fatal("missing the Claude target")
 	}
-	e.refreshTargets(cfg)
-	if view, _ := statusTarget(e, "claude:3:claude:main"); !view.NextDue.Equal(reset.Add(time.Minute)) {
-		t.Fatalf("next due %v, want 17:03", view.NextDue.In(shanghai))
+	return view.NextDue
+}
+
+// A slot ignites a target whose window runs across it, once: the request
+// leaves the window's reset as it is, and the slot is done.
+func TestEverySlotIgnitesARunningWindowOnce(t *testing.T) {
+	ctx := context.Background()
+	at := func(hour, minute, second int) time.Time {
+		return time.Date(2026, 12, 1, hour, minute, second, 0, shanghai)
+	}
+	c := &clock{t: at(12, 0, 0)}
+	e, h := claudeSlotEngine(t, c, at(15, 0, 0), 40)
+	cfg := e.config()
+	e.poll(ctx, cfg, c.t, "", false)
+	if due := claudeNextDue(t, e); !due.Equal(c.t) {
+		t.Fatalf("next due %v", due.In(shanghai))
+	}
+	e.performDue(ctx, cfg)
+	if claudeRequests(h) != 1 {
+		t.Fatalf("not ignited at the slot: %+v", h.executed)
+	}
+	if w := statusWindow(e, "3", quota.WindowFiveHour); !w.Reset.Equal(at(15, 0, 0)) {
+		t.Fatalf("window %+v", w)
+	}
+	if ts := e.state.Target("claude:3:claude:main"); ts.LastSuccessEpoch == 0 || ts.ConsecutiveFailures != 0 {
+		t.Fatalf("target %+v", ts)
+	}
+	for _, now := range []time.Time{at(12, 0, 30), at(12, 5, 0), at(12, 10, 0)} {
+		c.t = now
+		e.performDue(ctx, cfg)
+	}
+	if claudeRequests(h) != 1 {
+		t.Fatalf("ignited again within the slot: %+v", h.executed)
+	}
+	// The next slot: the window of the success ends at 17:00, within its
+	// tolerance; the reset at 15:00 is outside it.
+	if due := claudeNextDue(t, e); !due.Equal(at(17, 0, 0)) {
+		t.Fatalf("next due %v", due.In(shanghai))
 	}
 }
 
-// A Codex window that resets within the tolerance of a slot is known as a
-// rolling placeholder within it: the scheduled query at 12:05 is the first
-// to show the placeholder, so the credential is queried again 30 seconds
-// later (noteRollingCheck), which tells it, and the window is ignited at
-// 12:05:30 instead of waiting for 17:00.
-func TestCodexResetWithinTheToleranceIsIgnitedInTheSlot(t *testing.T) {
+// The chain: the window an ignition at a slot started resets grace_seconds
+// after the next slot, and that slot waits for its reset plus
+// grace_seconds, then starts the next window.
+func TestChainWaitsForTheWindowTheLastSlotStarted(t *testing.T) {
+	ctx := context.Background()
+	at := func(hour, minute, second int) time.Time {
+		return time.Date(2026, 12, 1, hour, minute, second, 0, shanghai)
+	}
+	c := &clock{t: at(6, 50, 0)}
+	e, h := claudeSlotEngine(t, c, time.Time{}, 100)
+	cfg := e.config()
+	cfg.Ignition.GraceSeconds = 3
+	e.Configure(cfg, nil)
+	cfg = e.config()
+	e.poll(ctx, cfg, c.t, "", false)
+	if due := claudeNextDue(t, e); !due.Equal(at(7, 0, 3)) {
+		t.Fatalf("next due %v", due.In(shanghai))
+	}
+	c.t = at(7, 0, 3)
+	e.performDue(ctx, cfg)
+	if claudeRequests(h) != 1 {
+		t.Fatalf("not ignited at 07:00: %+v", h.executed)
+	}
+	if w := statusWindow(e, "3", quota.WindowFiveHour); !w.Reset.Equal(at(12, 0, 3)) {
+		t.Fatalf("window %+v", w)
+	}
+	if due := claudeNextDue(t, e); !due.Equal(at(12, 0, 6)) {
+		t.Fatalf("next due %v", due.In(shanghai))
+	}
+	c.t = at(12, 0, 3)
+	e.performDue(ctx, cfg)
+	if claudeRequests(h) != 1 {
+		t.Fatalf("ignited before the reset plus the grace: %+v", h.executed)
+	}
+	c.t = at(12, 0, 6)
+	e.performDue(ctx, cfg)
+	if claudeRequests(h) != 2 {
+		t.Fatalf("not ignited after the reset: %+v", h.executed)
+	}
+	if w := statusWindow(e, "3", quota.WindowFiveHour); !w.Reset.Equal(at(17, 0, 6)) {
+		t.Fatalf("window %+v", w)
+	}
+}
+
+// Whether a slot succeeded is kept in state.json (LastSuccessEpoch): an
+// engine restarted within the slot does not ignite it again, and one that
+// starts after the tolerance of a slot does not make it up.
+func TestRestartWithinTheSlotDoesNotIgniteAgain(t *testing.T) {
+	ctx := context.Background()
+	at := func(hour, minute, second int) time.Time {
+		return time.Date(2026, 12, 1, hour, minute, second, 0, shanghai)
+	}
+	c := &clock{t: at(12, 0, 0)}
+	e, h := claudeSlotEngine(t, c, at(15, 0, 0), 40)
+	cfg := e.config()
+	e.poll(ctx, cfg, c.t, "", false)
+	e.performDue(ctx, cfg)
+	if claudeRequests(h) != 1 {
+		t.Fatalf("not ignited at the slot: %+v", h.executed)
+	}
+	e.saveState()
+	restart := func(now time.Time) *Engine {
+		c.t = now
+		r, _ := newTestEngineIn(t, h, c, e.defaultDataDir)
+		rc := r.config()
+		rc.Providers["codex"] = config.Provider{Monitor: true}
+		r.Configure(rc, nil)
+		r.poll(ctx, r.config(), c.t, "", false)
+		return r
+	}
+	r := restart(at(12, 3, 0))
+	r.performDue(ctx, r.config())
+	if claudeRequests(h) != 1 {
+		t.Fatalf("ignited again after a restart within the slot: %+v", h.executed)
+	}
+	if due := claudeNextDue(t, r); !due.Equal(at(17, 0, 0)) {
+		t.Fatalf("next due after the restart %v", due.In(shanghai))
+	}
+	// Stopped over the 17:00 slot: not made up at 17:15.
+	r = restart(at(17, 15, 0))
+	r.performDue(ctx, r.config())
+	if claudeRequests(h) != 1 {
+		t.Fatalf("a passed slot was made up: %+v", h.executed)
+	}
+	if due := claudeNextDue(t, r); !due.Equal(at(22, 0, 0)) {
+		t.Fatalf("next due %v", due.In(shanghai))
+	}
+}
+
+// Every slot still skips a target Magpie cannot read (unreadOf) and one
+// whose credential waits for a new one, whatever its window.
+func TestEverySlotSkipsUnreadAndBlockedTargets(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
+	e, h, _ := newKeptClaudeEngine(t, c, host.KeptQuota{Pin: "3", Unreadable: true, Reason: "usage unavailable"})
+	cfg := e.config()
+	e.poll(ctx, cfg, c.t, "", false)
+	e.performDue(ctx, cfg)
+	if claudeRequests(h) != 0 || claudeHeld(t, e) != heldUnread || !claudeNextDue(t, e).IsZero() {
+		t.Fatalf("unread target: %+v, held %q", h.executed, claudeHeld(t, e))
+	}
+
+	e, h = claudeSlotEngine(t, c, time.Time{}, 100)
+	e.poll(ctx, cfg, c.t, "", false)
+	st := e.state.Credential("3")
+	st.Reason, st.Since = failure.ReasonAuth, c.t.Add(-time.Hour).Unix()
+	e.performDue(ctx, cfg)
+	if claudeRequests(h) != 0 || !claudeNextDue(t, e).IsZero() {
+		t.Fatalf("blocked credential: %+v", h.executed)
+	}
+}
+
+// A Codex window that resets within the tolerance of a slot is ignited
+// after its reset within the slot, whether or not a reading has told the
+// placeholder of the window that has not started since: the first reading
+// after the reset already shows one, about 5 hours ahead, outside the
+// tolerance. No second query of the account is needed for it.
+func TestCodexResetWithinTheToleranceIsIgnitedAfterIt(t *testing.T) {
 	ctx := context.Background()
 	c := &clock{t: time.Date(2026, 12, 1, 11, 58, 0, 0, shanghai)}
 	h := standardHost(c)
@@ -273,30 +420,42 @@ func TestCodexResetWithinTheToleranceIsIgnitedInTheSlot(t *testing.T) {
 			strconv.FormatInt(reset.Unix(), 10) + `},"secondary_window":{"used_percent":10,"limit_window_seconds":604800,"reset_after_seconds":86400}}}`
 		return httpResponse{StatusCode: 200, Body: []byte(body)}
 	}
+	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
+		return host.ModelResponse{StatusCode: 200}, nil
+	}
 	e, _ := newTestEngine(t, h, c)
 	cfg := e.config()
 	key := "codex:1:codex:main"
+	requests := func() int {
+		n := 0
+		for _, req := range h.executed {
+			if req.Account == "1" {
+				n++
+			}
+		}
+		return n
+	}
 	e.poll(ctx, cfg, c.t, "", false)
-
+	e.refreshTargets(cfg)
+	if view, _ := statusTarget(e, key); !view.NextDue.Equal(oldReset) {
+		t.Fatalf("next due %v, want 12:05", view.NextDue.In(shanghai))
+	}
+	c.t = time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)
+	e.performDue(ctx, cfg)
+	if requests() != 0 {
+		t.Fatalf("ignited before the reset: %+v", h.executed)
+	}
 	c.t = oldReset
 	e.poll(ctx, cfg, c.t, "", false)
 	if e.state.Target(key).RollingReset {
 		t.Fatal("one reading told a rolling placeholder")
 	}
-	if _, next := e.probes(c.t); !next.Equal(oldReset.Add(30 * time.Second)) {
-		t.Fatalf("next probe %v, want 12:05:30", next.In(shanghai))
+	e.performDue(ctx, cfg)
+	if requests() != 1 {
+		t.Fatalf("not ignited after the reset: %+v", h.executed)
 	}
-	c.t = oldReset.Add(30 * time.Second)
-	e.runProbes(ctx, cfg, c.t)
-	if !e.state.Target(key).RollingReset {
-		t.Fatal("the second reading did not tell the rolling placeholder")
-	}
-	e.refreshTargets(cfg)
-	if view, _ := statusTarget(e, key); !view.NextDue.Equal(c.t) {
-		t.Fatalf("next due %v, want 12:05:30", view.NextDue.In(shanghai))
-	}
-	// The check ran once: a fixed reset or the placeholder is known now.
-	if due, _ := e.probes(c.t.Add(time.Minute)); len(due) != 0 {
+	// No query of the account 30 seconds later.
+	if due, _ := e.probes(oldReset.Add(30 * time.Second)); len(due) != 0 {
 		t.Fatalf("probes %+v", due)
 	}
 }

@@ -337,8 +337,9 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 	e.mu.Lock()
 	for key, g := range e.groups {
 		startStates[key] = [2]bool{g.startKnown, g.rolling}
-		// That an agy-cli window has not started is known (askedRolling).
-		if e.state != nil && askedRolling(*g, e.state.Target(key)) {
+		// That an agy-cli window has not started is known (GroupView
+		// placeholder, which the loop sets: the tools read no e.state).
+		if g.placeholder {
 			startStates[key] = [2]bool{true, true}
 		}
 	}

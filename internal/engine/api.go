@@ -659,8 +659,9 @@ func (e *Engine) Status() Status {
 		for _, group := range groups {
 			gs := GroupStatus{Key: group.Key, Label: group.Label, SourceLabel: group.SourceLabel, Unread: group.unread}
 			// The 5-hour window of an agy-cli account that has not started
-			// shows full, without the reset of its placeholder (askedRolling).
-			placeholder := e.state != nil && askedRolling(*group, e.state.Target(group.Key))
+			// shows full, without the reset of its placeholder (GroupView
+			// placeholder, which the loop sets: Status reads no e.state).
+			placeholder := group.placeholder
 			for _, w := range group.Windows {
 				ws := WindowStatus{
 					ID:            w.ID,

@@ -289,8 +289,8 @@ func TestManualRefreshSendsNoticesBeforeTheClaudeRefresh(t *testing.T) {
 
 // A full 5-hour window without a reset, read while the reset of the
 // window shown is still to come, is no reading of the window: the window
-// shown stays, with no history, reset or recovery notification, and is not
-// ignited. Its reset renews it. Without a window shown, as after a card
+// shown stays, with no history, reset or recovery notification. Its reset
+// renews it. Without a window shown, as after a card
 // with only an error, see TestFullClaudeWindowOfAnUnknownResetAfterAnErrorCard.
 func TestFullClaudeWindowOfAnUnknownResetIsNoReset(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
@@ -318,10 +318,6 @@ func TestFullClaudeWindowOfAnUnknownResetIsNoReset(t *testing.T) {
 		if strings.Contains(ev.Kind, "reset") {
 			t.Fatalf("event %+v", ev)
 		}
-	}
-	e.performDue(ctx, cfg)
-	if len(h.executed) != 0 {
-		t.Fatalf("ignited %+v", h.executed)
 	}
 
 	// The reset renews the window shown.

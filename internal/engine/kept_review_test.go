@@ -109,28 +109,22 @@ func TestUnreadableClaudeCardIsNeitherRenewedNorIgnited(t *testing.T) {
 	}
 }
 
-// A used 5-hour window without a reset is a running window whose end is
-// unknown, not one that has not started: automatic ignition waits. A full
-// window without a reset has not started.
-func TestClaudeWindowWithoutAResetIsNotIgnited(t *testing.T) {
+// A 5-hour window without a reset does not hold ignition back, used or
+// not: every slot ignites every target, and a request into a running
+// window leaves it as it is.
+func TestClaudeWindowWithoutAResetIsIgnitedAtTheSlot(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, time.Time{}, 60))
 	ctx := context.Background()
 	cfg := e.config()
 	e.poll(ctx, cfg, c.t, "", false)
-	if held := claudeHeld(t, e); held != heldResetUnknown {
-		t.Fatalf("held %q", held)
-	}
-	e.performDue(ctx, cfg)
-	if len(h.executed) != 0 {
-		t.Fatalf("ignited %+v", h.executed)
-	}
-
-	h.kept = []host.KeptQuota{claudeCard("3", c.t.Add(time.Minute), time.Time{}, 100)}
-	c.add(time.Minute)
-	e.pollKept(ctx)
 	if held := claudeHeld(t, e); held != "" {
 		t.Fatalf("held %q", held)
+	}
+	c.add(time.Duration(cfg.Ignition.GraceSeconds) * time.Second)
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 1 {
+		t.Fatalf("executed %+v", h.executed)
 	}
 }
 

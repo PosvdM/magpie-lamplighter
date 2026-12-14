@@ -232,6 +232,8 @@ func TestAgyAccountReachesOnlyMagpie(t *testing.T) {
 	// The engine's clock is put on a slot, at which it is due.
 	slot := time.Now().In(shanghai).Truncate(time.Hour)
 	slot = slot.Add(-time.Duration(slot.Hour()%5) * time.Hour)
+	// The request goes out grace_seconds after the slot.
+	slot = slot.Add(time.Duration(cfg.Ignition.GraceSeconds) * time.Second)
 	e.now = func() time.Time { return slot }
 	e.performDue(ctx, e.config())
 	if gateway.sent("POST /v1/chat/completions") != 1 || len(eventsOf(e, "ignite")) != 1 {
