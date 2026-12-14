@@ -2035,8 +2035,9 @@ func (e *Engine) queryCredWith(ctx context.Context, cfg config.Config, cred *Cre
 // (queryView), which therefore never have Magpie refresh; after a
 // scheduled round or a probe, the loop has Magpie refresh one such account
 // whose reading has grown old at the end of its pass (startKeptRefresh). The
-// windows whose reset has passed since the reading are renewed in any case
-// (renewElapsed).
+// windows whose reset has passed since the reading are renewed
+// (renewElapsed), except for the confirmation of a manual ignition (track
+// false) that read no reading.
 //
 // Magpie's kept reading counts as a working query (noteCredentialOK) when
 // it can be read and Magpie's card does not say that its last attempt to
@@ -2054,7 +2055,14 @@ func (e *Engine) queryKept(ctx context.Context, cfg config.Config, cred *Cred, t
 			e.keptRefreshWanted = true
 		}
 	}
-	e.renewElapsed(ctx, cfg, cred)
+	if track || err == nil {
+		// The confirmation of a manual ignition (track false) that read no
+		// reading, such as a card that says Magpie cannot read the account
+		// or asks to sign in again, changes nothing (takeKept): it renews
+		// no window either, which would count a window as full that
+		// Magpie may no longer read, with history and alerts.
+		e.renewElapsed(ctx, cfg, cred)
+	}
 	if track {
 		e.noteSignIn(ctx, cred)
 	}

@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/PosvdM/magpie-lamplighter/internal/config"
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
+	"github.com/PosvdM/magpie-lamplighter/internal/notify"
 	"github.com/PosvdM/magpie-lamplighter/internal/providers"
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
@@ -302,4 +305,54 @@ func TestPlansOfUnloadedTargetsAreDropped(t *testing.T) {
 	if ts := e.state.Target("claude:3:claude:main"); ts.KnownResetEpoch == 0 || ts.PlanDueEpoch == 0 {
 		t.Fatalf("loaded target %+v", ts)
 	}
+}
+
+// The confirmation of a manual ignition that reads a card asking to sign
+// in again changes nothing: the window shown, which reset at 12:05 while
+// the request ran, is not renewed as full, written to the history or
+// alerted on.
+func TestManualConfirmationRenewsNothingOnABadCard(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{t: round3At(12, 0, 0, 0)}
+	e, h, sender := newKeptClaudeEngine(t, c, claudeCard("3", c.t, round3At(12, 5, 0, 0), 40))
+	cfg := e.config()
+	cfg.RecoveryNotify = config.WindowModes{FiveHour: config.RecoveryAll}
+	e.Configure(cfg, nil)
+	e.alerts.Cfg = e.config()
+	cfg = e.config()
+	e.poll(ctx, cfg, c.t, "", false)
+	e.flushSamples(c.t, true)
+	before := historyRecords(t, e, "3")
+	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
+		c.t = round3At(12, 5, 10, 0)
+		h.kept = []host.KeptQuota{signInLapsed()}
+		return host.ModelResponse{StatusCode: 200}, nil
+	}
+	_ = e.igniteTarget(ctx, cfg, claudeTarget(t, e), true)
+	e.flushSamples(c.t, true)
+	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining != 40 || !w.Reset.Equal(round3At(12, 5, 0, 0)) {
+		t.Fatalf("the window was renewed: %+v", w)
+	}
+	if after := historyRecords(t, e, "3"); after != before {
+		t.Fatalf("history %d points, was %d", after, before)
+	}
+	if got := messagesOf(sender, notify.KindRecovery); len(got) != 0 {
+		t.Fatalf("recovery notifications %+v", got)
+	}
+}
+
+// historyRecords is the number of history records of the account pin.
+func historyRecords(t *testing.T, e *Engine, pin string) int {
+	t.Helper()
+	records, err := e.history.Query(e.now().Add(-24*time.Hour), e.now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, r := range records {
+		if r.Kind == "s" && strings.Contains(r.Group, ":"+pin+":") {
+			n++
+		}
+	}
+	return n
 }
