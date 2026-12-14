@@ -2371,7 +2371,9 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 			if origin == fromMagpie {
 				seen = readAt
 			}
-			startKnown := requested || w.Reset.Sub(seen) < quota.FiveHours-2*time.Minute
+			// agy shows a window that has not started as a full one that
+			// resets 5 hours after the reading; askedRolling tells it.
+			startKnown := requested || w.Reset.Sub(seen) < quota.FiveHours-placeholderSlack
 			e.mu.Lock()
 			if live := e.groups[group.Key]; live != nil {
 				live.rolling = false

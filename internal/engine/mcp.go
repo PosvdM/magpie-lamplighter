@@ -337,6 +337,10 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 	e.mu.Lock()
 	for key, g := range e.groups {
 		startStates[key] = [2]bool{g.startKnown, g.rolling}
+		// That an agy-cli window has not started is known (askedRolling).
+		if e.state != nil && askedRolling(*g, e.state.Target(key)) {
+			startStates[key] = [2]bool{true, true}
+		}
 	}
 	e.mu.Unlock()
 	groups := []*quotaGroupDTO{}
@@ -483,14 +487,18 @@ func forecastWindowContext(ctx context.Context, w WindowStatus, target TargetVie
 	if w.Kind == quota.KindSevenDay {
 		period = quota.SevenDays
 	}
+	if w.Kind == quota.KindFiveHour && target.Rolling {
+		// A placeholder of a window that has not started, also one shown
+		// without its reset (askedRolling).
+		started := false
+		dto.Started = &started
+		return dto, nil
+	}
 	if period == 0 || w.Reset.IsZero() {
 		return dto, nil
 	}
 	start := w.Reset.Add(-period)
 	started := now.After(start) && now.Before(w.Reset)
-	if w.Kind == quota.KindFiveHour && target.Rolling {
-		started = false
-	}
 	dto.Started = &started
 	if !started {
 		return dto, nil

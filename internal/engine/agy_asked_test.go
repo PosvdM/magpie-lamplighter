@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -1384,5 +1385,107 @@ func TestAgyWindowMagpieRenewedKeepsGraceAndCutoff(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// agyFiveHour is the Gemini 5-hour window of a card made by agyCard read
+// at read, remaining full and resetting at reset.
+func agyFiveHour(read time.Time, remaining float64, reset time.Time) host.KeptQuota {
+	card := agyCard(read, remaining)
+	card.Groups[0].Windows[0].Reset = reset
+	return card
+}
+
+// agy shows a 5-hour window that has not started as a full one that resets
+// 5 hours after the reading. Such a placeholder, judged by when Magpie read
+// it, is no running window: the target is ignited at the next slot, the
+// target table and the card show no reset, and list_quotas says the window
+// has not started. Without a last success the full window is taken as a
+// placeholder.
+func TestAgyPlaceholderIsIgnitedAtTheNextSlot(t *testing.T) {
+	read := time.Date(2026, 12, 14, 8, 27, 6, 0, time.UTC)
+	c := &clock{t: time.Date(2026, 12, 14, 16, 40, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	cfg := e.config()
+	setKept(h, agyFiveHour(read, 100, read.Add(quota.FiveHours)))
+	e.pollKept(ctx)
+	if v := agyView(t, e); !v.Rolling || !v.Reset.IsZero() || v.FromLastSuccess || !v.NextDue.Equal(time.Date(2026, 12, 14, 17, 0, 0, 0, shanghai)) {
+		t.Fatalf("placeholder: %+v", v)
+	}
+	for _, g := range agyStatus(t, e).Groups {
+		for _, w := range g.Windows {
+			if w.ID == "gemini-5h" && (!w.Reset.IsZero() || w.Remaining != 100) {
+				t.Fatalf("card window %+v", w)
+			}
+		}
+	}
+	raw, _ := json.Marshal(listQuotas(t, e, c))
+	if !regexp.MustCompile(`"window":"gemini-5h","kind":"5h","remaining_percent":100,"reset":null,"started":false`).Match(raw) {
+		t.Fatalf("list %s", raw)
+	}
+	c.t = time.Date(2026, 12, 14, 17, 0, 0, 0, shanghai)
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 1 {
+		t.Fatalf("not ignited at the slot: %d requests", len(h.executed))
+	}
+
+	// Read before that success, the placeholder tells nothing of the
+	// window the success started: 5 hours and grace_seconds after it.
+	success := c.t
+	grace := time.Duration(cfg.Ignition.GraceSeconds) * time.Second
+	if v := agyView(t, e); v.Rolling || !v.FromLastSuccess || !v.NextDue.Equal(success.Add(quota.FiveHours+grace)) {
+		t.Fatalf("after the success: %+v", v)
+	}
+	// Read after it, the window it started, full and resetting 5 hours
+	// after it, is no placeholder.
+	c.add(time.Minute)
+	setKept(h, agyFiveHour(c.t, 100, success.Add(quota.FiveHours)))
+	e.pollKept(ctx)
+	if v := agyView(t, e); v.Rolling || !v.Reset.Equal(success.Add(quota.FiveHours)) || v.FromLastSuccess {
+		t.Fatalf("the started window: %+v", v)
+	}
+}
+
+// Only a full window is a placeholder, and the time of the reading
+// decides, not the time it is applied.
+func TestAgyPlaceholderNeedsAFullWindowJustRead(t *testing.T) {
+	read := time.Date(2026, 12, 14, 8, 27, 6, 0, time.UTC)
+	c := &clock{t: time.Date(2026, 12, 14, 19, 30, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	// Read 3 hours ago: a placeholder still, though its reset is 2 hours
+	// ahead now.
+	setKept(h, agyFiveHour(read, 100, read.Add(quota.FiveHours)))
+	e.pollKept(ctx)
+	if v := agyView(t, e); !v.Rolling || !v.NextDue.Equal(time.Date(2026, 12, 14, 22, 0, 0, 0, shanghai)) {
+		t.Fatalf("old placeholder: %+v", v)
+	}
+	// Used: a running window.
+	reset := read.Add(quota.FiveHours)
+	setKept(h, agyFiveHour(read.Add(time.Second), 99, reset))
+	e.pollKept(ctx)
+	if v := agyView(t, e); v.Rolling || !v.Reset.Equal(reset) {
+		t.Fatalf("used window: %+v", v)
+	}
+	// Used and resetting within 10 minutes of 5 hours after the reading:
+	// whether it had started when read is unknown to list_quotas.
+	setKept(h, agyFiveHour(read.Add(2*time.Second), 99, read.Add(4*time.Hour+55*time.Minute)))
+	e.pollKept(ctx)
+	if raw, _ := json.Marshal(listQuotas(t, e, c)); !regexp.MustCompile(`"window":"gemini-5h","kind":"5h","remaining_percent":99,"reset":\{[^}]*\},"started":null`).Match(raw) {
+		t.Fatalf("list %s", raw)
+	}
+	// Full, resetting 4 hours after the reading: a running window.
+	reset = read.Add(4 * time.Hour)
+	setKept(h, agyFiveHour(read.Add(3*time.Second), 100, reset))
+	e.pollKept(ctx)
+	if v := agyView(t, e); v.Rolling || !v.Reset.Equal(reset) {
+		t.Fatalf("window reset within 5 hours: %+v", v)
+	}
+	// Within 10 minutes of 5 hours: a placeholder.
+	setKept(h, agyFiveHour(read.Add(4*time.Second), 100, read.Add(4*time.Second+quota.FiveHours-9*time.Minute)))
+	e.pollKept(ctx)
+	if v := agyView(t, e); !v.Rolling {
+		t.Fatalf("placeholder within the slack: %+v", v)
 	}
 }

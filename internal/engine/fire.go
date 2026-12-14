@@ -65,6 +65,9 @@ type TargetView struct {
 	// asked (Cred.askedOnly) whose reading tells nothing of its current
 	// 5-hour window (askedReset): Reset is zero and Rolling false, and
 	// NextDue comes from the last success, as for UsageWithheld.
+	// Such a target whose 5-hour window is a placeholder of one that has
+	// not started (askedRolling) has Rolling set and Reset zero, and is
+	// due at the next slot.
 	FromLastSuccess bool `json:"from_last_success,omitempty"`
 	// Held tells why automatic ignition of the target waits for Magpie,
 	// heldUnread or heldResetUnknown, "" when it does not; NextDue is
@@ -148,6 +151,9 @@ type target struct {
 	// fromLastSuccess is set for a target of an account Magpie reads only
 	// when asked whose reset is withheldReset (askedReset).
 	fromLastSuccess bool
+	// placeholder is set for a target whose 5-hour window is a placeholder
+	// of one that has not started (askedPlaceholder).
+	placeholder bool
 	// held is keptHeldLocked of the group when the target was collected.
 	held string
 	// unread and unreadReason are unreadOfLocked of the account for a
@@ -224,6 +230,58 @@ func withheldReset(ts *store.TargetState) time.Time {
 	return epochTime(ts.LastSuccessEpoch).Add(quota.FiveHours)
 }
 
+// placeholderSlack is how far from 5 hours after Magpie's reading the
+// reset of a placeholder of a 5-hour window that has not started may lie,
+// and how far from 5 hours after the last success the reset of the window
+// that success started (askedPlaceholder); Magpie's warm-up takes a window
+// as idle within the same 10 minutes of its whole length.
+const placeholderSlack = 10 * time.Minute
+
+// magpieReadAt is when Magpie read w: MagpieReadAt, else ReadAt.
+func magpieReadAt(w WindowView) time.Time {
+	if !w.MagpieReadAt.IsZero() {
+		return w.MagpieReadAt
+	}
+	return w.ReadAt
+}
+
+// askedPlaceholder reports whether w, the 5-hour window of a group of an
+// account Magpie reads only when asked (agy-cli), is a placeholder of a
+// window that has not started, which agy shows as a full window that
+// resets 5 hours after the reading: full, with a reset at least 5 hours
+// less placeholderSlack after Magpie read it, and not the reset of the
+// window the last success (last, zero when there is none) started, 5
+// hours after it within placeholderSlack. The time of the reading decides,
+// not now, so an old reading is judged as when it was taken. Without a
+// last success, as before the first ignition or with a state.json that
+// has none, the full window is taken as a placeholder.
+func askedPlaceholder(w WindowView, last time.Time) bool {
+	read := magpieReadAt(w)
+	if w.Remaining < 100 || w.Reset.IsZero() || read.IsZero() || w.Reset.Sub(read) < quota.FiveHours-placeholderSlack {
+		return false
+	}
+	if !last.IsZero() {
+		if d := w.Reset.Sub(last.Add(quota.FiveHours)); d >= -placeholderSlack && d <= placeholderSlack {
+			return false
+		}
+	}
+	return true
+}
+
+// askedRolling reports whether the 5-hour window of group, a group of an
+// account Magpie reads only when asked, is a placeholder Magpie read after
+// the last success ts.LastSuccessEpoch (askedPlaceholder): the window has
+// not started. The target is ignited at the next slot, and the window
+// shows without its reset, as a rolling placeholder of Codex does.
+func askedRolling(group GroupView, ts *store.TargetState) bool {
+	w, ok := group.fiveHour()
+	if !ok || !group.asked {
+		return false
+	}
+	last := epochTime(ts.LastSuccessEpoch)
+	return askedPlaceholder(w, last) && magpieReadAt(w).After(last)
+}
+
 // askedReset is when the 5-hour window of group, a group of an account
 // Magpie reads only when asked, ends as far as Lamplighter can tell, and
 // whether its reading tells it (read). Magpie reads such an account
@@ -232,6 +290,11 @@ func withheldReset(ts *store.TargetState) time.Time {
 // not show. The reset only tells whether the window runs at a slot:
 // Schedule.DueAfter ignites the target at a slot all the same.
 //
+//   - A placeholder of a window that has not started (askedPlaceholder)
+//     read after the last success (or with none): zero, so that the
+//     target is ignited at the next slot. Read before the last success,
+//     the placeholder tells nothing of the window that success started:
+//     withheldReset.
 //   - A reset in the reading that comes after the last success is the
 //     reset of the window running at the reading, which the last success,
 //     if any, fell into: it is the reset.
@@ -251,6 +314,10 @@ func askedReset(group GroupView, ts *store.TargetState) (reset time.Time, read b
 	last := epochTime(ts.LastSuccessEpoch)
 	if w, ok := group.fiveHour(); ok {
 		switch {
+		case askedPlaceholder(w, last):
+			if magpieReadAt(w).After(last) {
+				return time.Time{}, true
+			}
 		case !w.Reset.IsZero() && w.Reset.After(last):
 			return w.Reset, true
 		case w.Reset.IsZero() && !w.Elapsed.IsZero():
@@ -298,6 +365,7 @@ func (e *Engine) collectTargets(cfg config.Config) []target {
 			var read bool
 			t.reset, read = askedReset(snapshot, e.state.Target(group.Key))
 			t.fromLastSuccess = !read
+			t.placeholder = askedRolling(snapshot, e.state.Target(group.Key))
 		}
 		out = append(out, t)
 	}
@@ -386,7 +454,9 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 			view.Reset, view.Rolling = time.Time{}, false
 		}
 		if t.group.asked {
-			view.Rolling = false
+			// A placeholder of a window that has not started shows as
+			// Codex's rolling placeholder does: without its reset.
+			view.Rolling = t.placeholder
 		}
 		if until := epochTime(ts.CircuitOpenUntilEpoch); until.After(now) {
 			view.CircuitUntil = until
