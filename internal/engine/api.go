@@ -437,6 +437,11 @@ type Status struct {
 	// settings, and GroupOrder the display order of quota groups.
 	Providers  []ProviderInfo `json:"providers"`
 	GroupOrder []string       `json:"group_order"`
+	// starts is, per quota group, whether the start of its 5-hour window
+	// is known and whether it has not started (startStates), taken with
+	// the rest under the same lock, so that list_quotas reads one
+	// snapshot.
+	starts map[string][2]bool
 }
 
 // ProviderInfo describes a provider for the settings page.
@@ -658,9 +663,9 @@ func (e *Engine) Status() Status {
 		})
 		for _, group := range groups {
 			gs := GroupStatus{Key: group.Key, Label: group.Label, SourceLabel: group.SourceLabel, Unread: group.unread}
-			// The 5-hour window of an agy-cli account that has not started
-			// shows full, without the reset of its placeholder (GroupView
-			// placeholder, which the loop sets: Status reads no e.state).
+			// The 5-hour window of an agy-cli account that is a placeholder
+			// shows without its made-up reset (GroupView placeholder,
+			// which the loop sets: Status reads no e.state).
 			placeholder := group.placeholder
 			for _, w := range group.Windows {
 				ws := WindowStatus{
@@ -699,7 +704,28 @@ func (e *Engine) Status() Status {
 		status.Events = []Event{}
 	}
 	redactStatus(&status)
+	status.starts = e.startStatesLocked()
 	return status
+}
+
+// startStatesLocked returns, per quota group, whether the start of its
+// 5-hour window is known and whether it has not started. The caller
+// holds mu.
+func (e *Engine) startStatesLocked() map[string][2]bool {
+	out := make(map[string][2]bool, len(e.groups))
+	for key, g := range e.groups {
+		out[key] = [2]bool{g.startKnown, g.rolling}
+		// That an agy-cli window has not started is known (GroupView
+		// unstarted, which the loop sets: readers read no e.state); a
+		// placeholder read before the last success tells nothing.
+		switch {
+		case g.unstarted:
+			out[key] = [2]bool{true, true}
+		case g.placeholder:
+			out[key] = [2]bool{false, false}
+		}
+	}
+	return out
 }
 
 // Series is the history of one window.

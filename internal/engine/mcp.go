@@ -300,6 +300,10 @@ type quotaGroupDTO struct {
 	next      map[string]time.Time
 }
 
+// listHistoryHook, nil but in tests, runs as list_quotas starts reading
+// the history, after it took the status.
+var listHistoryHook func()
+
 func (b *MCPBackend) list(args map[string]string) (any, error) {
 	return b.listContext(context.Background(), args)
 }
@@ -319,6 +323,9 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 			}
 		}
 	}
+	if listHistoryHook != nil {
+		listHistoryHook()
+	}
 	history, historyErr := e.mcpHistoryRange(ctx, "8d", "", func(record store.Record) bool {
 		return currentSeries[record.Group+"|"+record.Window]
 	})
@@ -333,17 +340,10 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 	for _, t := range s.Targets {
 		targets[t.Key] = t
 	}
-	startStates := map[string][2]bool{}
-	e.mu.Lock()
-	for key, g := range e.groups {
-		startStates[key] = [2]bool{g.startKnown, g.rolling}
-		// That an agy-cli window has not started is known (GroupView
-		// placeholder, which the loop sets: the tools read no e.state).
-		if g.placeholder {
-			startStates[key] = [2]bool{true, true}
-		}
-	}
-	e.mu.Unlock()
+	// Taken with the status, one snapshot: the history read in between
+	// may take a while, and a new reading meanwhile could otherwise pair
+	// old windows with a new start state.
+	startStates := s.starts
 	groups := []*quotaGroupDTO{}
 	withoutWindows := []any{}
 	byGroup := map[string]*quotaGroupDTO{}

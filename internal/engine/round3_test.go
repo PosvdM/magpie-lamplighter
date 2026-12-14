@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -355,4 +356,84 @@ func historyRecords(t *testing.T, e *Engine, pin string) int {
 		}
 	}
 	return n
+}
+
+// agy's placeholder read at 16:27 (reset 21:27) before a success at
+// 17:05 no longer tells a window that has not started, but its reset is
+// still made up: the window shows without it, no reminder comes before
+// it, and list_quotas does not know whether the window runs. The window
+// that runs resets at 22:05.
+func TestAgyPlaceholderBeforeTheLastSuccessStaysMadeUp(t *testing.T) {
+	read := time.Date(2026, 12, 14, 16, 27, 6, 0, shanghai)
+	c := &clock{t: read.Add(time.Minute)}
+	h, e := agyHost(t, c)
+	sender := &fakeSender{}
+	e.alerts.Sender = sender
+	cfg := e.config()
+	cfg.Ignition.Enabled = false
+	cfg.ResetReminder = config.WindowModes{FiveHour: config.ReminderAll}
+	e.Configure(cfg, nil)
+	e.alerts.Cfg = e.config()
+	ctx := context.Background()
+	setKept(h, agyFiveHour(read, 100, read.Add(quota.FiveHours)))
+	e.pollKept(ctx)
+	e.state.Target(agyGemini).LastSuccessEpoch = float64(time.Date(2026, 12, 14, 17, 5, 0, 0, shanghai).Unix())
+	c.t = time.Date(2026, 12, 14, 20, 37, 0, 0, shanghai)
+	e.pollKept(ctx)
+	if got := messagesOf(sender, notify.KindReminder); len(got) != 0 {
+		t.Fatalf("reminders %+v", got)
+	}
+	if w := statusWindow(e, "4", "gemini-5h"); !w.Reset.IsZero() {
+		t.Fatalf("window %+v", w)
+	}
+	if v := agyView(t, e); v.Rolling || !v.Reset.IsZero() {
+		t.Fatalf("target %+v", v)
+	}
+	result := listQuotas(t, e, c)
+	raw, _ := json.Marshal(result)
+	five := string(raw)
+	i := strings.Index(five, `"window":"gemini-5h"`)
+	if i < 0 {
+		t.Fatalf("no 5-hour window: %s", raw)
+	}
+	five = five[i:]
+	if j := strings.Index(five[1:], `"window":`); j >= 0 {
+		five = five[:j+1]
+	}
+	if strings.Contains(five, `"started":false`) || strings.Contains(five, `"started":true`) {
+		t.Fatalf("list_quotas tells whether the window runs: %s", five)
+	}
+}
+
+// list_quotas reads one snapshot: a reading applied while it reads the
+// history, which turns agy's window into a placeholder that has not
+// started, does not pair the window it took (40%, running) with
+// started:false.
+func TestListQuotasReadsOneSnapshot(t *testing.T) {
+	read := time.Date(2026, 12, 14, 16, 0, 0, 0, shanghai)
+	c := &clock{t: read.Add(time.Minute)}
+	h, e := agyHost(t, c)
+	setKept(h, agyFiveHour(read, 40, read.Add(3*time.Hour)))
+	e.pollKept(context.Background())
+	listHistoryHook = func() {
+		e.mu.Lock()
+		if g := e.groups[agyGemini]; g != nil {
+			g.placeholder, g.unstarted = true, true
+		}
+		e.mu.Unlock()
+	}
+	t.Cleanup(func() { listHistoryHook = nil })
+	raw, _ := json.Marshal(listQuotas(t, e, c))
+	five := string(raw)
+	i := strings.Index(five, `"window":"gemini-5h"`)
+	if i < 0 {
+		t.Fatalf("no 5-hour window: %s", raw)
+	}
+	five = five[i:]
+	if j := strings.Index(five[1:], `"window":`); j >= 0 {
+		five = five[:j+1]
+	}
+	if !strings.Contains(five, `"remaining_percent":40`) || !strings.Contains(five, `"started":true`) {
+		t.Fatalf("window %s", five)
+	}
 }

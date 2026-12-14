@@ -121,10 +121,16 @@ type GroupView struct {
 	// ignition targets.
 	asked bool
 	// placeholder marks a group of an account Magpie reads only when
-	// asked whose 5-hour window is a placeholder of one that has not
-	// started (askedRolling). The loop sets it (notePlaceholderLocked),
-	// so that Status and the MCP tools need not read e.state.
+	// asked whose 5-hour window has the made-up reset of a placeholder
+	// (askedVirtual): it shows without that reset, and no alert counts
+	// on it. unstarted marks one whose placeholder Magpie read after the
+	// last success (askedRolling): the window has not started. A
+	// placeholder read before the last success says nothing of the
+	// window that success started, so it is placeholder only. The loop
+	// sets both (notePlaceholderLocked), so that Status and the MCP tools
+	// need not read e.state.
 	placeholder bool
+	unstarted   bool
 }
 
 func (g *GroupView) windows() []quota.Window {
@@ -2448,9 +2454,11 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 // notify.Group ReadAt): the same kept reading is processed again with
 // every reading of Magpie's kept quotas, and may be hours old.
 //
-// The 5-hour window of an agy-cli account that has not started
-// (askedRolling) goes without the reset of its placeholder, which is 5
-// hours after Magpie's reading and no reset: no alert before it.
+// The 5-hour window of an agy-cli account goes without its reset when it
+// is a placeholder (askedVirtual), whose reset is 5 hours after Magpie's
+// reading and no reset: no alert before it, also once a success makes
+// the reading older than the window that runs. Only a reset that is the
+// window's own counts for an agy-cli account.
 func (e *Engine) processAlerts(ctx context.Context, cfg config.Config, group *GroupView, now time.Time) {
 	g := notify.Group{Key: group.Key, Label: group.Label, Windows: group.windows(), Hidden: cfg.GroupHidden(group.Provider, group.SourceLabel)}
 	if group.asked && e.state != nil {
@@ -2458,7 +2466,7 @@ func (e *Engine) processAlerts(ctx context.Context, cfg config.Config, group *Gr
 		if ts == nil {
 			ts = &store.TargetState{}
 		}
-		if askedRolling(*group, ts) {
+		if askedVirtual(*group, ts) {
 			for i := range g.Windows {
 				if quota.IsFiveHour(g.Windows[i]) {
 					g.Windows[i].Reset = time.Time{}

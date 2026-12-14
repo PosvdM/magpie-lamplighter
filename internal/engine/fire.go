@@ -233,28 +233,42 @@ func askedPlaceholder(w WindowView, last time.Time) bool {
 	return true
 }
 
-// askedRolling reports whether the 5-hour window of group, a group of an
-// account Magpie reads only when asked, is a placeholder Magpie read after
-// the last success ts.LastSuccessEpoch (askedPlaceholder): the window has
-// not started. The window then shows without its reset, as a rolling
-// placeholder of Codex does, list_quotas tells it has not started, and no
-// alert counts on its reset. It runs on the loop, which owns e.state, and
-// is kept in GroupView placeholder for the readers (notePlaceholderLocked).
-func askedRolling(group GroupView, ts *store.TargetState) bool {
+// askedVirtual reports whether the 5-hour window of group, a group of an
+// account Magpie reads only when asked, is a placeholder
+// (askedPlaceholder, against the last success ts.LastSuccessEpoch): its
+// reset is made up, 5 hours after Magpie's reading. The window shows
+// without it, and no alert counts on it, whether Magpie read it before
+// or after the last success. It runs on the loop, which owns e.state, and
+// is kept in GroupView placeholder for the readers
+// (notePlaceholderLocked).
+func askedVirtual(group GroupView, ts *store.TargetState) bool {
 	w, ok := group.fiveHour()
 	if !ok || !group.asked {
 		return false
 	}
-	last := epochTime(ts.LastSuccessEpoch)
-	return askedPlaceholder(w, last) && magpieReadAt(w).After(last)
+	return askedPlaceholder(w, epochTime(ts.LastSuccessEpoch))
 }
 
-// notePlaceholderLocked sets group.placeholder (askedRolling) from the
-// target state of the group. It runs on the loop, which owns e.state; the
-// caller holds mu, so that Status and the MCP tools read the flag instead
-// of e.state.
+// askedRolling reports whether the 5-hour window of group is a
+// placeholder (askedVirtual) Magpie read after the last success: the
+// window has not started, as a rolling placeholder of Codex, which the
+// target table and list_quotas tell. One read before the last success
+// says nothing of the window that success started: whether it runs is
+// unknown. Kept in GroupView unstarted.
+func askedRolling(group GroupView, ts *store.TargetState) bool {
+	if !askedVirtual(group, ts) {
+		return false
+	}
+	w, _ := group.fiveHour()
+	return magpieReadAt(w).After(epochTime(ts.LastSuccessEpoch))
+}
+
+// notePlaceholderLocked sets group.placeholder (askedVirtual) and
+// group.unstarted (askedRolling) from the target state of the group. It
+// runs on the loop, which owns e.state; the caller holds mu, so that
+// Status and the MCP tools read the flags instead of e.state.
 func (e *Engine) notePlaceholderLocked(group *GroupView) {
-	group.placeholder = false
+	group.placeholder, group.unstarted = false, false
 	if !group.asked || e.state == nil {
 		return
 	}
@@ -262,7 +276,8 @@ func (e *Engine) notePlaceholderLocked(group *GroupView) {
 	if ts == nil {
 		ts = &store.TargetState{}
 	}
-	group.placeholder = askedRolling(*group, ts)
+	group.placeholder = askedVirtual(*group, ts)
+	group.unstarted = askedRolling(*group, ts)
 }
 
 // collectTargets returns the groups that are ignition targets
@@ -395,13 +410,14 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 		if t.group.asked {
 			// A placeholder of a window that has not started shows as
 			// Codex's rolling placeholder does: without its reset.
+			placeholder := false
 			e.mu.Lock()
 			if live := e.groups[t.group.Key]; live != nil {
 				e.notePlaceholderLocked(live)
-				view.Rolling = live.placeholder
+				view.Rolling, placeholder = live.unstarted, live.placeholder
 			}
 			e.mu.Unlock()
-			if view.Rolling {
+			if placeholder {
 				view.Reset = time.Time{}
 			}
 		}
