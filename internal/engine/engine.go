@@ -127,6 +127,10 @@ type Engine struct {
 	// last attempt to read the account failed, or Magpie had no card of
 	// it. Absent while the last card was a good one. See keptHeld.
 	keptTrouble map[string]string
+	// keptNotRead marks the accounts read only when asked
+	// (Cred.askedOnly) whose last card from Magpie says that Magpie has
+	// not read them yet (host.KeptQuota NotRead).
+	keptNotRead map[string]bool
 	// keptFiveReset is, per quota group of an account whose quota comes
 	// only from Magpie, the last reset its 5-hour window had in a kept
 	// reading; see keptHeldLocked.
@@ -222,6 +226,7 @@ func New(opts Options) *Engine {
 		keptMem:        map[string]*store.KeptRefreshState{},
 		alertedAt:      map[string]time.Time{},
 		keptTrouble:    map[string]string{},
+		keptNotRead:    map[string]bool{},
 		keptFiveReset:  map[string]time.Time{},
 		creds:          map[string]*Cred{},
 		groups:         map[string]*GroupView{},

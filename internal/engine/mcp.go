@@ -141,6 +141,15 @@ func matchesAccount(a AccountStatus, index int, label, filter string, emails *st
 // withholds (AccountStatus UsageWithheld) no quota figures.
 const withheldNote = "Magpie does not read Antigravity usage (since Magpie v0.1.5042), so this account has no quota figures: its remaining quota is unknown, neither 0% nor 100%. It is still ignited."
 
+// askedSkipNote is why refresh_quotas does not refresh an account Magpie
+// reads only when asked (AccountStatus ReadWhenAsked).
+const askedSkipNote = "Antigravity 的额度只能在 Lamplighter 页面上手动刷新"
+
+// notReadNote says why the MCP tools give an account Magpie reads only
+// when asked and has not read yet (AccountStatus UsageNotRead) no quota
+// figures.
+const notReadNote = "Magpie has not read this Antigravity account's usage yet, so it has no quota figures: its remaining quota is unknown, neither 0% nor 100%. Magpie reads it when the user refreshes the account in Magpie or on the Lamplighter page, and may read agy's signed-in account on its own; this plugin's tools never ask it to. It is still ignited."
+
 func credentialInvalid(a AccountStatus) bool {
 	return a.CredentialProblem == failure.ReasonAuth || safeQueryError(a) == "credential authentication failed"
 }
@@ -248,9 +257,13 @@ type quotaWindowDTO struct {
 	BeforeReset *bool      `json:"exhausts_before_reset"`
 	Pace        any        `json:"seven_day_pace,omitempty"`
 	Updated     *modelTime `json:"updated"`
-	AgeSeconds  int64      `json:"age_seconds"`
-	Stale       bool       `json:"stale"`
-	Source      string     `json:"source"`
+	// ReadAt is when Magpie read the window of an account it reads only
+	// when asked (WindowStatus ReadAt); updated, age_seconds and stale
+	// then go by it.
+	ReadAt     *modelTime `json:"read_at,omitempty"`
+	AgeSeconds int64      `json:"age_seconds"`
+	Stale      bool       `json:"stale"`
+	Source     string     `json:"source"`
 }
 type quotaAccountDTO struct {
 	Account           string           `json:"account"`
@@ -388,14 +401,20 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 		}
 		if !hasWindows {
 			row := map[string]any{"account": label, "provider": a.Provider, "plan": a.Plan, "weight": weight, "credential_invalid": credentialInvalid(a), "account_suspended": a.CredentialProblem == failure.ReasonSuspended, "recent_error": safeQueryError(a)}
-			if a.UsageWithheld {
+			if a.UsageWithheld || a.ReadWhenAsked {
 				var next time.Time
 				for _, g := range a.Groups {
 					if due := targets[g.Key].NextDue; !due.IsZero() && (next.IsZero() || due.Before(next)) {
 						next = due
 					}
 				}
-				row["usage_withheld"], row["usage_note"], row["next_ignition"] = true, withheldNote, describeTime(next, s.Now)
+				row["next_ignition"] = describeTime(next, s.Now)
+			}
+			switch {
+			case a.UsageWithheld:
+				row["usage_withheld"], row["usage_note"] = true, withheldNote
+			case a.UsageNotRead:
+				row["usage_not_read"], row["usage_note"] = true, notReadNote
 			}
 			withoutWindows = append(withoutWindows, row)
 		}
@@ -417,9 +436,18 @@ func forecastWindowContext(ctx context.Context, w WindowStatus, target TargetVie
 	if err := ctx.Err(); err != nil {
 		return quotaWindowDTO{}, err
 	}
-	age := max(int64(0), int64(now.Sub(w.ObservedAt).Seconds()))
+	seen := w.ObservedAt
+	if !w.ReadAt.IsZero() {
+		// Magpie's reading of an account it reads only when asked can be
+		// hours older than when it was applied.
+		seen = w.ReadAt
+	}
+	age := max(int64(0), int64(now.Sub(seen).Seconds()))
 	freshLimit := max(15*time.Minute, 3*poll)
-	dto := quotaWindowDTO{ID: w.ID, Kind: w.Kind, Remaining: w.Remaining, Reset: describeTime(w.Reset, now), Updated: describeTime(w.ObservedAt, now), AgeSeconds: age, Stale: w.ObservedAt.IsZero() || now.Sub(w.ObservedAt) > freshLimit, Source: w.Source}
+	dto := quotaWindowDTO{ID: w.ID, Kind: w.Kind, Remaining: w.Remaining, Reset: describeTime(w.Reset, now), Updated: describeTime(seen, now), AgeSeconds: age, Stale: seen.IsZero() || now.Sub(seen) > freshLimit, Source: w.Source}
+	if !w.ReadAt.IsZero() {
+		dto.ReadAt = describeTime(w.ReadAt, now)
+	}
 	period := time.Duration(w.PeriodSeconds * float64(time.Second))
 	if w.Kind == quota.KindFiveHour {
 		period = quota.FiveHours
@@ -703,9 +731,10 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 			auth = id
 		}
 		for _, a := range s.Accounts {
-			if a.AuthIndex == auth && a.UsageWithheld {
-				// Nothing to refresh: no command, and no use of the limit.
-				return map[string]any{"ok": true, "skipped": []any{map[string]any{"account": selected[auth], "reason": withheldNote}}, "as_of": describeTime(s.Now, s.Now)}, nil
+			if a.AuthIndex == auth && (a.UsageWithheld || a.ReadWhenAsked) {
+				// Nothing this tool refreshes: no command, and no use of
+				// the limit.
+				return map[string]any{"ok": true, "skipped": []any{map[string]any{"account": selected[auth], "reason": skipReason(a)}}, "as_of": describeTime(s.Now, s.Now)}, nil
 			}
 		}
 	}
@@ -729,7 +758,9 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 	b.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
-	cmd := newCommand(ctx, "refresh", auth)
+	// "refresh_tool" never has Magpie read an account it reads only when
+	// asked (refreshAsked).
+	cmd := newCommand(ctx, "refresh_tool", auth)
 	select {
 	case e.cmdCh <- cmd:
 	case <-ctx.Done():
@@ -744,15 +775,16 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 		}
 		out := map[string]any{"ok": true, "as_of": describeTime(e.now(), e.now())}
 		if auth == "" {
-			// The accounts whose usage Magpie withholds were not refreshed.
-			// They are read from the status after the refresh, which loaded
-			// the account list again: the status before it may predate the
-			// first round or a change of the accounts.
+			// The accounts whose usage Magpie withholds or that Magpie
+			// reads only when asked were not refreshed. They are read from
+			// the status after the refresh, which loaded the account list
+			// again: the status before it may predate the first round or a
+			// change of the accounts.
 			after := e.Status()
 			skipped := []any{}
 			for i, label := range accountLabels(after.Accounts) {
-				if after.Accounts[i].UsageWithheld {
-					skipped = append(skipped, map[string]any{"account": label, "reason": withheldNote})
+				if a := after.Accounts[i]; a.UsageWithheld || a.ReadWhenAsked {
+					skipped = append(skipped, map[string]any{"account": label, "reason": skipReason(a)})
 				}
 			}
 			if len(skipped) > 0 {
@@ -765,6 +797,15 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 	case <-e.stopCh:
 		return nil, errors.New("Quota engine stopped")
 	}
+}
+
+// skipReason is why refresh_quotas does not refresh a, an account whose
+// usage Magpie withholds or that Magpie reads only when asked.
+func skipReason(a AccountStatus) string {
+	if a.ReadWhenAsked {
+		return askedSkipNote
+	}
+	return withheldNote
 }
 
 // refreshReason is the error of a failed refresh as refresh_quotas gives

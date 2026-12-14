@@ -14,14 +14,12 @@ import (
 // claudeCardJSON is a card of the Claude account that converts.
 const claudeCardJSON = `{"provider":"claude","kind":"subscription","user":"b@example.com","readAt":"2026-11-21T07:58:00Z","windows":` + usableWindows + `}`
 
-// agyCardJSON is a card an older Magpie gives an agy-cli account. Magpie
-// reads no usage of it now, and Lamplighter reads no such card.
+// agyCardJSON is a card of the agy-cli account that converts.
 const agyCardJSON = `{"provider":"agy-cli","kind":"subscription","user":"c@example.com","readAt":"2026-11-21T07:58:00Z","windows":[
  {"name":"Gemini · 5 hours","used":10,"resetsAt":"2026-11-21T10:00:00Z","pool":"Gemini"}]}`
 
 // Each card of the kept quota is decoded on its own: a card whose used
 // is text is logged once and left out, and the other cards are returned.
-// The card of an agy-cli account is neither returned nor logged.
 func TestKeptQuotasSkipsACardThatDoesNotDecode(t *testing.T) {
 	cards := `{"data":[
  {"provider":"codex","kind":"subscription","user":"a@example.com · Team","readAt":"2026-11-21T07:58:00Z","windows":[{"name":"5 hours","used":"ten","resetsAt":"2026-11-21T10:00:00Z"}]},
@@ -36,7 +34,7 @@ func TestKeptQuotasSkipsACardThatDoesNotDecode(t *testing.T) {
 	h.Logger = log.New(&logged, "", 0)
 	for range 2 {
 		got, err := h.KeptQuotas(context.Background())
-		if err != nil || len(got) != 1 || got[0].Pin != "claude/0f0e0d0c0b0a0908" {
+		if err != nil || len(got) != 2 || got[0].Pin != "claude/0f0e0d0c0b0a0908" || got[1].Pin != "agy-cli/ffeeddccbbaa9988" {
 			t.Fatalf("kept %+v, %v", got, err)
 		}
 	}

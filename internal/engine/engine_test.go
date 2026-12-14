@@ -36,8 +36,11 @@ type fakeHost struct {
 	keptOnly bool
 	// now is the clock of the engine under test, set by newTestEngineIn.
 	now func() time.Time
-	// refreshed lists the pins RefreshQuota was asked for.
+	// refreshed lists the pins RefreshQuota was asked for, and onRefresh,
+	// when set, runs with each, such as to change kept as Magpie's new
+	// reading.
 	refreshed []string
+	onRefresh func(pin string)
 	// accountsHook may change the accounts Magpie lists, such as their
 	// plans, before each listing.
 	accountsHook func(auths []authEntry)
@@ -95,7 +98,11 @@ func (f *fakeHost) KeptQuotas(context.Context) ([]host.KeptQuota, error) {
 func (f *fakeHost) RefreshQuota(ctx context.Context, pin string) error {
 	f.mu.Lock()
 	f.refreshed = append(f.refreshed, pin)
+	onRefresh := f.onRefresh
 	f.mu.Unlock()
+	if onRefresh != nil {
+		onRefresh(pin)
+	}
 	return nil
 }
 

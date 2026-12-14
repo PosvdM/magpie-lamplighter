@@ -187,7 +187,10 @@ func (e *Engine) dispatch(ctx context.Context, kind, arg string) commandReply {
 }
 
 // Refresh runs an active query now, for one credential or for all when
-// authIndex is empty.
+// authIndex is empty, as the page asks for it: only a refresh of one
+// account has Magpie read an account it reads only when asked
+// (refreshAsked). The refresh_quotas tool sends its own command
+// ("refresh_tool"), which never does.
 func (e *Engine) Refresh(ctx context.Context, authIndex string) error {
 	return e.send(ctx, "refresh", authIndex)
 }
@@ -238,8 +241,9 @@ func (e *Engine) runCommand(ctx context.Context, cmd command) {
 	var err error
 	var results []ChannelResult
 	switch cmd.kind {
-	case "refresh", "refresh_view":
-		err = e.manualPoll(ctx, cfg, cmd.arg, cmd.deadline, cmd.kind == "refresh_view")
+	case "refresh", "refresh_view", "refresh_tool":
+		from := map[string]refreshFrom{"refresh": fromPage, "refresh_view": fromPageView, "refresh_tool": fromTool}[cmd.kind]
+		err = e.manualPoll(ctx, cfg, cmd.arg, cmd.deadline, from)
 	case "ignite":
 		err = errNoTarget
 		for _, t := range e.collectTargets(cfg) {
@@ -337,6 +341,10 @@ type WindowStatus struct {
 	Reset         time.Time `json:"reset,omitempty"`
 	Source        string    `json:"source"`
 	ObservedAt    time.Time `json:"observed_at"`
+	// ReadAt is when Magpie read the window, set only for an account
+	// Magpie reads only when asked (AccountStatus ReadWhenAsked), whose
+	// reading can be much older than when it was applied (ObservedAt).
+	ReadAt time.Time `json:"read_at,omitempty"`
 }
 
 // GroupStatus is one quota group on the status page.
@@ -366,7 +374,14 @@ type AccountStatus struct {
 	// (providers.UsageWithheld): its groups have no windows, and it is
 	// neither read nor refreshed; the page shows why in place of its
 	// quota.
-	UsageWithheld bool          `json:"usage_withheld,omitempty"`
+	UsageWithheld bool `json:"usage_withheld,omitempty"`
+	// ReadWhenAsked is set for an account Magpie reads only when asked
+	// (Cred.askedOnly): its windows are Magpie's last reading, with
+	// WindowStatus ReadAt, and only a refresh of the account on the page
+	// has Magpie read it again. UsageNotRead tells that Magpie has not
+	// read it yet.
+	ReadWhenAsked bool          `json:"read_when_asked,omitempty"`
+	UsageNotRead  bool          `json:"usage_not_read,omitempty"`
 	Groups        []GroupStatus `json:"groups"`
 	// Plan is the name of the account's plan, empty while it is not known,
 	// and DefaultWeight the weight of the account in the total of several
@@ -453,14 +468,13 @@ func providerInfos() []ProviderInfo {
 }
 
 // providerUsageWithheld reports whether Magpie withholds the usage of the
-// accounts of p: its ID or one of its aliases, the Magpie providers of its
-// accounts, is in providers.UsageWithheld.
+// accounts of p: its ID or one of its aliases that Lamplighter loads
+// accounts of (hostProviders), the Magpie providers of its accounts, is in
+// providers.UsageWithheld. Antigravity's ID is also the id of Magpie's
+// withdrawn antigravity plugin, whose accounts are not loaded.
 func providerUsageWithheld(p *providers.Provider) bool {
-	if providers.UsageWithheld(p.ID) {
-		return true
-	}
-	for _, alias := range p.Aliases {
-		if providers.UsageWithheld(alias) {
+	for _, id := range append([]string{p.ID}, p.Aliases...) {
+		if hostProviders[id] && providers.UsageWithheld(id) {
 			return true
 		}
 	}
@@ -615,6 +629,8 @@ func (e *Engine) Status() Status {
 
 			CredentialProblem: e.credProblems[cred.AuthIndex],
 			UsageWithheld:     cred.usageWithheld(),
+			ReadWhenAsked:     cred.askedOnly(),
+			UsageNotRead:      cred.askedOnly() && e.keptNotRead[cred.AuthIndex],
 		}
 		plan := providers.PlanOf(cred.Provider, e.plans[cred.AuthIndex])
 		account.Plan, account.DefaultWeight = plan.Name, plan.Weight
@@ -633,7 +649,7 @@ func (e *Engine) Status() Status {
 		for _, group := range groups {
 			gs := GroupStatus{Key: group.Key, Label: group.Label, SourceLabel: group.SourceLabel}
 			for _, w := range group.Windows {
-				gs.Windows = append(gs.Windows, WindowStatus{
+				ws := WindowStatus{
 					ID:            w.ID,
 					Label:         w.Label,
 					Short:         quota.ShortLabel(w.Label),
@@ -643,7 +659,11 @@ func (e *Engine) Status() Status {
 					Reset:         w.Reset,
 					Source:        string(w.Source),
 					ObservedAt:    w.ObservedAt,
-				})
+				}
+				if account.ReadWhenAsked {
+					ws.ReadAt = w.ReadAt
+				}
+				gs.Windows = append(gs.Windows, ws)
 			}
 			account.Groups = append(account.Groups, gs)
 		}

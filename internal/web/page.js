@@ -296,12 +296,16 @@
       notify_off: "未设置 Bark 推送地址或 Webhook 地址，通知已关闭。",
       notify_error: "Webhook 设置无效，未启用：{0}",
       remaining_aria: "{0} {1} 剩余",
-      source_passive: "被动", source_active: "主动", updated: "更新于 {0}",
+      source_passive: "被动", source_active: "主动", updated: "更新于 {0}", read_at: "Magpie 读取于 {0}",
       no_accounts: "没有可监控的 {0} 账号。",
       first_query: "启动约 5 秒后开始第一次查询。",
       refresh: "刷新", refreshed: "已刷新 {0}",
       usage_withheld: "Magpie 不读取 Antigravity 的额度",
       usage_withheld_note: "Magpie 从 v0.1.5042 起不提供 Antigravity 的额度，Lamplighter 不显示也不刷新它，仍为它点火。",
+      usage_not_read: "Magpie 还没读过这个账号的额度",
+      usage_not_read_note: "点「刷新」可让 Magpie 读一次。剩余额度未知，不是 0% 也不是 100%。",
+      refresh_asked: "让 Magpie 读一次这个账号的额度。每次读取都会通过官方 agy 客户端向 Google 发请求，同一账号 10 分钟内只能刷新一次。",
+      refresh_all_asked: "不刷新 Antigravity 账号：它们只能在各自的额度卡片上单独刷新。",
       account_settings: "账号", rename: "名称",
       rename_hint: "名称保存在 Lamplighter 的设置中，不修改 Magpie 的账号名称。留空则显示 Magpie 中的账号名称或按邮箱区分账号。",
       account_order_hint: "拖动手柄调整顺序，额度卡片和图表默认顺序随之调整。拖动时按 Esc 可取消。",
@@ -312,6 +316,7 @@
       blocked_until: "{0} 重置后恢复点火", blocked_wait: "额度恢复后恢复点火",
       paused_until: "暂停至 {0}", failures: "失败 {0} 次", rolling: "窗口未开始", normal: "正常",
       withheld_due: "没有额度读数，上次点火成功 5 小时再加宽限秒数后再点火",
+      last_success_due: "没有 5 小时窗口的当前读数，上次点火成功 5 小时再加宽限秒数后再点火",
       held_unread: "等待 Magpie 读到额度", held_unread_note: "Magpie 上次没有读到这个账号的额度，读到之前不自动点火，可以手动点火",
       held_reset_unknown: "重置时间未知", held_reset_unknown_note: "读数没有重置时间，5 小时窗口可能仍在使用。读到重置时间或上次读到的重置时间过去之前不自动点火，可以手动点火",
       ignition_note: "每天 {0}:00 开始，之后在每次重置后 {1} 秒点火，最晚到 {2}。",
@@ -319,6 +324,7 @@
       ignite_now: "立即点火",
       ignite_confirm: "立即向 {0} 发送一次点火请求？这会开始一个新的 5 小时窗口。",
       ignite_confirm_withheld: "立即向 {0} 发送一次点火请求？Lamplighter 看不到 Antigravity 的窗口：5 小时窗口已经开始时，这次请求不会开始新窗口。",
+      ignite_confirm_unread: "立即向 {0} 发送一次点火请求？Lamplighter 没有这个 5 小时窗口的当前读数：窗口已经开始时，这次请求不会开始新窗口。",
       ignited: "{0} 点火成功",
       ev_ignite: "点火成功", ev_ignite_manual: "手动点火", ev_ignite_failed: "点火失败", ev_ignite_paused: "点火暂停", ev_model_refused: "模型被拒",
       ev_plan_change: "套餐变化", ev_notify: "已推送", ev_notify_failed: "推送失败", ev_codex_reset: "重置信号", ev_error: "错误",
@@ -492,12 +498,16 @@
       notify_off: "No Bark push URL or webhook URL is set, so notifications are off.",
       notify_error: "The webhook settings are invalid, so the webhook is off: {0}",
       remaining_aria: "{0} {1} remaining",
-      source_passive: "passive", source_active: "active", updated: "updated {0}",
+      source_passive: "passive", source_active: "active", updated: "updated {0}", read_at: "read by Magpie {0}",
       no_accounts: "No {0} accounts to monitor.",
       first_query: "The first query runs about 5 seconds after the start.",
       refresh: "Refresh", refreshed: "Refreshed {0}",
       usage_withheld: "Magpie doesn't read Antigravity quota",
       usage_withheld_note: "Since v0.1.5042, Magpie provides no Antigravity quota. Lamplighter neither shows nor refreshes it, and still ignites the account.",
+      usage_not_read: "Magpie hasn't read this account's quota yet",
+      usage_not_read_note: "Click Refresh to have Magpie read it once. The remaining quota is unknown, neither 0% nor 100%.",
+      refresh_asked: "Have Magpie read this account's quota once. Each read sends a request to Google through the official agy client; an account can be refreshed once every 10 minutes.",
+      refresh_all_asked: "Antigravity accounts are not refreshed: refresh each on its own quota card.",
       account_settings: "Accounts", rename: "Name",
       rename_hint: "Names are saved in the Lamplighter settings and do not change the account names in Magpie. Leave the name empty to show the Magpie account name or distinguish accounts by email.",
       account_order_hint: "Drag a handle to set the default order of quota cards and charts. Press Esc during a drag to cancel.",
@@ -508,6 +518,7 @@
       blocked_until: "Ignition resumes after the reset at {0}", blocked_wait: "Ignition resumes when the quota recovers",
       paused_until: "Paused until {0}", failures: "{0} failures", rolling: "Window not started", normal: "Normal",
       withheld_due: "No quota reading; ignites again 5 hours plus the grace seconds after the last success",
+      last_success_due: "No current reading of the 5-hour window; ignites again 5 hours plus the grace seconds after the last success",
       held_unread: "Waiting for Magpie to read the quota", held_unread_note: "Magpie could not read this account's quota last time. No automatic ignition until it does; you can still ignite manually.",
       held_reset_unknown: "Reset time unknown", held_reset_unknown_note: "The reading has no reset time, and the 5-hour window may still be in use. No automatic ignition until a reading has one or the last reset read has passed; you can still ignite manually.",
       ignition_note: "Starts at {0}:00 every day, then ignites {1} seconds after each reset, until {2}.",
@@ -515,6 +526,7 @@
       ignite_now: "Ignite now",
       ignite_confirm: "Send an ignition request to {0} now? This starts a new 5-hour window.",
       ignite_confirm_withheld: "Send an ignition request to {0} now? Lamplighter cannot see the Antigravity window: if a 5-hour window has already started, this request does not start a new one.",
+      ignite_confirm_unread: "Send an ignition request to {0} now? Lamplighter has no current reading of the 5-hour window: if it has already started, this request does not start a new one.",
       ignited: "{0} ignited",
       ev_ignite: "Ignited", ev_ignite_manual: "Manual ignition", ev_ignite_failed: "Ignition failed", ev_ignite_paused: "Ignition paused", ev_model_refused: "Model refused",
       ev_plan_change: "Plan changed", ev_notify: "Notified", ev_notify_failed: "Notification failed", ev_codex_reset: "Reset signal", ev_error: "Error",
@@ -1303,12 +1315,18 @@
     ]);
   }
 
+  // The foot of a group tells when its windows were read. The reading of
+  // an account Magpie reads only when asked (read_when_asked) can be much
+  // older than when the plugin took it, so its foot gives the time Magpie
+  // read it (read_at).
   function freshness(group) {
-    var latest = null, source = "";
+    var latest = null, source = "", read = null;
     (group.windows || []).forEach(function (w) {
-      var t = parseTime(w.observed_at);
+      var t = parseTime(w.observed_at), r = parseTime(w.read_at);
       if (t && (!latest || t > latest)) { latest = t; source = w.source; }
+      if (r && (!read || r > read)) read = r;
     });
+    if (read) return el("div", { class: "group-foot" }, [el("span", { title: fmtDateTime(read), text: translate("read_at", fmtAgo(read)) })]);
     if (!latest) return null;
     return el("div", { class: "group-foot" }, [
       el("span", { class: "source source-" + source, text: source === "passive" ? translate("source_passive") : translate("source_active") }),
@@ -1553,6 +1571,10 @@
     if (accountDrag) { accountsBehind = true; return; }
     accountsBehind = false;
     renderAccountSettings();
+    // Refreshing all accounts does not have Magpie read those it reads only
+    // when asked.
+    var asked = (status.accounts || []).some(function (a) { return a.read_when_asked; });
+    if (asked) $("refresh-all").title = translate("refresh_all_asked"); else $("refresh-all").removeAttribute("title");
     var box = $("accounts");
     clear(box);
     if (!status.accounts.length) {
@@ -1575,10 +1597,13 @@
       if (!groups.length && live.length) return;
       var card = el("div", { class: "card account", "data-account": account.name });
       var pooledAccount = counts[account.provider] > 1, weight = accountWeight(account);
-      // An account whose usage Magpie withholds has nothing to refresh.
-      var refresh = account.usage_withheld ? null : el("button", { type: "button", class: "btn btn-ghost btn-sm no-snapshot", text: translate("refresh"), onclick: function () {
-        runAction(refresh, API + "/refresh", { auth_index: account.auth_index }, translate("refreshed", account.title));
-      } });
+      // An account whose usage Magpie withholds has nothing to refresh. The
+      // refresh of an account Magpie reads only when asked is the one way
+      // to have Magpie read it, and its title says what that costs.
+      var refresh = account.usage_withheld ? null : el("button", { type: "button", class: "btn btn-ghost btn-sm no-snapshot", text: translate("refresh"),
+        title: account.read_when_asked ? translate("refresh_asked") : null, onclick: function () {
+          runAction(refresh, API + "/refresh", { auth_index: account.auth_index }, translate("refreshed", account.title));
+        } });
       card.appendChild(el("div", { class: "account-head" }, [
         el("span", { class: "type-badge type-" + account.provider }, maskedNodes(account.title).concat(
           pooledAccount && weight !== 1 ? [el("span", { class: "account-weight", title: translate("weight"), text: "×" + fmtWeight(weight) })] : []
@@ -1595,10 +1620,11 @@
         if (foot) block.appendChild(foot);
         card.appendChild(block);
       });
-      if (account.usage_withheld) {
+      if (account.usage_withheld || account.usage_not_read) {
+        var why = account.usage_withheld ? "usage_withheld" : "usage_not_read";
         card.appendChild(el("div", { class: "quota-group" }, [
-          el("div", { class: "group-title", text: translate("usage_withheld") }),
-          el("div", { class: "cell-note", text: translate("usage_withheld_note") })
+          el("div", { class: "group-title", text: translate(why) }),
+          el("div", { class: "cell-note", text: translate(why + "_note") })
         ]));
       }
       if (account.error) card.appendChild(el("div", { class: "error-text" }, maskedNodes(account.error)));
@@ -1622,6 +1648,7 @@
     if (t.held === "unread" || t.held === "reset_unknown") return { kind: "muted", text: tr("held_" + t.held), title: tr("held_" + t.held + "_note") };
     if (t.rolling) return { kind: "muted", text: tr("rolling") };
     if (t.usage_withheld) return { kind: "success", text: tr("normal"), title: tr("withheld_due") };
+    if (t.from_last_success) return { kind: "success", text: tr("normal"), title: tr("last_success_due") };
     return { kind: "success", text: tr("normal") };
   }
 
@@ -1642,8 +1669,10 @@
       var st = targetStatus(t), title = groupTitle(t.key, t.label);
       var button = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: translate("ignite_now"), onclick: function () {
         // Lamplighter cannot see the window of an account whose usage Magpie
-        // withholds, so its confirmation promises no new window.
-        if (!confirmed(button, translate(t.usage_withheld ? "ignite_confirm_withheld" : "ignite_confirm", title))) return;
+        // withholds, nor one it has no current reading of
+        // (from_last_success), so their confirmation promises no new window.
+        var confirm = t.usage_withheld ? "ignite_confirm_withheld" : t.from_last_success ? "ignite_confirm_unread" : "ignite_confirm";
+        if (!confirmed(button, translate(confirm, title))) return;
         runAction(button, API + "/ignite", { target: t.key }, translate("ignited", title));
       } });
       var next = parseTime(t.next_due), reset = parseTime(t.reset), last = parseTime(t.last_success);

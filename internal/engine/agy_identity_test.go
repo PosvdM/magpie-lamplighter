@@ -362,12 +362,13 @@ func TestIgnitionAsksTheIdentityChecker(t *testing.T) {
 
 // After ignition finds the credential rejected, only a new sign-in lets
 // ignition try again: neither queries nor manual refreshes do. Each query
-// reads the sign-in from local files (noteSignIn), as Lamplighter reads no
-// quota of the account.
+// reads the sign-in from local files (noteSignIn), whether or not Magpie
+// has read the account's quota.
 func TestAgyNewSignInResumesIgnition(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	ctx := context.Background()
+	setKept(h, host.KeptQuota{Pin: "4", NotRead: true})
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{StatusCode: 401}, rejected401
 	}
@@ -378,7 +379,8 @@ func TestAgyNewSignInResumesIgnition(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		c.add(10 * time.Minute)
 		e.poll(ctx, e.config(), c.t, "", false)
-		if err := manualRefresh(e, "4"); err != nil {
+		// Magpie still has no reading of the account.
+		if err := manualRefresh(e, "4"); err == nil || !strings.Contains(err.Error(), "Magpie 还没有这个账号的读数") {
 			t.Fatalf("manual refresh: %v", err)
 		}
 		e.performDue(ctx, e.config())
