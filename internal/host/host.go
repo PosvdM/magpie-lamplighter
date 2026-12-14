@@ -142,6 +142,11 @@ type KeptQuota struct {
 	// a reading without any window Lamplighter reads.
 	Unreadable bool
 	Reason     string
+	// SignInRequired is set with Unreadable when the card's error is
+	// Magpie's word that the account has to be signed in again in Magpie,
+	// such as "Claude Code could not authenticate this account; sign in
+	// again in magpie": the credential is no longer valid.
+	SignInRequired bool
 	// NotRead is set on the card of an account Magpie reads only when
 	// asked (agy-cli) and has not read yet, which says no failure: it has
 	// no groups and no ReadAt.

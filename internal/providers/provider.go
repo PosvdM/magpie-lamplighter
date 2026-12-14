@@ -71,6 +71,13 @@ type Provider struct {
 	// by SourceLabel, without windows: ignition needs them as targets also
 	// when no reading gives the account its groups.
 	Groups []quota.RawGroup
+	// KeptGroups are the quota groups Magpie's kept card can give an
+	// account of a Kept provider, by key and SourceLabel, without windows.
+	// The first is the main group, which every account has and whose
+	// windows include the 5-hour window. They give the groups of an
+	// account Magpie cannot read when Lamplighter has no reading of it,
+	// as after a restart.
+	KeptGroups []quota.RawGroup
 }
 
 // Ignition describes the ignition request of a provider.

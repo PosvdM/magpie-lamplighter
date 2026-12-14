@@ -22,38 +22,8 @@ func local(hour, minute int) time.Time {
 }
 
 func TestWaitsForDailyStart(t *testing.T) {
-	due := schedule().DueAt(&store.TargetState{}, time.Time{}, local(5, 0))
-	if !due.Equal(local(7, 0)) {
-		t.Fatalf("due %v", due.In(shanghai))
-	}
-}
-
-func TestUsesResetPlusGrace(t *testing.T) {
-	reset := local(10, 0)
-	due := schedule().DueAt(&store.TargetState{}, reset, local(9, 0))
-	if !due.Equal(reset.Add(3 * time.Second)) {
-		t.Fatalf("due %v", due.In(shanghai))
-	}
-}
-
-func TestResetAfterCutoffWaitsForNextDay(t *testing.T) {
-	due := schedule().DueAt(&store.TargetState{}, local(23, 0), local(20, 0))
-	if !due.Equal(local(7, 0).AddDate(0, 0, 1)) {
-		t.Fatalf("due %v", due.In(shanghai))
-	}
-}
-
-func TestAfterCutoffWaitsForNextDay(t *testing.T) {
-	due := schedule().DueAt(&store.TargetState{}, time.Time{}, local(22, 31))
-	if !due.Equal(local(7, 0).AddDate(0, 0, 1)) {
-		t.Fatalf("due %v", due.In(shanghai))
-	}
-}
-
-func TestExpiredResetIsDueNow(t *testing.T) {
-	now := local(12, 0)
-	due := schedule().DueAt(&store.TargetState{}, local(11, 59), now)
-	if !due.Equal(now) {
+	due := schedule().Due(&store.TargetState{}, time.Time{}, local(5, 0))
+	if !due.Equal(local(7, 0).Add(3 * time.Second)) {
 		t.Fatalf("due %v", due.In(shanghai))
 	}
 }
@@ -68,8 +38,8 @@ func TestRollingResetIsDetectedFromTwoObservations(t *testing.T) {
 	if !Observe(ts, second.Add(5*time.Hour), second, false) {
 		t.Fatal("reset moving with time must be rolling")
 	}
-	if due := schedule().DueAt(ts, second.Add(5*time.Hour), second); !due.Equal(second) {
-		t.Fatalf("rolling window should be due now, got %v", due.In(shanghai))
+	if due := schedule().Due(ts, second.Add(5*time.Hour), second); !due.Equal(local(12, 0).Add(3 * time.Second)) {
+		t.Fatalf("rolling window should be due at the next slot, got %v", due.In(shanghai))
 	}
 }
 
@@ -98,12 +68,22 @@ func TestHardFailureOpensCircuitImmediately(t *testing.T) {
 	now := local(10, 0)
 	err := &host.Error{Code: "host_call_failed", Message: "upstream rejected", Status: 429}
 	outcome := schedule().RecordFailure(ts, now, err)
-	if !outcome.CircuitOpened || !outcome.NotifyCircuit || !outcome.Until.Equal(local(7, 0).AddDate(0, 0, 1)) {
+	if !outcome.CircuitOpened || !outcome.NotifyCircuit || !outcome.Until.Equal(local(12, 0)) {
 		t.Fatalf("outcome %+v", outcome)
 	}
 	again := schedule().RecordFailure(ts, now.Add(time.Minute), err)
 	if again.NotifyCircuit {
 		t.Fatal("the pause must be notified only once")
+	}
+	// Failures in a row are notified once, also when a later slot fails
+	// again; a success starts the count afresh.
+	later := schedule().RecordFailure(ts, local(12, 0).Add(3*time.Second), err)
+	if !later.CircuitOpened || later.NotifyCircuit || !later.Until.Equal(local(17, 0)) {
+		t.Fatalf("the failure at the next slot: %+v", later)
+	}
+	RecordSuccess(ts, "m", local(17, 0).Add(3*time.Second))
+	if o := schedule().RecordFailure(ts, local(22, 0).Add(3*time.Second), err); !o.NotifyCircuit {
+		t.Fatalf("the first pause after a success: %+v", o)
 	}
 }
 
@@ -257,128 +237,88 @@ func TestPinHeld(t *testing.T) {
 	}
 }
 
-func TestInWindow(t *testing.T) {
-	s := schedule()
+// No reading ends the failure state: a running Codex window that resets
+// at 15:00 and the 429 at 12:00:03 that paused the target stay paused
+// whatever the readings show: the same reset, a new window, the first
+// placeholder after a reset (12:09:05 read at 12:08:35, then 17:09:35 at
+// 12:09:35), or an old Magpie card read at 09:00 with the reset 10:00
+// before 15:00 again. The pause ends at the next slot, 17:00, or with a
+// success.
+func TestReadingsNeverClearFailures(t *testing.T) {
+	reset := local(15, 0)
+	type reading struct{ reset, seen time.Time }
 	for _, c := range []struct {
-		at   time.Time
-		want bool
+		name string
+		read []reading
 	}{
-		{local(6, 59), false}, {local(7, 0), true}, {local(22, 30), true}, {local(22, 31), false},
+		{"same reset", []reading{{reset, local(12, 5)}}},
+		{"new window", []reading{{reset, local(12, 5)}, {reset.Add(5 * time.Hour), local(12, 6)}}},
+		{"no reset in between", []reading{{reset, local(12, 5)}, {time.Time{}, local(12, 6)}, {reset, local(12, 7)}}},
+		{"first placeholder", []reading{{local(12, 9).Add(5 * time.Second), local(12, 8).Add(35 * time.Second)}, {local(17, 9).Add(35 * time.Second), local(12, 9).Add(35 * time.Second)}}},
+		{"old card", []reading{{reset, local(11, 0)}, {local(10, 0), local(9, 0)}, {reset, local(12, 6)}}},
 	} {
-		if got := s.InWindow(c.at); got != c.want {
-			t.Errorf("%v: got %v want %v", c.at, got, c.want)
+		ts := &store.TargetState{}
+		o := schedule().RecordFailure(ts, local(12, 0).Add(3*time.Second), errHard429())
+		if !o.CircuitOpened || !o.Until.Equal(local(17, 0)) {
+			t.Fatalf("429: %+v", o)
 		}
+		for _, r := range c.read {
+			Observe(ts, r.reset, r.seen, false)
+		}
+		if ts.CircuitOpenUntilEpoch == 0 || ts.RetryAtEpoch == 0 || ts.ConsecutiveFailures != 1 || ts.CircuitNotifiedUntilEpoch == 0 {
+			t.Errorf("%s: failure state cleared: %+v", c.name, ts)
+		}
+		if due := schedule().Due(ts, time.Time{}, local(12, 9)); !due.Equal(local(17, 0).Add(3 * time.Second)) {
+			t.Errorf("%s: due %v", c.name, due.In(shanghai))
+		}
+	}
+	// A transient retry is not ended early either.
+	ts := &store.TargetState{}
+	schedule().RecordFailure(ts, local(12, 0), errors.New("connection reset"))
+	Observe(ts, reset.Add(5*time.Hour), local(12, 1), false)
+	if ts.RetryAtEpoch == 0 || ts.ConsecutiveFailures != 1 {
+		t.Fatalf("retry cleared: %+v", ts)
 	}
 }
 
-func overnight() Schedule {
+// No failure holds the target past the next slot: a transient retry,
+// however many failures came before, and a pause that a state.json from
+// before the rule set until the next start_hour.
+func TestFailureHoldsAtMostUntilTheNextSlot(t *testing.T) {
 	s := schedule()
-	s.Cfg.StartHour, s.Cfg.EndHour, s.Cfg.EndGraceMinutes = 22, 2, 30
-	return s
-}
-
-func TestInWindowAcrossMidnight(t *testing.T) {
-	s := overnight()
-	for _, c := range []struct {
-		at   time.Time
-		want bool
-	}{
-		{local(21, 59), false}, {local(22, 0), true}, {local(23, 59), true},
-		{local(0, 0), true}, {local(1, 0), true}, {local(2, 30), true},
-		{local(2, 31), false}, {local(12, 0), false},
-	} {
-		if got := s.InWindow(c.at); got != c.want {
-			t.Errorf("%v: got %v want %v", c.at, got, c.want)
-		}
+	s.Cfg.MaxTransientFailures = 10
+	ts := &store.TargetState{}
+	now := local(12, 0).Add(3 * time.Second)
+	var o FailureOutcome
+	for i := 0; i < 8; i++ {
+		o = s.RecordFailure(ts, now, errors.New("connection reset"))
 	}
-}
-
-func TestInWindowWhenGraceCrossesMidnight(t *testing.T) {
-	s := schedule()
-	s.Cfg.StartHour, s.Cfg.EndHour, s.Cfg.EndGraceMinutes = 7, 23, 90
-	for _, c := range []struct {
-		at   time.Time
-		want bool
-	}{
-		{local(0, 15), true}, {local(0, 30), true}, {local(0, 31), false}, {local(6, 59), false},
-	} {
-		if got := s.InWindow(c.at); got != c.want {
-			t.Errorf("%v: got %v want %v", c.at, got, c.want)
-		}
+	if o.CircuitOpened || !now.Add(o.RetryIn).Equal(local(17, 0)) || ts.ConsecutiveFailures != 8 {
+		t.Fatalf("eighth failure %+v, %+v", o, ts)
 	}
-}
-
-func TestOvernightWindowUsesResetAfterMidnight(t *testing.T) {
-	s := overnight()
-	// After midnight, inside the window that started yesterday.
-	due := s.DueAt(&store.TargetState{}, local(1, 30), local(1, 0))
-	if !due.Equal(local(1, 30).Add(3 * time.Second)) {
+	if due := s.Due(ts, time.Time{}, now); !due.Equal(local(17, 0).Add(3 * time.Second)) {
 		t.Fatalf("due %v", due.In(shanghai))
 	}
-	// Before midnight, with the reset falling after midnight.
-	due = s.DueAt(&store.TargetState{}, local(1, 0).AddDate(0, 0, 1), local(23, 0))
-	if !due.Equal(local(1, 0).AddDate(0, 0, 1).Add(3 * time.Second)) {
-		t.Fatalf("due %v", due.In(shanghai))
+	// Past max_transient_failures every failure opens the circuit until
+	// the next slot.
+	s.Cfg.MaxTransientFailures = 3
+	if o := s.RecordFailure(ts, local(17, 0).Add(3*time.Second), errors.New("connection reset")); !o.CircuitOpened || !o.Until.Equal(local(22, 0)) {
+		t.Fatalf("failure past the limit %+v", o)
+	}
+	// A pause until the next start_hour, as state.json kept it before.
+	old := &store.TargetState{
+		LastFailureEpoch:      epoch(now),
+		RetryAtEpoch:          epoch(local(7, 0).AddDate(0, 0, 1)),
+		CircuitOpenUntilEpoch: epoch(local(7, 0).AddDate(0, 0, 1)),
+	}
+	if end := s.CircuitEnd(old); !end.Equal(local(17, 0)) {
+		t.Fatalf("old pause ends %v", end.In(shanghai))
+	}
+	if due := s.Due(old, time.Time{}, local(12, 5)); !due.Equal(local(17, 0).Add(3 * time.Second)) {
+		t.Fatalf("old pause: due %v", due.In(shanghai))
 	}
 }
 
-func TestOvernightWindowWaitsAfterEnd(t *testing.T) {
-	s := overnight()
-	due := s.DueAt(&store.TargetState{}, time.Time{}, local(1, 0))
-	if !due.Equal(local(1, 0)) {
-		t.Fatalf("inside the window: due %v", due.In(shanghai))
-	}
-	due = s.DueAt(&store.TargetState{}, time.Time{}, local(3, 0))
-	if !due.Equal(local(22, 0)) {
-		t.Fatalf("after the window: due %v", due.In(shanghai))
-	}
-	// A reset after the window ends waits for the next start.
-	due = s.DueAt(&store.TargetState{}, local(3, 0), local(1, 0))
-	if !due.Equal(local(22, 0)) {
-		t.Fatalf("reset after the end: due %v", due.In(shanghai))
-	}
-}
-
-// DueAfter, for a target whose window is known only from its own
-// ignitions, waits for reset plus grace_seconds even when it is checked
-// after the reset, and keeps to the daily ignition hours. DueAt for the
-// same reset ignites at once.
-func TestDueAfterKeepsGraceAndCutoff(t *testing.T) {
-	s := schedule()
-	s.Cfg.GraceSeconds = 60
-	at := func(hour, minute, second int) time.Time {
-		return time.Date(2026, 10, 4, hour, minute, second, 0, shanghai)
-	}
-	nextStart := local(7, 0).AddDate(0, 0, 1)
-	for _, c := range []struct {
-		name       string
-		reset, now time.Time
-		want       time.Time
-	}{
-		{"checked after the reset", at(15, 0, 0), at(15, 0, 10), at(15, 1, 0)},
-		{"checked after reset plus grace", at(15, 0, 0), at(15, 2, 0), at(15, 2, 0)},
-		{"checked before the reset", at(15, 0, 0), at(14, 0, 0), at(15, 1, 0)},
-		{"grace ends after the cutoff", at(22, 29, 30), at(22, 29, 50), nextStart},
-		{"checked at the cutoff", at(22, 29, 30), at(22, 30, 0), nextStart},
-		{"reset before the daily start", at(5, 0, 0), at(5, 30, 0), local(7, 0)},
-		{"daily start reached", at(5, 0, 0), local(7, 0), local(7, 0)},
-		{"never ignited", time.Time{}, at(12, 0, 0), at(12, 0, 0)},
-	} {
-		if due := s.DueAfter(&store.TargetState{}, c.reset, c.now); !due.Equal(c.want) {
-			t.Errorf("%s: due %v, want %v", c.name, due.In(shanghai), c.want.In(shanghai))
-		}
-	}
-	// DueAt, used for readings of a 5-hour window, is unchanged.
-	if due := s.DueAt(&store.TargetState{}, at(15, 0, 0), at(15, 0, 10)); !due.Equal(at(15, 0, 10)) {
-		t.Fatalf("DueAt after the reset: %v", due.In(shanghai))
-	}
-	if due := s.DueAt(&store.TargetState{}, at(22, 29, 30), at(22, 30, 0)); !due.Equal(at(22, 30, 0)) {
-		t.Fatalf("DueAt at the cutoff: %v", due.In(shanghai))
-	}
-	// A retry delay later than reset plus grace holds the target.
-	retry := at(15, 10, 0)
-	ts := &store.TargetState{RetryAtEpoch: float64(retry.Unix())}
-	if due := s.DueAfter(ts, at(15, 0, 0), at(15, 0, 10)); !due.Equal(retry) {
-		t.Fatalf("held: due %v", due.In(shanghai))
-	}
+func errHard429() error {
+	return &host.Error{Code: "host_call_failed", Message: "upstream rejected", Status: 429}
 }

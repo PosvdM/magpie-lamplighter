@@ -266,14 +266,19 @@ type quotaWindowDTO struct {
 	Source     string     `json:"source"`
 }
 type quotaAccountDTO struct {
-	Account           string           `json:"account"`
-	Plan              string           `json:"plan"`
-	Weight            float64          `json:"weight"`
-	CredentialInvalid bool             `json:"credential_invalid"`
-	Suspended         bool             `json:"account_suspended"`
-	Error             string           `json:"recent_error,omitempty"`
-	NextIgnition      *modelTime       `json:"next_ignition"`
-	Windows           []quotaWindowDTO `json:"windows"`
+	Account           string     `json:"account"`
+	Plan              string     `json:"plan"`
+	Weight            float64    `json:"weight"`
+	CredentialInvalid bool       `json:"credential_invalid"`
+	Suspended         bool       `json:"account_suspended"`
+	Error             string     `json:"recent_error,omitempty"`
+	NextIgnition      *modelTime `json:"next_ignition"`
+	// Unreadable marks an account Magpie cannot read: it stays in its
+	// quota pool without windows and counts in no total. UnreadableReason
+	// is Magpie's reason.
+	Unreadable       bool             `json:"quota_unreadable,omitempty"`
+	UnreadableReason string           `json:"unreadable_reason,omitempty"`
+	Windows          []quotaWindowDTO `json:"windows"`
 }
 type aggregateDTO struct {
 	Window       string     `json:"window"`
@@ -289,7 +294,15 @@ type quotaGroupDTO struct {
 	Accounts []quotaAccountDTO `json:"accounts"`
 	Totals   []*aggregateDTO   `json:"totals"`
 	byWindow map[string]*aggregateDTO
+	// byAccount holds the index in Accounts of each account's entry, by
+	// auth index, and next its earliest next ignition.
+	byAccount map[string]int
+	next      map[string]time.Time
 }
+
+// listHistoryHook, nil but in tests, runs as list_quotas starts reading
+// the history, after it took the status.
+var listHistoryHook func()
 
 func (b *MCPBackend) list(args map[string]string) (any, error) {
 	return b.listContext(context.Background(), args)
@@ -310,6 +323,9 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 			}
 		}
 	}
+	if listHistoryHook != nil {
+		listHistoryHook()
+	}
 	history, historyErr := e.mcpHistoryRange(ctx, "8d", "", func(record store.Record) bool {
 		return currentSeries[record.Group+"|"+record.Window]
 	})
@@ -324,12 +340,10 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 	for _, t := range s.Targets {
 		targets[t.Key] = t
 	}
-	startStates := map[string][2]bool{}
-	e.mu.Lock()
-	for key, g := range e.groups {
-		startStates[key] = [2]bool{g.startKnown, g.rolling}
-	}
-	e.mu.Unlock()
+	// Taken with the status, one snapshot: the history read in between
+	// may take a while, and a new reading meanwhile could otherwise pair
+	// old windows with a new start state.
+	startStates := s.starts
 	groups := []*quotaGroupDTO{}
 	withoutWindows := []any{}
 	byGroup := map[string]*quotaGroupDTO{}
@@ -350,7 +364,9 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 		}
 		hasWindows := false
 		for _, g := range a.Groups {
-			if len(g.Windows) == 0 {
+			// A group kept while Magpie cannot read the account keeps the
+			// account in its pool, without windows.
+			if len(g.Windows) == 0 && !g.Unread {
 				continue
 			}
 			hasWindows = true
@@ -360,12 +376,30 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 			key := a.Provider + "|" + g.SourceLabel
 			group := byGroup[key]
 			if group == nil {
-				group = &quotaGroupDTO{Provider: a.Provider, Group: g.SourceLabel, byWindow: map[string]*aggregateDTO{}}
+				group = &quotaGroupDTO{Provider: a.Provider, Group: g.SourceLabel, Totals: []*aggregateDTO{}, byWindow: map[string]*aggregateDTO{},
+					byAccount: map[string]int{}, next: map[string]time.Time{}}
 				byGroup[key] = group
 				groups = append(groups, group)
 			}
-			queryErr := safeQueryError(a)
-			account := quotaAccountDTO{Account: label, Plan: a.Plan, Weight: weight, CredentialInvalid: credentialInvalid(a), Suspended: a.CredentialProblem == failure.ReasonSuspended, Error: queryErr, NextIgnition: describeTime(targets[g.Key].NextDue, s.Now), Windows: []quotaWindowDTO{}}
+			// Groups of one account with the same source label, such as
+			// Claude's main group and its Opus and Sonnet groups, make one
+			// entry: their windows, the earliest next ignition, and
+			// quota_unreadable when one of them is kept without windows.
+			index, ok := group.byAccount[a.AuthIndex]
+			if !ok {
+				index = len(group.Accounts)
+				group.byAccount[a.AuthIndex] = index
+				group.Accounts = append(group.Accounts, quotaAccountDTO{Account: label, Plan: a.Plan, Weight: weight, CredentialInvalid: credentialInvalid(a),
+					Suspended: a.CredentialProblem == failure.ReasonSuspended, Error: safeQueryError(a), Windows: []quotaWindowDTO{}})
+			}
+			account := &group.Accounts[index]
+			if due := targets[g.Key].NextDue; !due.IsZero() && (group.next[a.AuthIndex].IsZero() || due.Before(group.next[a.AuthIndex])) {
+				group.next[a.AuthIndex] = due
+				account.NextIgnition = describeTime(due, s.Now)
+			}
+			if g.Unread {
+				account.Unreadable, account.UnreadableReason = true, a.UnreadReason
+			}
 			for _, w := range g.Windows {
 				target := targets[g.Key]
 				target.Rolling = startStates[g.Key][1]
@@ -397,7 +431,6 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 					}
 				}
 			}
-			group.Accounts = append(group.Accounts, account)
 		}
 		if !hasWindows {
 			row := map[string]any{"account": label, "provider": a.Provider, "plan": a.Plan, "weight": weight, "credential_invalid": credentialInvalid(a), "account_suspended": a.CredentialProblem == failure.ReasonSuspended, "recent_error": safeQueryError(a)}
@@ -455,14 +488,18 @@ func forecastWindowContext(ctx context.Context, w WindowStatus, target TargetVie
 	if w.Kind == quota.KindSevenDay {
 		period = quota.SevenDays
 	}
+	if w.Kind == quota.KindFiveHour && target.Rolling {
+		// A placeholder of a window that has not started, also one shown
+		// without its reset (askedRolling).
+		started := false
+		dto.Started = &started
+		return dto, nil
+	}
 	if period == 0 || w.Reset.IsZero() {
 		return dto, nil
 	}
 	start := w.Reset.Add(-period)
 	started := now.After(start) && now.Before(w.Reset)
-	if w.Kind == quota.KindFiveHour && target.Rolling {
-		started = false
-	}
 	dto.Started = &started
 	if !started {
 		return dto, nil

@@ -557,7 +557,7 @@ func TestIgnitionStreamErrorsKeepFailureProtection(t *testing.T) {
 	for _, channel := range []string{"host", "error", "response.failed"} {
 		for _, failure := range []string{"rate_limit_exceeded", "authentication_error", "model_not_found", "magpie_rate_limit", "explicit_authentication_status", "usage_limit_reached", "suspended"} {
 			t.Run(channel+"/"+failure, func(t *testing.T) {
-				c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+				c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 				base := claudeIgnitionHost(c, nil)
 				e, _ := newTestEngine(t, base, c)
 				e.poll(context.Background(), e.config(), c.t, "", false)
@@ -640,7 +640,7 @@ func TestIgnitionStreamErrorsKeepFailureProtection(t *testing.T) {
 }
 
 func TestIgnitionCutoffConfirmsQuotaWindow(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	base := claudeIgnitionHost(c, nil)
 	e, _ := newTestEngine(t, base, c)
 	e.poll(context.Background(), e.config(), c.t, "", false)
@@ -688,7 +688,7 @@ func TestIgnitionCutoffConfirmsQuotaWindow(t *testing.T) {
 }
 
 func TestIgnitionCutoffDoesNotFallbackOrConfirmFromBody(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	base := claudeIgnitionHost(c, nil)
 	e, _ := newTestEngine(t, base, c)
 	e.poll(context.Background(), e.config(), c.t, "", false)

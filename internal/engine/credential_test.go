@@ -295,7 +295,7 @@ func TestShortQueryRejectionIsNoProblem(t *testing.T) {
 }
 
 func TestRateLimitedIgnitionNotifiesWithPauseEnd(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 16, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 16, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{}, &host.Error{Code: "host_call_failed", Status: 429,
@@ -311,15 +311,15 @@ func TestRateLimitedIgnitionNotifiesWithPauseEnd(t *testing.T) {
 	e.performDue(ctx, cfg)
 	limited := messagesOf(sender, notify.KindRateLimited)
 	if len(h.executed) != 1 || len(sender.sent) != 1 || len(limited) != 1 || limited[0].Title != "⏳ Claude 被限流" ||
-		!strings.Contains(limited[0].Body, "11/17 周二 07:00") || !strings.Contains(limited[0].Body, "Number of requests has exceeded your rate limit.") {
+		!strings.Contains(limited[0].Body, "11/16 周一 17:00") || !strings.Contains(limited[0].Body, "Number of requests has exceeded your rate limit.") {
 		t.Fatalf("rate limit notification %+v", sender.sent)
 	}
 	ev := eventsOf(e, "credential_invalid")
-	if len(ev) != 1 || ev[0].Params["reason"] != "rate_limited" || ev[0].Params["until"] != "2026-11-16T23:00:00Z" {
+	if len(ev) != 1 || ev[0].Params["reason"] != "rate_limited" || ev[0].Params["until"] != "2026-11-16T09:00:00Z" {
 		t.Fatalf("events %+v", ev)
 	}
 	if e.credentialBlocked("3") {
-		t.Fatal("a rate limit pauses until the next day, not until a new credential")
+		t.Fatal("a rate limit pauses until the next slot, not until a new credential")
 	}
 	if n := eventsOf(e, "notify"); len(n) != 1 || n[0].Params["notify_kind"] != "rate_limited" {
 		t.Fatalf("notify events %+v", n)
@@ -327,7 +327,7 @@ func TestRateLimitedIgnitionNotifiesWithPauseEnd(t *testing.T) {
 }
 
 func TestCircuitNotificationShowsOneSentence(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 16, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 16, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{}, &host.Error{Code: "host_call_failed", Status: 403,

@@ -48,7 +48,7 @@ func TestModelsForAccountProvider(t *testing.T) {
 // request names the gateway id of the account's provider.
 func TestIgnitionSendsGatewayModelID(t *testing.T) {
 	for _, override := range []string{"", "claude-sonnet-4-6", "claude/claude-sonnet-4-6"} {
-		c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+		c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 		h := claudeIgnitionHost(c, nil)
 		h.listModels = func() ([]string, error) { return gatewayList, nil }
 		e, _ := newTestEngine(t, h, c)
@@ -88,7 +88,7 @@ func (h *warmupHost) MagpieWarmup(accounts []host.Account) ([]string, error) {
 }
 
 func TestStatusMagpieWarmup(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	// A host without the reader gives an empty list, never null.
 	plain, _ := newTestEngine(t, standardHost(c), c)
 	if raw, _ := json.Marshal(plain.Status()); !strings.Contains(string(raw), `"magpie_warmup":[]`) {

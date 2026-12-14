@@ -370,6 +370,76 @@ func TestKeptAgyCards(t *testing.T) {
 	}
 }
 
+// A card whose error is Magpie's word that the account has to be signed in
+// again is SignInRequired; an error of the moment is only Unreadable.
+func TestKeptOfSignInRequired(t *testing.T) {
+	at := time.Date(2026, 12, 14, 3, 25, 0, 0, time.UTC)
+	used := 10.0
+	old := []keptWindow{{Name: "5 hours", Used: &used, ResetsAt: &at}}
+	for _, tc := range []struct {
+		name   string
+		card   keptQuota
+		signIn bool
+	}{
+		{"Magpie's lapse, no reading", keptQuota{Error: "Claude Code could not authenticate this account; sign in again in magpie"}, true},
+		{"Claude Code signed out", keptQuota{Error: "Claude Code is no longer signed in; sign in again in magpie"}, true},
+		{"legacy logout lapse", keptQuota{Error: "Claude Code's /logout signed it out (it revokes the sign-in it holds); sign in again"}, true},
+		{"sign-in gone", keptQuota{Error: "its sign-in is gone; sign in again"}, true},
+		{"Claude Code's own words", keptQuota{AsOf: &at, ReadError: "Not logged in · Please run /login · sign in to this account again in magpie", Windows: old}, true},
+		{"login expired", keptQuota{AsOf: &at, ReadError: "Login expired · Please run /login", Windows: old}, true},
+		{"Anthropic's 401", keptQuota{AsOf: &at, ReadError: `Failed to authenticate. API Error: 401 {"type":"error"}`, Windows: old}, true},
+		{"revoked", keptQuota{Error: "OAuth token revoked"}, true},
+		{"usage unavailable", keptQuota{AsOf: &at, ReadError: "Claude Code's /usage is temporarily unavailable", Windows: old}, false},
+		{"temporary authentication error", keptQuota{AsOf: &at, ReadError: "Authentication error · This may be a temporary network issue, please try again", Windows: old}, false},
+		{"rate limited", keptQuota{Error: "usage endpoint answered 429"}, false},
+		{"deferred", keptQuota{AsOf: &at, ReadDeferred: true, ReadError: "Not logged in · Please run /login", Windows: old}, false},
+	} {
+		q := tc.card
+		q.Provider, q.Kind = "claude", "subscription"
+		k, ok, err := keptOf(q, "claude/x", at)
+		if err != nil || !ok && tc.signIn {
+			t.Fatalf("%s: %+v, %v, %v", tc.name, k, ok, err)
+		}
+		if k.SignInRequired != tc.signIn || tc.signIn && !k.Unreadable {
+			t.Errorf("%s: SignInRequired %v, Unreadable %v", tc.name, k.SignInRequired, k.Unreadable)
+		}
+	}
+	// Only a Claude card says so: an agy-cli account's sign-in counts as
+	// renewed when its fingerprint changes, which the engine checks.
+	agy := keptQuota{Provider: "agy-cli", Kind: "subscription", Error: "its sign-in is gone; sign in again"}
+	if k, ok, err := keptOf(agy, "agy-cli/x", at); err != nil || !ok || !k.Unreadable || k.SignInRequired {
+		t.Fatalf("agy-cli: %+v, %v, %v", k, ok, err)
+	}
+	// The words are matched without regard to case.
+	if !SignInRequired("CLAUDE CODE COULD NOT AUTHENTICATE THIS ACCOUNT; SIGN IN AGAIN IN MAGPIE") {
+		t.Fatal("case")
+	}
+}
+
+// The groups of a Claude card are those providers lists for an account
+// Magpie cannot read, with the same source labels.
+func TestClaudeKeptGroupsMatchTheProvider(t *testing.T) {
+	listed := map[string]string{}
+	for _, g := range providers.Lookup("claude").KeptGroups {
+		listed[g.Key] = g.SourceLabel
+	}
+	if providers.Lookup("claude").KeptGroups[0].Key != "claude:main" {
+		t.Fatal("the main group comes first")
+	}
+	seen := map[string]bool{}
+	for name, spec := range claudeKept {
+		if label, ok := listed[spec.group]; !ok || label != spec.source {
+			t.Errorf("%s: group %s %q not listed as %q", name, spec.group, spec.source, label)
+		}
+		seen[spec.group] = true
+	}
+	for key := range listed {
+		if !seen[key] {
+			t.Errorf("listed group %s is no group of a card", key)
+		}
+	}
+}
+
 // The agy-cli cards of GET ?kept=1 as a Magpie of December 2026 gives
 // them (testdata/agy-cli-kept.json, from a real Magpie with the accounts
 // renamed): one read account whose last reading failed while the reading
@@ -513,5 +583,20 @@ func TestKeptAgyWindowsWithoutReadingTime(t *testing.T) {
 	got, err := h.KeptQuotas(context.Background())
 	if err != nil || len(got) != 1 || got[0].Pin != "agy-cli/ffeeddccbbaa9988" || !strings.Contains(logged.String(), "30 days") {
 		t.Fatalf("kept %+v, %v; log %s", got, err, logged.String())
+	}
+}
+
+// The history knows a window of a Claude group other than the main one by
+// its ID alone once the group shows no windows (providers.WindowKind,
+// providers.WindowLabel): the same kind and label as claudeKept gives it.
+func TestClaudeWindowsAreKnownByID(t *testing.T) {
+	for name, k := range claudeKept {
+		if k.group == "claude:main" {
+			continue
+		}
+		w := quota.Window{ID: k.id, Label: k.label, Period: k.period}
+		if providers.WindowKind(k.id) != quota.Kind(w) || providers.WindowLabel(k.id) != k.label {
+			t.Errorf("%s: kind %q, label %q", name, providers.WindowKind(k.id), providers.WindowLabel(k.id))
+		}
 	}
 }

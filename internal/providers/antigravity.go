@@ -85,10 +85,14 @@ func AntigravityPoolOf(pool string) (AntigravityPool, bool) {
 }
 
 // WindowKind returns quota.KindFiveHour or quota.KindSevenDay for the ID
-// of a window of an Antigravity pool, and "" for another ID: the history
-// knows a window no longer shown by its ID alone (quota.Kind), and these
-// IDs do not tell their length.
+// of a window of an Antigravity pool or of a Claude group other than the
+// main one (claudeWindows), and "" for another ID: the history knows a
+// window no longer shown by its ID alone (quota.Kind), and these IDs do
+// not tell their length.
 func WindowKind(id string) string {
+	if _, ok := claudeWindows[id]; ok {
+		return quota.KindSevenDay
+	}
 	for _, g := range antigravityPools {
 		switch id {
 		case g.FiveHour:

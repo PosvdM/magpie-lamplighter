@@ -272,6 +272,7 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 		return host.KeptQuota{}, false, nil
 	}
 	unreadable := host.KeptQuota{Pin: pin, Plan: strings.TrimSpace(q.Plan), Unreadable: true, Reason: cardReason(q)}
+	unreadable.SignInRequired = unreadable.Reason != "" && cardSignIn(q)
 	readAt := q.ReadAt
 	if readAt == nil {
 		readAt = q.AsOf
@@ -318,7 +319,63 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 		return unreadable, unreadable.Reason != "", nil
 	}
 	return host.KeptQuota{Pin: pin, Groups: groups, ReadAt: readAt.UTC(), Plan: strings.TrimSpace(q.Plan),
-		Unreadable: reason != "", Reason: reason}, true, nil
+		Unreadable: reason != "", Reason: reason, SignInRequired: reason != "" && cardSignIn(q)}, true, nil
+}
+
+// signInWords are Magpie's words, and those of Claude Code it passes on,
+// that an account's sign-in is gone and has to be made again in Magpie
+// (ClaudeSignInRequired and the lapses claudeAuthLapse, claudeLogoutLapse,
+// claudeGoneLapse and claudeSignInAgain in Magpie's
+// internal/provider/claude_auth.go and claude_dirs.go). They are matched
+// without regard to case. Magpie's words for a failure of the moment, such
+// as "Claude Code's /usage is temporarily unavailable" or Claude Code's
+// "Authentication error · This may be a temporary network issue", are not
+// among them. A sign-in error Magpie words otherwise, as after Magpie
+// changes its wording, is not recognized: the account then only counts as
+// unreadable, and no credential problem is recorded.
+var signInWords = []string{
+	"oauth session expired and could not be refreshed",
+	"oauth token revoked",
+	"oauth access token has been revoked",
+	"not logged in · please run /login",
+	"login expired · please run /login",
+	"authentication required · sign in again to continue",
+	"failed to authenticate. api error: 401",
+	"please run /login · api error: 401",
+	"could not authenticate this account; sign in again in magpie",
+	"is no longer signed in; sign in again in magpie",
+	"signed it out (it revokes the sign-in it holds); sign in again",
+	"its sign-in is gone; sign in again",
+	"sign in to this account again in magpie",
+}
+
+// SignInRequired reports whether text, the error of Magpie's quota card,
+// is one of signInWords.
+func SignInRequired(text string) bool {
+	text = strings.ToLower(text)
+	for _, words := range signInWords {
+		if strings.Contains(text, words) {
+			return true
+		}
+	}
+	return false
+}
+
+// cardSignIn reports whether the error of q that cardReason gives says
+// that the account has to be signed in again (SignInRequired). It reads
+// the card's own text, before shortReason cuts it. Only Claude cards say
+// it: the sign-in of an agy-cli account counts as renewed only when its
+// fingerprint changes, which the engine checks itself.
+func cardSignIn(q keptQuota) bool {
+	switch {
+	case q.Provider != "claude":
+		return false
+	case q.ReadError != "" && !q.ReadDeferred && !notReadYet(q.ReadError):
+		return SignInRequired(q.ReadError)
+	case q.Error != "" && !notReadYet(q.Error):
+		return SignInRequired(q.Error)
+	}
+	return false
 }
 
 // cardReason is why Magpie's last attempt to read the account of q failed,

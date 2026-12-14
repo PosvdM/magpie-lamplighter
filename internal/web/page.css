@@ -613,6 +613,8 @@ form input[type="checkbox"][aria-invalid="true"], form input[type="radio"][aria-
 
 .ignition-params { display: flex; flex-direction: column; gap: 14px; transition: opacity 150ms ease; }
 .ignition-params.off > :not(.off-note) { opacity: 0.5; }
+.ignition-slots { margin: 0; font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.ignition-params details.advanced > .grid-3 { padding-top: 12px; }
 .off-note {
   margin: 0; padding: 8px 12px; border-radius: 8px; font-size: 12.5px;
   background-color: var(--amber-bg); color: var(--amber-text); border: 1px solid var(--amber-border);

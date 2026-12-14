@@ -31,7 +31,7 @@ var rejected401 = &host.Error{Code: "host_call_failed", Status: 401,
 // circuit, no rate limit. Once agy is back on A, the next query reads the
 // sign-in again, and ignition sends its request.
 func TestAutomaticIgnitionSkipsAgyAccountSignedInElsewhere(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	ctx := context.Background()
 	chosen := agyTarget(t, e)
@@ -69,13 +69,14 @@ func TestAutomaticIgnitionSkipsAgyAccountSignedInElsewhere(t *testing.T) {
 	}
 
 	// Back to A: the confirmed sign-in counts as changed, and ignition
-	// sends its request.
+	// sends its request at the next slot.
 	h.credErrs = nil
 	c.add(time.Hour)
 	e.poll(ctx, e.config(), c.t, "", false)
 	if e.credentialBlocked("4") {
 		t.Fatal("a confirmed sign-in must end the wait")
 	}
+	c.t = time.Date(2026, 11, 21, 17, 0, 0, 0, shanghai)
 	e.performDue(ctx, e.config())
 	if len(h.executed) != 1 || h.executed[0].Account != "4" {
 		t.Fatalf("want one ignition of the agy-cli account, got %+v", h.executed)
@@ -86,7 +87,7 @@ func TestAutomaticIgnitionSkipsAgyAccountSignedInElsewhere(t *testing.T) {
 // when the account cannot be confirmed. Like every manual failure, it
 // leaves the automatic and credential state alone.
 func TestManualIgnitionSkipsUnconfirmedAgyAccount(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	chosen := agyTarget(t, e)
 	h.credErrs = map[string]error{"4": fmt.Errorf("%w：钥匙串", host.ErrIdentity)}
@@ -110,7 +111,7 @@ func TestManualIgnitionSkipsUnconfirmedAgyAccount(t *testing.T) {
 // Codex and Claude requests use the account's own credential, so manual
 // ignition does not read it first.
 func TestManualIgnitionOfClaudeDoesNotReadTheCredential(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	e, _ := newTestEngine(t, h, c)
 	e.poll(context.Background(), e.config(), c.t, "", false)
@@ -129,7 +130,7 @@ func TestManualIgnitionOfClaudeDoesNotReadTheCredential(t *testing.T) {
 // before.
 func TestAgyIgnitionNeedsAnIdentityChecker(t *testing.T) {
 	ctx := context.Background()
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	e.host = plainHost{h}
 	chosen := agyTarget(t, e)
@@ -145,13 +146,20 @@ func TestAgyIgnitionNeedsAnIdentityChecker(t *testing.T) {
 		t.Fatalf("target %+v credential %+v", ts, e.state.Credentials["4"])
 	}
 
-	c = &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c = &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	hc := claudeIgnitionHost(c, nil)
 	ec, _ := newTestEngine(t, hc, c)
 	ec.host = plainHost{hc}
 	ec.poll(ctx, ec.config(), c.t, "", false)
 	ec.performDue(ctx, ec.config())
-	if len(hc.executed) != 1 || hc.executed[0].Account != "3" {
+	// Every target is ignited at the slot, the Codex accounts too.
+	claude := 0
+	for _, req := range hc.executed {
+		if req.Account == "3" {
+			claude++
+		}
+	}
+	if claude != 1 {
 		t.Fatalf("automatic Claude: %+v", hc.executed)
 	}
 }
@@ -172,7 +180,7 @@ func TestAgyIdentityErrorShowsNoValues(t *testing.T) {
 		{"identity", fmt.Errorf("%w：agy 登录的是 someone.else@example.org，token %q", host.ErrIdentity, value), "agy 登录的是 ***se", []string{"someone.else@example.org", value}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+			c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 			h, e := agyHost(t, c)
 			logs := &logHost{fakeHost: h}
 			e.host = logs
@@ -214,7 +222,7 @@ func TestAgyIdentityErrorShowsNoValues(t *testing.T) {
 // an unreadable sign-in could hide a sign-in of another account. The
 // first confirmed sign-in ends the wait.
 func TestAgyIgnitionFailsClosed(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	ctx := context.Background()
 	chosen := agyTarget(t, e)
@@ -247,7 +255,7 @@ func TestAgyIdentityConfirmedBeforeEachCandidate(t *testing.T) {
 	refused := &host.Error{Code: "model_execution_failed", Status: 404,
 		Message: `{"error":{"message":"model not found","type":"invalid_request_error","code":"model_not_found"}}`}
 	for _, manual := range []bool{false, true} {
-		c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+		c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 		h, e := agyHost(t, c)
 		ctx := context.Background()
 		chosen := agyTarget(t, e)
@@ -298,7 +306,7 @@ func TestAgyIdentityConfirmedBeforeEachCandidate(t *testing.T) {
 // before the request that went out, which agy may have changed after the
 // first confirmation: the next query does not take it for a new one.
 func TestAgyRejectionKeepsTheSignInSent(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	ctx := context.Background()
 	const signedInAgain = `{"access_token":"t4b","refresh_token":"r4b"}`
@@ -341,7 +349,7 @@ func (h *checkerHost) ConfirmIdentity(context.Context, host.Account) (string, er
 
 // A host.IdentityChecker confirms the account in place of Credential.
 func TestIgnitionAsksTheIdentityChecker(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	chosen := agyTarget(t, e)
 	checker := &checkerHost{fakeHost: h, confirm: func() (string, error) { return "fp", nil }}
@@ -365,7 +373,7 @@ func TestIgnitionAsksTheIdentityChecker(t *testing.T) {
 // reads the sign-in from local files (noteSignIn), whether or not Magpie
 // has read the account's quota.
 func TestAgyNewSignInResumesIgnition(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	ctx := context.Background()
 	setKept(h, host.KeptQuota{Pin: "4", NotRead: true})
@@ -394,6 +402,12 @@ func TestAgyNewSignInResumesIgnition(t *testing.T) {
 	if e.credentialBlocked("4") {
 		t.Fatalf("a new sign-in: credential %+v", e.state.Credentials["4"])
 	}
+	// The next ignition waits for the next slot.
+	e.performDue(ctx, e.config())
+	if len(h.executed) != 1 {
+		t.Fatalf("executed %d between slots", len(h.executed))
+	}
+	c.t = time.Date(2026, 11, 21, 17, 0, 0, 0, shanghai)
 	e.performDue(ctx, e.config())
 	if len(h.executed) != 2 {
 		t.Fatalf("executed %d after a new sign-in", len(h.executed))
@@ -405,7 +419,7 @@ func TestAgyNewSignInResumesIgnition(t *testing.T) {
 // came before the problem and does not end it; a manual ignition that
 // works after the problem does.
 func TestAgyManualIgnitionAfterAProblemEndsIt(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	ctx := context.Background()
 	cfg := e.config()

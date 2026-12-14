@@ -51,7 +51,7 @@ func claudeError(e *Engine) string {
 // for the first card after a restart: they go to no history, total,
 // notification or ignition, and the windows of the last good reading stay.
 func TestUnreadableClaudeCardIsNoReading(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	// Magpie renewed the windows itself after their reset (elapsed).
 	bad := claudeCard("3", c.t.Add(-6*time.Hour), time.Time{}, 100)
 	bad.Unreadable, bad.Reason = true, "usage endpoint answered 429"
@@ -102,7 +102,7 @@ func TestUnreadableClaudeCardIsNoReading(t *testing.T) {
 // round; and when Magpie gives the reading from before the error again,
 // with the same reading time, its windows return.
 func TestErrorOnlyClaudeCardShowsAtOnceAndTheSameReadingReturns(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	good := claudeCard("3", c.t, c.t.Add(time.Hour), 40)
 	e, h, _ := newKeptClaudeEngine(t, c, good)
 	ctx := context.Background()
@@ -122,13 +122,13 @@ func TestErrorOnlyClaudeCardShowsAtOnceAndTheSameReadingReturns(t *testing.T) {
 }
 
 // A full 5-hour window without a reset, read while the reset of the
-// window's last reading with one is still to come, waits for that reset:
-// Magpie failed to read the reset, and the window shown stays (see
-// TestFullClaudeWindowOfAnUnknownResetIsNoReset). After it, or without
-// such a reading, the window has not started and is ignited.
-func TestFullClaudeWindowBeforeItsKnownResetWaits(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
-	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(2*time.Hour), 40))
+// window's last reading with one is still to come, is left out: Magpie
+// failed to read the reset, and the window shown stays (see
+// TestFullClaudeWindowOfAnUnknownResetIsNoReset). Ignition does not wait
+// for it: every slot ignites the target, as at 17:00 here.
+func TestFullClaudeWindowBeforeItsKnownResetKeepsTheWindow(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
+	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(5*time.Hour), 40))
 	ctx := context.Background()
 	cfg := e.config()
 	e.poll(ctx, cfg, c.t, "", false)
@@ -138,11 +138,11 @@ func TestFullClaudeWindowBeforeItsKnownResetWaits(t *testing.T) {
 	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining != 40 {
 		t.Fatalf("window %+v", w)
 	}
-	e.performDue(ctx, cfg)
-	if len(h.executed) != 0 {
-		t.Fatalf("ignited %+v", h.executed)
+	if held := claudeHeld(t, e); held != "" {
+		t.Fatalf("held %q", held)
 	}
-	c.add(2 * time.Hour)
+	// After the reset, on the 17:00 slot.
+	c.add(5 * time.Hour)
 	e.pollKept(ctx)
 	if held := claudeHeld(t, e); held != "" {
 		t.Fatalf("held %q after the reset", held)
@@ -163,7 +163,7 @@ func TestFullClaudeWindowBeforeItsKnownResetWaits(t *testing.T) {
 // A newer card without a failure and without any window Lamplighter
 // reads removes the account's windows; it is no missing card.
 func TestClaudeCardWithoutWindowsRemovesThem(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(time.Hour), 40))
 	ctx := context.Background()
 	e.poll(ctx, e.config(), c.t, "", false)
@@ -249,7 +249,7 @@ func TestClaudeRefreshIsSavedBeforeItIsSent(t *testing.T) {
 // A kept card with a confirming 5-hour window confirms no ignition while
 // it says that Magpie's last attempt to read the account failed.
 func TestClaudeIgnitionIsNotConfirmedByAnUnreadableCard(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t.Add(-4*time.Hour), c.t.Add(-time.Minute), 10))
 	ctx := context.Background()
 	e.poll(ctx, e.config(), c.t, "", false)
@@ -306,7 +306,7 @@ func TestClaudeRefreshLeavesTheCodexRenewalItsTime(t *testing.T) {
 // seen when Magpie read it: a recovery does not report an old reading as
 // the last one before the reset.
 func TestRepeatedClaudeReadingKeepsItsTime(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	read := c.t
 	e, _, sender := newKeptClaudeEngine(t, c, claudeCard("3", read, c.t.Add(3*time.Hour), 50))
 	ctx := context.Background()
@@ -339,7 +339,7 @@ func TestRepeatedClaudeReadingKeepsItsTime(t *testing.T) {
 // whose last one was tried longest ago, so that every account has its
 // turn, also with a poll interval longer than the back-off.
 func TestClaudeRefreshesTakeTurns(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.keptOnly = true
 	h.auths = append(h.auths, authEntry{ID: "claude-b.json", AuthIndex: "6", Name: "claude-b.json", Provider: "claude", Email: "you@example.com"})

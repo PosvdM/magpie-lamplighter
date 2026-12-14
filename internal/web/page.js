@@ -266,11 +266,13 @@
       passive_skip: "被动数据跳过窗口（秒）", passive_skip_max: "最多连续跳过（分钟）",
       passive_skip_hint: "整点前这段时间内已有被动数据的 Codex 账号跳过本轮主动查询；设为 0 则每轮都主动查询。Claude 的额度只从 Magpie 读取，读数超过 6 小时没有更新时请 Magpie 重新读取。",
       ignition_enabled: "启用自动点火",
-      ignition_enable_hint: "开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。",
+      ignition_enable_hint: "开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。错过的点火时刻不补点，等下一个时刻。",
       timezone: "时区", timezone_name: "IANA 时区名称", timezone_save: "保存",
       timezone_unsaved: "时区尚未保存，确认输入框中的时区后点“保存”。",
-      timezone_hint: "点火时间、通知和页面中的时间按这个时区计算，不依赖服务器的时区（Magpie 的 Docker 镜像为 UTC）。尚未保存时，输入框中预填浏览器的时区。",
-      start_hour: "每日开始（时）", end_hour: "每日结束（时）", end_grace: "结束后宽限（分钟）",
+      timezone_hint: "点火、通知和页面中的时间按这个时区计算，与服务器的时区（Magpie 的 Docker 镜像为 UTC）无关。尚未保存时预填浏览器的时区。",
+      start_hour: "第一次点火（时）", end_hour: "最后一次点火不晚于（时）",
+      ignition_slots: "点火时刻：{0}（{1}）", server_zone: "服务器时区 {0}",
+      ignition_advanced: "高级：重置后延迟、失败重试间隔和临时错误上限",
       grace: "重置后延迟（秒）", failure_retry: "失败重试间隔（秒）", max_transient: "临时错误上限（次）",
       services: "服务", col_service: "服务", col_ignition_model: "点火模型",
       monitor_service: "监控 {0}", ignite_service: "点火 {0}", model_auto: "自动：{0}",
@@ -283,7 +285,7 @@
       remember_chart_expanded: "记住展开的分组",
       remember_chart_expanded_hint: "“额度变化”中展开的多账号分组存在服务器上，各设备共用，5 小时和 7 天额度共用一套；关闭后每次打开页面分组都是收起的。",
       state_save_failed: "未能保存这项选择：{0}",
-      save_hint: "修改后自动保存到 Lamplighter 的 config.json 并立即应用。文本和数字在离开输入框或按回车时保存，保存结果显示在区块标题旁，高级设置按分组显示。",
+      save_hint: "修改后自动保存并立即生效，文本和数字在离开输入框或按回车时保存。",
       language_note: "通知语言跟随最近一次打开此页面时的页面语言，当前为{0}。",
       lang_zh: "中文", lang_en: "English",
       due: "已到", minutes: "{0} 分钟", hours_minutes: "{0} 小时 {1} 分", days: "{0} 天",
@@ -307,29 +309,34 @@
       refresh_asked: "让 Magpie 读一次这个账号的额度。每次读取都会通过官方 agy 客户端向 Google 发请求，同一账号 10 分钟内只能刷新一次。",
       refresh_all_asked: "不刷新 Antigravity 账号：它们只能在各自的额度卡片上单独刷新。",
       account_settings: "账号", rename: "名称",
-      rename_hint: "名称保存在 Lamplighter 的设置中，不修改 Magpie 的账号名称。留空则显示 Magpie 中的账号名称或按邮箱区分账号。",
-      account_order_hint: "拖动手柄调整顺序，额度卡片和图表默认顺序随之调整。拖动时按 Esc 可取消。",
+      rename_hint: "名称只保存在 Lamplighter 中，不修改 Magpie 的账号名称；留空则显示 Magpie 中的名称或按邮箱区分。",
+      account_order_hint: "拖动手柄调整额度卡片和图表的默认顺序，拖动时按 Esc 可取消。",
       account_name_aria: "{0} 的名称", account_weight_aria: "{0} 的权重", weight_default: "套餐默认值 {0}",
-      weight: "权重", weight_hint: "同一服务有多个账号时，可设置各账号的权重，合计按权重平均剩余额度。权重须大于 0，可带小数；留空使用输入框中提示的套餐默认值。",
+      weight: "权重", weight_hint: "同一服务有多个账号时，合计按权重平均剩余额度。权重须大于 0，可带小数；留空使用输入框中提示的套餐默认值。",
       plan: "套餐：{0}", weight_invalid: "权重必须是大于 0 的数字",
       blocked_5h: "5 小时额度已用完", blocked_7d: "7 天额度已用完", blocked_other: "{0}额度已用完",
       blocked_until: "{0} 重置后恢复点火", blocked_wait: "额度恢复后恢复点火",
       paused_until: "暂停至 {0}", failures: "失败 {0} 次", rolling: "窗口未开始", normal: "正常",
-      withheld_due: "没有额度读数，上次点火成功 5 小时再加宽限秒数后再点火",
-      last_success_due: "没有 5 小时窗口的当前读数，上次点火成功 5 小时再加宽限秒数后再点火",
+      withheld_due: "没有额度读数，每个点火时刻照常点火",
       held_unread: "等待 Magpie 读到额度", held_unread_note: "Magpie 上次没有读到这个账号的额度，读到之前不自动点火，可以手动点火",
-      held_reset_unknown: "重置时间未知", held_reset_unknown_note: "读数没有重置时间，5 小时窗口可能仍在使用。读到重置时间或上次读到的重置时间过去之前不自动点火，可以手动点火",
-      ignition_note: "每天 {0}:00 开始，之后在每次重置后 {1} 秒点火，最晚到 {2}。",
+      paused_unreadable: "暂停（读不到）", paused_sign_in: "暂停（登录失效）",
+      paused_unread_note: "Magpie 读不到这个账号的额度，读到之后按时刻表点火，可以手动点火",
+      paused_sign_in_note: "在 Magpie 中重新登录这个账号后按时刻表点火",
+      unread_unreadable: "读不到", unread_sign_in: "登录失效",
+      unread_unreadable_note: "Magpie 读不到这个账号的额度，不计入合计。",
+      unread_sign_in_note: "Magpie 需要重新登录这个账号，不计入合计。",
+      unread_suffix_unreadable: "（读不到）", unread_suffix_sign_in: "（登录失效）",
+      ignition_note: "每天在 {0} 向每个目标发一次点火请求，不管 5 小时窗口是否在计时：窗口已在计时时，这个请求不改变它的重置时间。窗口重置后 {1} 秒仍在时刻后 9 分钟内时（如上一个时刻开始的窗口），等到那时再发。时刻后 10 分钟内没点上就等下一个时刻，不补点。",
       no_targets: "没有启用点火的额度组。",
       ignite_now: "立即点火",
-      ignite_confirm: "立即向 {0} 发送一次点火请求？这会开始一个新的 5 小时窗口。",
+      ignite_confirm: "立即向 {0} 发送一次点火请求？5 小时窗口没在计时时，这会开始一个新窗口；已在计时时不改变它。",
       ignite_confirm_withheld: "立即向 {0} 发送一次点火请求？Lamplighter 看不到 Antigravity 的窗口：5 小时窗口已经开始时，这次请求不会开始新窗口。",
-      ignite_confirm_unread: "立即向 {0} 发送一次点火请求？Lamplighter 没有这个 5 小时窗口的当前读数：窗口已经开始时，这次请求不会开始新窗口。",
+      ignite_confirm_unread: "立即向 {0} 发送一次点火请求？Magpie 只在要求时读取这个账号，读数可能早于当前的 5 小时窗口：窗口已经开始时，这次请求不会开始新窗口。",
       ignited: "{0} 点火成功",
       ev_ignite: "点火成功", ev_ignite_manual: "手动点火", ev_ignite_failed: "点火失败", ev_ignite_paused: "点火暂停", ev_model_refused: "模型被拒",
       ev_plan_change: "套餐变化", ev_notify: "已推送", ev_notify_failed: "推送失败", ev_codex_reset: "重置信号", ev_error: "错误",
       ev_ignited: "{0} · 下次重置 {1}",
-      ev_retry: "{0}后重试：{1}", ev_retry_cooldown: "冷却结束，{0}后重试：{1}",
+      ev_retry: "{0}后重试：{1}", ev_retry_cooldown: "冷却结束，{0}后重试：{1}", ev_retry_slot: "下一个点火时刻 {0} 重试：{1}", ev_retry_unknown: "重试时间未知：{1}",
       ev_seconds: "{0} 秒", ev_minutes: "{0} 分钟",
       ev_paused: "暂停到 {0}：{1}",
       ev_paused_auth: "暂停，等待更新凭证：{0}", ev_paused_suspended: "暂停，账号已停用：{0}",
@@ -347,7 +354,7 @@
       overview_aria: "各额度剩余百分比总览",
       ignition_lane: "点火", lane_ok: "{0} 成功", lane_failed: " · {0} 失败",
       total: "合计", total_suffix: " 合计", estimated_suffix: "（估算）", more_accounts: "　… 另 {0} 个账号",
-      pooled_note: "{0} 个账号合计",
+      pooled_note: "{0} 个账号合计", pooled_unread_note: "{0} 个账号都读不到额度",
       stat_total: "合计", stat_current: "当前", stat_pace: "匀速", stat_diff: "差值", stat_to_reset: "距重置",
       projected_5h: "按当前速度", projected_7d: "按本周期日均",
       legend_projection_5h: "按当前速度的延长线", legend_projection_7d: "按本周期日均的延长线", legend_hatch: "无数据或尚未到来",
@@ -468,11 +475,13 @@
       passive_skip: "Passive data window (s)", passive_skip_max: "Longest skip (min)",
       passive_skip_hint: "Codex accounts with passive data within this time before a slot skip that active query; 0 queries every time. Claude quota is read only from Magpie, which is asked to read an account again when its reading is 6 hours old.",
       ignition_enabled: "Enable ignition",
-      ignition_enable_hint: "Before turning it on, set the time zone and turn off warm-up in Magpie, so that windows are not ignited twice.",
+      ignition_enable_hint: "Before turning it on, set the time zone and turn off warm-up in Magpie, so that windows are not ignited twice. A missed ignition time is not made up for; ignition waits for the next one.",
       timezone: "Time zone", timezone_name: "IANA time zone name", timezone_save: "Save",
       timezone_unsaved: "The time zone is not saved yet. Check the time zone in the field and click Save.",
-      timezone_hint: "Ignition, notifications and this page use this time zone, whatever the server's time zone is (UTC in Magpie's Docker image). Until one is saved, the field shows this browser's time zone.",
-      start_hour: "Daily start (hour)", end_hour: "Daily end (hour)", end_grace: "Grace after end (min)",
+      timezone_hint: "Ignition, notifications and this page use this time zone, not the server's (UTC in Magpie's Docker image). Until one is saved, the field shows this browser's.",
+      start_hour: "First ignition (hour)", end_hour: "Last ignition no later than (hour)",
+      ignition_slots: "Ignition times: {0} ({1})", server_zone: "server time zone {0}",
+      ignition_advanced: "Advanced: delay after reset, retry after failure and transient error limit",
       grace: "Delay after reset (s)", failure_retry: "Retry after failure (s)", max_transient: "Transient error limit",
       services: "Services", col_service: "Service", col_ignition_model: "Ignition model",
       monitor_service: "Monitor {0}", ignite_service: "Ignite {0}", model_auto: "Auto: {0}",
@@ -485,7 +494,7 @@
       remember_chart_expanded: "Remember expanded groups",
       remember_chart_expanded_hint: "The multi-account groups expanded in the quota history are kept on the server and shared by every device, one set for the 5-hour and 7-day quotas. When off, the page opens with the groups collapsed.",
       state_save_failed: "This choice was not saved: {0}",
-      save_hint: "Changes save to Lamplighter's config.json automatically and apply at once. Text and numbers save when you leave the field or press Enter. Save results appear beside section headings or advanced group legends.",
+      save_hint: "Changes save automatically and apply at once; text and numbers save when you leave the field or press Enter.",
       language_note: "Notifications use the language of this page from the last time it was opened, now {0}.",
       lang_zh: "中文", lang_en: "English",
       due: "due", minutes: "{0} min", hours_minutes: "{0} h {1} min", days: "{0} days",
@@ -509,29 +518,34 @@
       refresh_asked: "Have Magpie read this account's quota once. Each read sends a request to Google through the official agy client; an account can be refreshed once every 10 minutes.",
       refresh_all_asked: "Antigravity accounts are not refreshed: refresh each on its own quota card.",
       account_settings: "Accounts", rename: "Name",
-      rename_hint: "Names are saved in the Lamplighter settings and do not change the account names in Magpie. Leave the name empty to show the Magpie account name or distinguish accounts by email.",
-      account_order_hint: "Drag a handle to set the default order of quota cards and charts. Press Esc during a drag to cancel.",
+      rename_hint: "Names are kept in Lamplighter and do not change the account names in Magpie. Leave a name empty to show Magpie's name or tell accounts apart by email.",
+      account_order_hint: "Drag a handle to set the default order of quota cards and charts; press Esc during a drag to cancel.",
       account_name_aria: "Name of {0}", account_weight_aria: "Weight of {0}", weight_default: "Plan default: {0}",
-      weight: "Weight", weight_hint: "For services with several accounts, the total averages their remaining quota by weight. Weights must be above 0; decimals are allowed. Leave a field empty to use the plan default shown in it.",
+      weight: "Weight", weight_hint: "For services with several accounts, the total averages their remaining quota by weight. Weights must be above 0 and may have decimals; an empty field uses the plan default shown in it.",
       plan: "Plan: {0}", weight_invalid: "The weight must be a number above 0",
       blocked_5h: "5-hour quota used up", blocked_7d: "7-day quota used up", blocked_other: "{0} quota used up",
       blocked_until: "Ignition resumes after the reset at {0}", blocked_wait: "Ignition resumes when the quota recovers",
       paused_until: "Paused until {0}", failures: "{0} failures", rolling: "Window not started", normal: "Normal",
-      withheld_due: "No quota reading; ignites again 5 hours plus the grace seconds after the last success",
-      last_success_due: "No current reading of the 5-hour window; ignites again 5 hours plus the grace seconds after the last success",
+      withheld_due: "No quota reading; ignited at every ignition time all the same",
       held_unread: "Waiting for Magpie to read the quota", held_unread_note: "Magpie could not read this account's quota last time. No automatic ignition until it does; you can still ignite manually.",
-      held_reset_unknown: "Reset time unknown", held_reset_unknown_note: "The reading has no reset time, and the 5-hour window may still be in use. No automatic ignition until a reading has one or the last reset read has passed; you can still ignite manually.",
-      ignition_note: "Starts at {0}:00 every day, then ignites {1} seconds after each reset, until {2}.",
+      paused_unreadable: "Paused (unreadable)", paused_sign_in: "Paused (signed out)",
+      paused_unread_note: "Magpie cannot read this account's quota. Ignition follows the slots once it can; you can still ignite manually.",
+      paused_sign_in_note: "Ignition follows the slots once the account is signed in again in Magpie.",
+      unread_unreadable: "Unreadable", unread_sign_in: "Signed out",
+      unread_unreadable_note: "Magpie cannot read this account's quota; it is left out of the total.",
+      unread_sign_in_note: "Magpie needs this account signed in again; it is left out of the total.",
+      unread_suffix_unreadable: " (unreadable)", unread_suffix_sign_in: " (signed out)",
+      ignition_note: "Sends every target one ignition request at {0} every day, whether its 5-hour window is running or not: a request into a running window does not change its reset. A window whose reset plus {1} seconds is still within 9 minutes after the time (such as the one the previous time started) gets the request then. A time missed by more than 10 minutes is not made up for.",
       no_targets: "No quota group has ignition enabled.",
       ignite_now: "Ignite now",
-      ignite_confirm: "Send an ignition request to {0} now? This starts a new 5-hour window.",
+      ignite_confirm: "Send an ignition request to {0} now? It starts a new 5-hour window when none is running, and leaves a running one as it is.",
       ignite_confirm_withheld: "Send an ignition request to {0} now? Lamplighter cannot see the Antigravity window: if a 5-hour window has already started, this request does not start a new one.",
-      ignite_confirm_unread: "Send an ignition request to {0} now? Lamplighter has no current reading of the 5-hour window: if it has already started, this request does not start a new one.",
+      ignite_confirm_unread: "Send an ignition request to {0} now? Magpie reads this account only when asked, so its reading may be older than the current 5-hour window: if it has already started, this request does not start a new one.",
       ignited: "{0} ignited",
       ev_ignite: "Ignited", ev_ignite_manual: "Manual ignition", ev_ignite_failed: "Ignition failed", ev_ignite_paused: "Ignition paused", ev_model_refused: "Model refused",
       ev_plan_change: "Plan changed", ev_notify: "Notified", ev_notify_failed: "Notification failed", ev_codex_reset: "Reset signal", ev_error: "Error",
       ev_ignited: "{0} · next reset {1}",
-      ev_retry: "Retrying in {0}: {1}", ev_retry_cooldown: "Retrying when the cooldown ends, in {0}: {1}",
+      ev_retry: "Retrying in {0}: {1}", ev_retry_cooldown: "Retrying when the cooldown ends, in {0}: {1}", ev_retry_slot: "Retrying at the next ignition time, {0}: {1}", ev_retry_unknown: "Retry time unknown: {1}",
       ev_seconds: "{0} s", ev_minutes: "{0} min",
       ev_paused: "Paused until {0}: {1}",
       ev_paused_auth: "Paused until the credential is updated: {0}", ev_paused_suspended: "Paused, account suspended: {0}",
@@ -549,7 +563,7 @@
       overview_aria: "Remaining quota overview",
       ignition_lane: "Ignition", lane_ok: "{0} succeeded", lane_failed: " · {0} failed",
       total: "Total", total_suffix: " total", estimated_suffix: " (estimated)", more_accounts: "　… {0} more accounts",
-      pooled_note: "Total of {0} accounts",
+      pooled_note: "Total of {0} accounts", pooled_unread_note: "Magpie cannot read any of the {0} accounts",
       stat_total: "Total", stat_current: "Now", stat_pace: "Even pace", stat_diff: "Difference", stat_to_reset: "Until reset",
       projected_5h: "At the current rate", projected_7d: "At this cycle's daily average",
       legend_projection_5h: "Projection at the current rate", legend_projection_7d: "Projection at this cycle's daily average", legend_hatch: "No data, or not yet",
@@ -653,6 +667,7 @@
     if (status) {
       renderStatus();
       $("timezone-note").textContent = timezoneText();
+      renderIgnitionSlots();
       reportLanguage();
     }
     if (status && history) renderChart();
@@ -785,9 +800,29 @@
   }
 
   // Times are shown in the configured time zone, like notifications. Without
-  // one they are shown in the browser's, at the offset of time t (now when
-  // t is not given), and a notice says so.
+  // one they are shown in the browser's, and a notice says so. Either way
+  // at the offset the zone has at time t (now when t is not given), so a
+  // time across a daylight saving change, as a retry at the next ignition
+  // time, reads as the clock will show then. The status gives the
+  // configured zone's offset now (utc_offset_seconds), used when the
+  // browser does not know the zone.
   function offsetSeconds(t) {
+    var at = t ? t.getTime() : Date.now();
+    if (zoneSet(status)) {
+      var zones = offsetSeconds.zones || (offsetSeconds.zones = {});
+      try {
+        var format = zones[status.timezone] || (zones[status.timezone] = new Intl.DateTimeFormat("en-US", {
+          timeZone: status.timezone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+        }));
+        var parts = {};
+        format.formatToParts(new Date(at)).forEach(function (part) { parts[part.type] = Number(part.value); });
+        var wall = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour % 24, parts.minute, parts.second);
+        var zoned = Math.round((wall - Math.floor(at / 1000) * 1000) / 1000);
+        if (isFinite(zoned)) return zoned;
+      } catch (e) {
+        // A zone the browser does not know.
+      }
+    }
     var value = zoneSet(status) ? Number(status.utc_offset_seconds) : NaN;
     return isFinite(value) ? value : -(t || new Date()).getTimezoneOffset() * 60;
   }
@@ -853,7 +888,7 @@
   // Bars and the chart color quota in five levels: empty at 0% and full at
   // 100%, judged on the raw value, so 99.6% is not full; between them low,
   // medium and high, split by the first two notification thresholds, the
-  // same split as the 🟡 and 🔴 notifications. Cards, chart bands, swatches,
+  // same split as the 🟡 and 🟠 notifications. Cards, chart bands, swatches,
   // tooltips and the legend all use quotaLevel.
   function quotaThresholds() {
     var cfg = status && status.config ? status.config : {};
@@ -1605,8 +1640,9 @@
     var hidden = hiddenGroups();
     status.accounts.forEach(function (account, index) {
       // A group without windows is a retired pool the plugin keeps so old
-      // readings cannot bring it back; it has nothing to show.
-      var live = (account.groups || []).filter(function (g) { return (g.windows || []).length; });
+      // readings cannot bring it back; it has nothing to show. A group kept
+      // while Magpie cannot read the account (unread) shows why.
+      var live = (account.groups || []).filter(function (g) { return (g.windows || []).length || g.unread; });
       var groups = live.filter(function (g) { return !groupHidden(hidden, account.provider, g.source_label); });
       // An account whose quota groups are all hidden shows no card.
       if (!groups.length && live.length) return;
@@ -1631,6 +1667,7 @@
           block.appendChild(el("div", { class: "group-title", text: group.source_label }));
         }
         (group.windows || []).forEach(function (w) { block.appendChild(quotaRow(group, w, meterIndex++, index)); });
+        if (group.unread) block.appendChild(unreadNote(account));
         var foot = freshness(group);
         if (foot) block.appendChild(foot);
         card.appendChild(block);
@@ -1650,6 +1687,15 @@
     });
   }
 
+  // The badge and note of a quota group kept while Magpie cannot read its
+  // account: "Signed out" when Magpie says the account has to be signed in
+  // again.
+  function unreadNote(account) {
+    var kind = account.unread === "sign_in" ? "sign_in" : "unreadable";
+    // Magpie's reason shows in the account's error below.
+    return el("div", { class: "cell-note" }, [badge(kind === "sign_in" ? "failure" : "muted", translate("unread_" + kind)), " " + translate("unread_" + kind + "_note")]);
+  }
+
   function targetStatus(t) {
     var tr = translate;
     if (t.blocked_window) {
@@ -1657,14 +1703,62 @@
       var blocked = t.blocked_window === "5h" || t.blocked_window === "7d" ? tr("blocked_" + t.blocked_window) : tr("blocked_other", t.blocked_window);
       return { kind: "muted", text: blocked, title: until ? tr("blocked_until", fmtDateTime(until)) : tr("blocked_wait") };
     }
+    // A group kept without windows while Magpie cannot read the account:
+    // its ignition waits for that, whatever failures came before.
+    if (t.unread === "unreadable" || t.unread === "sign_in") {
+      var note = tr(t.unread === "sign_in" ? "paused_sign_in_note" : "paused_unread_note");
+      return { kind: "muted", text: tr("paused_" + t.unread), title: t.unread_reason ? t.unread_reason + " · " + note : note };
+    }
     var circuit = parseTime(t.circuit_until);
     if (circuit) return { kind: "failure", text: tr("paused_until", fmtDateTime(circuit)), title: t.circuit_reason };
+    // Ignition waits for Magpie to read the account (no card, or a failed
+    // reading with the windows kept): that, not the failures before it,
+    // is why it does not ignite.
+    if (t.held === "unread") return { kind: "muted", text: tr("held_unread"), title: tr("held_unread_note") };
     if (t.consecutive_failures > 0) return { kind: "warning", text: tr("failures", t.consecutive_failures), title: t.last_error };
-    if (t.held === "unread" || t.held === "reset_unknown") return { kind: "muted", text: tr("held_" + t.held), title: tr("held_" + t.held + "_note") };
     if (t.rolling) return { kind: "muted", text: tr("rolling") };
     if (t.usage_withheld) return { kind: "success", text: tr("normal"), title: tr("withheld_due") };
-    if (t.from_last_success) return { kind: "success", text: tr("normal"), title: tr("last_success_due") };
     return { kind: "success", text: tr("normal") };
+  }
+
+  // The hours of the daily ignition slots (ignite.Schedule.SlotHours): every
+  // 5 hours from start_hour, the last one not after end_hour, which is on
+  // the next day when it is not after start_hour. A slot at the next
+  // start_hour belongs to the next day. The hours are clock hours: on a day
+  // daylight saving time skips one of them, the engine has no slot at that
+  // hour (ignite.Schedule.daySlots), and the note still lists it.
+  function ignitionSlots(ignition) {
+    var start = ignition.start_hour || 0, end = ignition.end_hour || 0, out = [];
+    if (end <= start) end += 24;
+    for (var hour = start; hour <= end && hour < start + 24; hour += 5) out.push(hour % 24);
+    return out;
+  }
+
+  // An hour of the ignition hours as the form has it: an integer of the
+  // field, kept in 0-23 like config.Parse does, else fallback, the hour in
+  // effect.
+  function slotHour(input, fallback) {
+    var value = input && String(input.value).trim() !== "" ? Number(input.value) : NaN;
+    if (!Number.isInteger(value)) value = Math.floor(Number(fallback)) || 0;
+    return Math.min(23, Math.max(0, value));
+  }
+
+  // "Ignition times: 07:00 · 12:00 · 17:00 · 22:00 (Asia/Singapore)": the
+  // slots of ignition (ignitionSlots), in the time zone set, else the
+  // server's, named as in tz_note_unset.
+  function ignitionSlotsText(ignition, st) {
+    var times = ignitionSlots(ignition).map(function (hour) { return pad(hour) + ":00"; }).join(" · ");
+    return translate("ignition_slots", times, zoneSet(st) ? st.timezone : translate("server_zone", utcText(st)));
+  }
+
+  // The ignition times under the hours of the settings, following the
+  // fields as they are typed.
+  function renderIgnitionSlots() {
+    var form = $("settings").elements, ignition = (status && status.config && status.config.ignition) || {};
+    $("ignition-slots").textContent = ignitionSlotsText({
+      start_hour: slotHour(form["ignition.start_hour"], ignition.start_hour),
+      end_hour: slotHour(form["ignition.end_hour"], ignition.end_hour)
+    }, status);
   }
 
   // The ignition card shows only while ignition is on.
@@ -1674,8 +1768,7 @@
     var ignition = (status.config && status.config.ignition) || {};
     $("ignition-card").hidden = !ignition.enabled;
     if (!ignition.enabled) return;
-    var endMinutes = (ignition.end_hour || 0) * 60 + (ignition.end_grace_minutes || 0);
-    $("ignition-note").textContent = translate("ignition_note", pad(ignition.start_hour), ignition.grace_seconds, pad(Math.floor(endMinutes / 60) % 24) + ":" + pad(endMinutes % 60));
+    $("ignition-note").textContent = translate("ignition_note", ignitionSlots(ignition).map(function (hour) { return pad(hour) + ":00"; }).join(lang === "zh" ? "、" : ", "), ignition.grace_seconds);
     if (!status.targets.length) {
       body.appendChild(el("tr", {}, [el("td", { colspan: "7", class: "empty", text: translate("no_targets") })]));
       return;
@@ -1684,9 +1777,10 @@
       var st = targetStatus(t), title = groupTitle(t.key, t.label);
       var button = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: translate("ignite_now"), onclick: function () {
         // Lamplighter cannot see the window of an account whose usage Magpie
-        // withholds, nor one it has no current reading of
-        // (from_last_success), so their confirmation promises no new window.
-        var confirm = t.usage_withheld ? "ignite_confirm_withheld" : t.from_last_success ? "ignite_confirm_unread" : "ignite_confirm";
+        // withholds, and the reading of one Magpie reads only when asked
+        // (read_when_asked) may be older than it, so their confirmation
+        // promises no new window.
+        var confirm = t.usage_withheld ? "ignite_confirm_withheld" : t.read_when_asked ? "ignite_confirm_unread" : "ignite_confirm";
         if (!confirmed(button, translate(confirm, title))) return;
         runAction(button, API + "/ignite", { target: t.key }, translate("ignited", title));
       } });
@@ -1904,7 +1998,7 @@
     if (starts("✅")) return "recovery";
     if (title.indexOf("点火已暂停") >= 0 || title.indexOf("ignition paused") >= 0) return "circuit";
     if (starts("🎫")) return "plan";
-    if (starts("🟡") || starts("🔴")) return "quota";
+    if (starts("🟡") || starts("🟠") || starts("🔴")) return "quota";
     if (starts("⏰")) return "reminder";
     return "";
   }
@@ -2051,8 +2145,13 @@
           view.tip = p.error || view.detail;
           break;
         }
-        view.detail = translate(p.cooldown ? "ev_retry_cooldown" : "ev_retry", retryText(Number(p.retry_seconds) || 0), error(p.summary, p.error));
-        view.tip = translate(p.cooldown ? "ev_retry_cooldown" : "ev_retry", retryText(Number(p.retry_seconds) || 0), p.error || "");
+        // A retry after the tolerance of the slot waits for the next slot
+        // (retry_at); retry_unknown, when the schedule finds no slot.
+        var retryAt = parseTime(p.retry_at);
+        var retryKey = p.retry_unknown === "1" ? "ev_retry_unknown" : retryAt ? "ev_retry_slot" : p.cooldown ? "ev_retry_cooldown" : "ev_retry";
+        var retryWhen = retryAt ? time(p.retry_at) : retryText(Number(p.retry_seconds) || 0);
+        view.detail = translate(retryKey, retryWhen, error(p.summary, p.error));
+        view.tip = translate(retryKey, retryWhen, p.error || "");
         break;
       case "ignite_paused":
         // A pause for an invalid credential or a suspended account has no
@@ -2262,6 +2361,7 @@
     shownZone = zone;
     if (!changed) return;
     $("timezone-note").textContent = timezoneText();
+    renderIgnitionSlots();
     if (!history) return;
     if (chartPointer || chartCard.contains(document.activeElement)) chartBehind = true;
     else renderChart();
@@ -2290,8 +2390,11 @@
     // Accounts can report quota groups the checkboxes do not list yet.
     if (settingsFilled) renderAllShownGroups(effectiveConfig(), document.activeElement);
     renderServiceText();
-    // Before the first load starts, start() loads the chosen window.
-    if (renderWindowButtons() && (history || historyLoading)) loadHistory();
+    // Before the first load starts, start() loads the chosen window. A
+    // group that lost its windows drops the cached histories, and the
+    // chart is loaded again.
+    var dropped = noteBareGroups();
+    if ((renderWindowButtons() || dropped) && (history || historyLoading)) loadHistory(dropped);
     renderAccounts();
     renderTargets();
     renderEvents();
@@ -2589,6 +2692,12 @@
   // loaded history still has a sample in the range of an inactive window,
   // leaving out hidden quota groups; both while none are known, and none
   // while all that are known belong to hidden groups.
+  //
+  // A shown group without windows, as one kept while Magpie cannot read
+  // its account (unread), has rows of every window its history has, also
+  // without a sample in the range (chartRows): its kind is offered while
+  // the history of that kind is not loaded, or when it has a series of the
+  // group. An account whose usage Magpie withholds has no history.
   function windowKinds() {
     var seen = {}, known = false, hidden = hiddenGroups();
     (status.accounts || []).forEach(function (a) {
@@ -2600,14 +2709,51 @@
         });
       });
     });
+    // A group without windows, as while Magpie cannot read the account,
+    // keeps both tabs, whatever a cached or prefetched history holds: its
+    // rows wait for a reading in either.
+    if (Object.keys(bareGroups()).length) return ["5h", "7d"];
     ["5h", "7d"].forEach(function (kind) {
       var cached = historyCache[historyKey(kind, kind === chartWindow ? range : rangeFor(kind))];
-      if (seen[kind] || !cached) return;
+      if (seen[kind]) return;
+      if (!cached) return;
       if (recentSamples(cached.data, kind, hidden)) seen[kind] = true;
       else if (recentSamples(cached.data, kind, {})) known = true;
     });
     var kinds = ["5h", "7d"].filter(function (k) { return seen[k]; });
     return kinds.length || known ? kinds : ["5h", "7d"];
+  }
+
+  // The keys of the quota groups shown that have no windows, such as one
+  // kept while Magpie cannot read the account or an agy-cli account Magpie
+  // has not read; not those of an account whose usage Magpie withholds,
+  // which never have any.
+  function bareGroups() {
+    var bare = {}, hidden = hiddenGroups();
+    (status.accounts || []).forEach(function (a) {
+      (a.groups || []).forEach(function (g) {
+        if (!(g.windows || []).length && g.key && !a.usage_withheld && !groupHidden(hidden, a.provider, g.source_label)) bare[g.key] = true;
+      });
+    });
+    return bare;
+  }
+
+  // Notes the groups without windows of the status (bareGroups) and
+  // returns true when one has lost its windows since the last status: the
+  // cached histories, as one prefetched while the group could be read,
+  // lack the series the history gives such a group, and are dropped. So
+  // are the requests under way, sent before: a new generation
+  // (historyGen) keeps their responses out of the cache, and no later
+  // request joins them.
+  var lastBare = null;
+  function noteBareGroups() {
+    var bare = bareGroups(), lost = lastBare !== null && Object.keys(bare).some(function (key) { return !lastBare[key]; });
+    lastBare = bare;
+    if (!lost) return false;
+    historyCache = {};
+    historyPending = {};
+    historyGen++;
+    return true;
   }
 
   // Whether data has a sample in its range of a window of kind, leaving out
@@ -2878,6 +3024,18 @@
     return out;
   }
 
+  // The accounts a pooled row's total is made of: those of its children
+  // Magpie can read (see chartRows).
+  function counted(row) {
+    return row.counted || row.children;
+  }
+
+  // Whether row has no data after its last sample: an inactive window, or
+  // the window of an account Magpie cannot read (unread).
+  function ended(row) {
+    return !!(row.inactive || row.unread);
+  }
+
   // The value of row at time t, as a point whose time is where the hover
   // dot goes: an account's lineAt, a total's pooledAt. Tooltips, the
   // detail line, the band and the pointer all read a row through it, and
@@ -2886,8 +3044,8 @@
   // t. Null where the row has no data at t.
   function rowAt(row, t, limit, key, before) {
     key = key || "points";
-    if (row.children) return pooledAt(row.children, t, limit, key, before);
-    if (row.inactive && t > row.lastAt) return null;
+    if (row.children) return pooledAt(counted(row), t, limit, key, before);
+    if (ended(row) && t > row.lastAt) return null;
     return lineAt(row[key], t, limit, before);
   }
 
@@ -2896,7 +3054,7 @@
   function readingsOf(row) {
     if (!row.children) return row.points.filter(function (p) { return p[5] !== 2; });
     var at = {};
-    row.children.forEach(function (c) { c.points.forEach(function (p) { if (p[5] !== 2) at[p[0]] = true; }); });
+    counted(row).forEach(function (c) { c.points.forEach(function (p) { if (p[5] !== 2) at[p[0]] = true; }); });
     return row.points.filter(function (p) { return at[p[0]]; });
   }
 
@@ -2932,6 +3090,16 @@
   // first account, and labels of the same account keep the group_order of
   // the status API, so Gemini stays before Claude / GPT within Antigravity.
   //
+  // The window of an account Magpie cannot read (a group the status marks
+  // unread) keeps its place among the label's accounts, with its name. It
+  // has no data after its last sample, like an inactive window, and is
+  // left out of the total, its projection and its even pace; a label with
+  // one other account still shows a total that expands into both. The
+  // history gives such a window its series also when no sample falls in
+  // the range, with the sample before it or no point at all. A label
+  // whose accounts Magpie cannot read at all, more than one, keeps a total
+  // row too, without a value, that expands into them.
+  //
   // Quota groups of hiddenGroups get no rows, so they count in no total
   // and not in "lowest first". A series without a current account is left
   // out too when the history still knows its provider and source label.
@@ -2939,8 +3107,9 @@
   // (usage_withheld), whose old samples the plugin leaves out of the
   // history too.
   function chartRows() {
-    var info = {}, accountOf = {}, emailOf = {}, current = [], shared = sharedGroups(status.accounts), hidden = hiddenGroups(), withheld = {};
+    var info = {}, accountOf = {}, emailOf = {}, current = [], shared = sharedGroups(status.accounts), hidden = hiddenGroups(), withheld = {}, unreadOf = {};
     status.accounts.forEach(function (a, index) {
+      (a.groups || []).forEach(function (g) { if (g.unread) unreadOf[g.key] = a.unread === "sign_in" ? "sign_in" : "unreadable"; });
       if (a.usage_withheld) {
         withheld["auth|" + a.auth_index] = true;
         (a.groups || []).forEach(function (g) { withheld["group|" + g.key] = true; });
@@ -2964,7 +3133,7 @@
     // A window the status reports without samples in the history, such as
     // one not queried within the range, still gets its row, with the current
     // reading and no data on the time axis.
-    var series = history.series.filter(function (s) { return s.points && s.points.length; });
+    var series = history.series.filter(function (s) { return s.points && (s.points.length || unreadOf[s.group]); });
     series.forEach(function (s) { seen[s.group + "|" + s.window] = true; });
     history.series.forEach(function (s) { if (!seen[s.group + "|" + s.window]) seen[s.group + "|" + s.window] = s; });
     series = series.concat(current.filter(function (s) { return seen[s.group + "|" + s.window] !== true; }).map(function (s) {
@@ -2975,11 +3144,11 @@
     series.forEach(function (s, seq) {
       if (windowKind(s) !== historyWindow || groupHidden(hidden, s.provider, s.source_label)) return;
       if (withheld["group|" + s.group] || withheld["auth|" + s.auth_index]) return;
-      var meta = info[s.group + "|" + s.window];
+      var meta = info[s.group + "|" + s.window], unread = unreadOf[s.group] || "";
       var lastPoint = s.points[s.points.length - 1];
       // Only the sample before the range can lie before it, so the last
       // sample tells whether any falls in the range.
-      if (!meta && lastPoint[0] < from) return;
+      if (!meta && !unread && lastPoint[0] < from) return;
       // A window with its own label, such as "7 Day Opus" next to the
       // 7-day window of the same group label, gets a row of its own.
       var extra = s.window_label && s.window_label !== historyWindow ? " · " + s.window_label : "";
@@ -2994,9 +3163,9 @@
       var points = estimateLine(s.points, resets, limit, step, from - step, meta ? to : null);
       byLabel[id].push({ id: s.group + "|" + s.window, name: title.name + extra, prefix: title.prefix, short: title.short, source: source,
         total: { name: total.name + extra, prefix: total.prefix, short: total.short },
-        sub: meta ? meta.email : emailOf[s.auth_index] || s.auth_index || "", group: s.group, inactive: !meta, lastAt: lastPoint ? lastPoint[0] : null,
+        sub: meta ? meta.email : emailOf[s.auth_index] || s.auth_index || "", group: s.group, inactive: !meta && !unread, unread: unread, lastAt: lastPoint ? lastPoint[0] : null,
         points: points, floor: cycleFloor(points), samples: s.points, sampleFloor: cycleFloor(s.points), resets: resets,
-        reset: meta ? meta.reset : null, weight: meta ? meta.weight : 1, last: lastPoint ? lastPoint[1] : meta.remaining,
+        reset: meta ? meta.reset : null, weight: meta ? meta.weight : 1, last: lastPoint ? lastPoint[1] : meta ? meta.remaining : null,
         account: account === undefined ? status.accounts.length + seq : account, seq: seq,
         // No current account: the name, often the internal group key, is
         // sensitive as a whole.
@@ -3008,17 +3177,22 @@
     var byLast = function (a, b) { return (a.last - b.last) || byAccount(a, b); };
     var units = order.map(function (id, index) {
       var kids = byLabel[id];
-      var live = kids.filter(function (k) { return !k.inactive; }).sort(lowFirst ? byLast : byAccount);
+      var live = kids.filter(function (k) { return !k.inactive && !k.unread; }).sort(lowFirst ? byLast : byAccount);
+      var unread = kids.filter(function (k) { return k.unread; }).sort(byAccount);
       var gone = kids.filter(function (k) { return k.inactive; }).sort(byAccount);
+      var shown = live.concat(unread);
       var rank = groupOrder.indexOf(kids[0].source);
       if (rank < 0) rank = groupOrder.length + index;
-      var first = (live.length ? live : gone).reduce(function (min, k) { return Math.min(min, k.account); }, Infinity);
-      var main = live.length === 1 ? live[0] : live.length ? pooledRow(id, live, limit) : null;
+      var first = (shown.length ? shown : gone).reduce(function (min, k) { return Math.min(min, k.account); }, Infinity);
+      var main = shown.length === 1 ? shown[0] : shown.length ? pooledRow(id, live, limit, unread) : null;
       return { main: main, gone: gone, account: first, rank: rank };
     });
+    // "lowest first" puts the rows without a value, such as a total of
+    // accounts Magpie cannot read, after those with one.
+    var valued = function (u) { return !!u.main && u.main.last != null; };
     units.sort(function (a, b) {
-      if (lowFirst && (a.main || b.main)) {
-        if (!a.main || !b.main) return a.main ? -1 : 1;
+      if (lowFirst && (valued(a) || valued(b))) {
+        if (!valued(a) || !valued(b)) return valued(a) ? -1 : 1;
         if (a.main.last !== b.main.last) return a.main.last - b.main.last;
       }
       return (a.account - b.account) || (a.rank - b.rank);
@@ -3031,8 +3205,13 @@
     return rows;
   }
 
-  // The total of the active accounts of a label.
-  function pooledRow(id, kids, limit) {
+  // The total of the active accounts of a label. unread, the accounts
+  // Magpie cannot read, are among its children, but not in the total
+  // (counted). Without active accounts the row has no value and is marked
+  // unread, "sign_in" when every account has to be signed in again, so
+  // that it shows as their rows do (ended).
+  function pooledRow(id, kids, limit, unread) {
+    unread = unread || [];
     // The next reset of the accounts; a reset that has passed, of a window
     // not opened again or not queried since, is not the next one.
     var now = Date.now() / 1000;
@@ -3040,11 +3219,19 @@
     var weights = kids.reduce(function (sum, k) { return sum + k.weight; }, 0);
     // The title of the total, as groupName gives it for the label the
     // accounts share; an account that names its service decides.
-    var title = (kids.filter(function (k) { return k.total.prefix; })[0] || kids[0]).total;
-    return { id: "group:" + id, name: title.name, prefix: title.prefix, short: title.short, children: kids, points: pooled(kids, limit, "points"), floor: pooled(kids, limit, "floor"),
+    var named = kids.length ? kids : unread;
+    var title = (named.filter(function (k) { return k.total.prefix; })[0] || named[0]).total;
+    var row = { id: "group:" + id, name: title.name, prefix: title.prefix, short: title.short, children: kids.concat(unread), counted: kids,
+      points: pooled(kids, limit, "points"), floor: pooled(kids, limit, "floor"),
       sampleFloor: pooledSamples(kids),
-      last: kids.reduce(function (sum, k) { return sum + k.weight * k.last; }, 0) / weights,
-      reset: resets.length ? Math.min.apply(null, resets) : null, groups: kids.map(function (k) { return k.group; }) };
+      last: weights ? kids.reduce(function (sum, k) { return sum + k.weight * k.last; }, 0) / weights : null,
+      reset: resets.length ? Math.min.apply(null, resets) : null, groups: named.map(function (k) { return k.group; }) };
+    if (!kids.length) {
+      row.unread = unread.every(function (k) { return k.unread === "sign_in"; }) ? "sign_in" : "unreadable";
+      var times = unread.map(function (k) { return k.lastAt; }).filter(function (t) { return t != null; });
+      row.lastAt = times.length ? Math.max.apply(null, times) : null;
+    }
+    return row;
   }
 
   function findRow(rows, id) {
@@ -3092,8 +3279,27 @@
     var step = span <= 3600 ? 600 : span <= 3 * 3600 ? 1800 : span <= 6 * 3600 ? 3600 : span <= 12 * 3600 ? 2 * 3600 : span <= 2 * 86400 ? 4 * 3600 : span <= 8 * 86400 ? 86400 : span <= 15 * 86400 ? 2 * 86400 : 5 * 86400;
     for (var i = 0; i < TICK_STEPS.length && (TICK_STEPS[i] < step || g.plotW * TICK_STEPS[i] / span < TICK_LABEL_W); i++) {}
     if (i < TICK_STEPS.length) step = TICK_STEPS[i];
-    var offset = offsetSeconds(), list = [];
-    for (var t = Math.ceil((g.from + offset) / step) * step - offset; t <= g.to; t += step) list.push(t);
+    // The ticks fall on the local clock (wall seconds): every day's
+    // midnight, or the same clock times, also across a daylight saving
+    // change, which makes a day 23 or 25 hours long. A time the change
+    // skips has no tick; one it repeats has a tick each time it comes,
+    // as the hour after a change back, whose clock times start over
+    // (New York on 2026-11-01: 01:50 EDT, then 01:00 EST). Each offset
+    // the range has (sampled at its ends and in between, so that two
+    // changes within a long range count too) gives the clock times that
+    // fall under it.
+    var offsets = {}, sample = Math.max(3600, span / 48);
+    for (var at = g.from; at < g.to; at += sample) offsets[offsetSeconds(unixDate(at))] = true;
+    offsets[offsetSeconds(unixDate(g.to))] = true;
+    var list = [];
+    Object.keys(offsets).forEach(function (key) {
+      var offset = Number(key);
+      for (var wall = Math.ceil((g.from + offset) / step) * step; wall - offset <= g.to; wall += step) {
+        var t = wall - offset;
+        if (t >= g.from && offsetSeconds(unixDate(t)) === offset) list.push(t);
+      }
+    });
+    list = list.sort(function (a, b) { return a - b; }).filter(function (t, i, all) { return i === 0 || t !== all[i - 1]; });
     return { list: list, label: function (t) { return span <= 2 * 86400 ? fmtClock(unixDate(t)) : fmtDay(unixDate(t)); } };
   }
 
@@ -3162,8 +3368,8 @@
   // reading to the first estimated point of a gap. The band of an inactive window ends at its last
   // sample, and the rest is hatched as missing data.
   function drawBand(root, g, row, y0, limit) {
-    var cursor = g.from, points = row.floor, inactive = row.inactive;
-    runs(points, limit, inactive ? points[points.length - 1][0] : g.now).forEach(function (run) {
+    var cursor = g.from, points = row.floor, inactive = ended(row);
+    runs(points, limit, inactive && points.length ? points[points.length - 1][0] : g.now).forEach(function (run) {
       if (run.start > cursor + limit) hatchRect(root, g, cursor, run.start, y0, LANE);
       cursor = run.end;
       var segments = [];
@@ -3246,7 +3452,9 @@
       // Row names are semibold (.row-name in page.css); a pooled row keeps
       // room for its account count after the name.
       var size = f.depth ? 12 : 13, measure = function (text) { return textWidth(text, size, 600); };
-      var count = r.children ? "×" + r.children.length : "", countW = count ? textWidth(count, 11, 400) + 6 : 0;
+      // The accounts in the total; none for a total of accounts Magpie
+      // cannot read.
+      var count = r.children && counted(r).length ? "×" + counted(r).length : "", countW = count ? textWidth(count, 11, 400) + 6 : 0;
       var room = g.labelW - nameX - 6 - countW;
       var name = f.depth ? fitName(r.sub, "", room, "", measure) : fitName(r.name, r.prefix, room, r.short, measure);
       root.appendChild(svgSensitive(svgText({ x: nameX, y: y0 + 15, "font-size": f.depth ? 12 : 13, "font-weight": f.depth ? 400 : 600,
@@ -3255,13 +3463,13 @@
       root.appendChild(svg("rect", { x: g.labelW, y: y0, width: g.plotW, height: LANE, rx: 4, fill: cssVar("--chart-lane") }));
       drawBand(root, g, r, y0, limit);
       var rx = g.width - g.rightW + 14;
-      if (r.inactive) {
-        root.appendChild(svgText({ x: rx, y: y0 + 15, "font-size": 12, fill: cssVar("--text-tertiary"), "class": "row-name" }, translate("inactive")));
+      if (ended(r)) {
+        root.appendChild(svgText({ x: rx, y: y0 + 15, "font-size": 12, fill: cssVar("--text-tertiary"), "class": "row-name" }, translate(r.unread ? "unread_" + r.unread : "inactive")));
       } else {
         levelRect(root, { x: rx, y: y0 + 7, width: 8, height: 8, rx: 2 }, quotaLevel(r.last));
         root.appendChild(svgText({ x: rx + 14, y: y0 + 15, "font-size": 13, "font-weight": 650, fill: cssVar("--text-primary") }, pct(r.last)));
       }
-      if (r.reset && !r.inactive) root.appendChild(svgText({ x: g.width - 2, y: y0 + 15, "font-size": 11, "text-anchor": "end", fill: cssVar("--text-tertiary") },
+      if (r.reset && !ended(r)) root.appendChild(svgText({ x: g.width - 2, y: y0 + 15, "font-size": 11, "text-anchor": "end", fill: cssVar("--text-tertiary") },
         "↻" + fmtCountdown(r.reset * 1000 - Date.now())));
       var hit = svg("rect", { x: 0, y: y0 - 3, width: g.width, height: LANE + 6, fill: "transparent", style: "cursor:pointer" });
       hit.addEventListener("click", function () {
@@ -3330,13 +3538,13 @@
       // An estimated value (see estimateLine and pooled) is marked as such.
       function account(row, strong) {
         var p = rowAt(row, t, limit);
-        tipRow(tip, "　" + row.sub + (p && p[5] ? translate("estimated_suffix") : ""), p ? p[1] : null, strong);
+        tipRow(tip, "　" + row.sub + (row.unread ? translate("unread_suffix_" + row.unread) : "") + (p && p[5] ? translate("estimated_suffix") : ""), p ? p[1] : null, strong);
       }
       flat.forEach(function (f) {
         var r = f.row;
         if (f.depth) { account(r, r.id === rowId); return; }
         var p = rowAt(r, t, limit);
-        var suffix = (r.children ? translate("total_suffix") : r.inactive ? translate("inactive_suffix") : "") + (p && p[5] ? translate("estimated_suffix") : "");
+        var suffix = (r.children ? translate("total_suffix") : r.inactive ? translate("inactive_suffix") : r.unread ? translate("unread_suffix_" + r.unread) : "") + (p && p[5] ? translate("estimated_suffix") : "");
         tipRow(tip, r.name + suffix, p ? p[1] : null, r.id === rowId);
         if (r.children && !chartExpanded[r.id]) {
           r.children.slice(0, 5).forEach(function (c) { account(c, false); });
@@ -3631,7 +3839,7 @@
   // combines the even pace of its accounts, each from its own resets.
   function rowPace(row, now) {
     var length = WINDOW_SECONDS[historyWindow];
-    var parts = !length ? [] : (row.children || [row]).map(function (r) {
+    var parts = !length ? [] : (row.children ? counted(row) : [row]).map(function (r) {
       var segments = paceSegments(r.resets, length, r.reset, now, r.samples);
       return { weight: row.children ? r.weight : 1, segments: segments, extensions: paceExtensions(segments, r.samples, length) };
     });
@@ -3706,7 +3914,7 @@
   // there is none.
   function cycleRate(row, now) {
     var length = WINDOW_SECONDS[historyWindow], sum = 0, total = 0;
-    (row.children || [row]).forEach(function (r) {
+    (row.children ? counted(row) : [row]).forEach(function (r) {
       var floor = r.sampleFloor, start = r.reset - length, low = floor[floor.length - 1];
       if (!low || !r.reset || start >= now || r.reset <= now || low[0] < start) return;
       sum += r.weight * (100 - low[1]) / (now - start);
@@ -3756,9 +3964,9 @@
     var group = !!row.children;
     // An inactive window ends at its last sample, without projection or
     // even pace.
-    var stretches = runs(row.points, limit, row.inactive ? row.lastAt : g.now);
+    var stretches = runs(row.points, limit, ended(row) ? row.lastAt : g.now);
     var lastRun = stretches[stretches.length - 1];
-    var ahead = row.inactive ? null : projection(row, g, lastRun, limit);
+    var ahead = ended(row) ? null : projection(row, g, lastRun, limit);
     // The line and the band of a total, in parts that break at resets
     // (lineParts). One account resetting raises a total by its share; the
     // total line breaks there as the account's does. Each stretch holds
@@ -3776,20 +3984,21 @@
     });
     var resets = [];
     pieces.forEach(function (piece) { resets = resets.concat(piece.line.resets); });
-    var even = row.inactive ? { breaks: [], at: function () { return null; }, extended: function () { return null; } } : rowPace(row, g.now);
+    var even = ended(row) ? { breaks: [], at: function () { return null; }, extended: function () { return null; } } : rowPace(row, g.now);
 
     head.appendChild(el("span", { class: "detail-name" }, (row.orphan ? [el("span", { class: SENSITIVE, text: row.name })] : maskedNodes(row.name)).concat([" · " + translate(historyWindow === "5h" ? "quota_5h" : "quota_7d")])));
     if (row.inactive) head.appendChild(badge("muted", translate("inactive")));
-    head.appendChild(el("span", { class: "muted" + (group ? "" : " " + SENSITIVE), text: group ? translate("pooled_note", row.children.length) : row.sub }));
+    if (row.unread) head.appendChild(badge(row.unread === "sign_in" ? "failure" : "muted", translate("unread_" + row.unread)));
+    head.appendChild(el("span", { class: "muted" + (group ? "" : " " + SENSITIVE), text: group ? (counted(row).length ? translate("pooled_note", counted(row).length) : translate("pooled_unread_note", row.children.length)) : row.sub }));
     head.appendChild(el("span", { class: "detail-tools" }, [maskButton(), snapshotButton("snapshot_detail", function () { return [$("chart-detail-wrap")]; })]));
-    if (row.inactive) {
+    if (ended(row)) {
       head.appendChild(el("span", { class: "detail-stat" }, [document.createTextNode(translate("stat_last")),
-        el("strong", { text: pct(row.last) + " · " + fmtDateTime(unixDate(row.lastAt)) })]));
+        el("strong", { text: pct(row.last) + (row.lastAt != null ? " · " + fmtDateTime(unixDate(row.lastAt)) : "") })]));
     }
     // The difference from the even pace: green with more left than the pace
     // leaves, red with less.
     var pace = even.at(g.now), diff = pace == null ? null : Math.round(row.last - pace);
-    (row.inactive ? [] : [[translate(group ? "stat_total" : "stat_current"), pct(row.last)], [translate("stat_pace"), pct(pace)],
+    (ended(row) ? [] : [[translate(group ? "stat_total" : "stat_current"), pct(row.last)], [translate("stat_pace"), pct(pace)],
       [translate("stat_diff"), fmtDiff(diff), diff > 0 ? "ahead" : diff < 0 ? "behind" : ""],
       [translate("stat_to_reset"), row.reset ? fmtCountdown(row.reset * 1000 - Date.now()) : "—"]]).forEach(function (stat) {
       head.appendChild(el("span", { class: "detail-stat" }, [document.createTextNode(stat[0]), el("strong", { class: stat[2] || null, text: stat[1] })]));
@@ -3845,7 +4054,7 @@
       cursor = run.end;
     });
     // With a projection, the hatching starts where it does, the end of the line.
-    hatchRect(root, g, ahead ? ahead.t0 : row.inactive ? cursor : dataEnd(g, cursor, limit), g.to, top, plotH);
+    hatchRect(root, g, ahead ? ahead.t0 : ended(row) ? cursor : dataEnd(g, cursor, limit), g.to, top, plotH);
     // The first stretch on the axis: a sample before it, from before the
     // range, can form a stretch of its own that ends left of the axis.
     // A window without samples on the axis has no data up to now.
@@ -3956,14 +4165,14 @@
     // there, also of some accounts of a total, ends the line without one,
     // as without a projection.
     var last = row.points[row.points.length - 1];
-    if (last && !last[5] && !row.inactive && lastRun.end >= g.now - limit) {
+    if (last && !last[5] && !ended(row) && lastRun.end >= g.now - limit) {
       root.appendChild(svg("circle", { cx: g.x(ahead ? ahead.t0 : lastRun.end), cy: y(last[1]), r: 4, fill: cssVar("--text-primary"), stroke: cssVar("--bg-primary"), "stroke-width": 2 }));
     }
     // An axis that ends now shows the current value and the even pace at the
     // ends of their lines, with the difference between them. The difference
     // sits halfway, and values too close to it move apart. The current value
     // is where the line ends (lineEnd).
-    if (g.to <= g.now && !row.inactive) {
+    if (g.to <= g.now && !ended(row)) {
       var endValue = lineEnd(row);
       var endDiff = pace == null ? null : Math.round(endValue - pace);
       var yNow = y(endValue), yPace = pace == null ? null : y(pace);
@@ -4163,7 +4372,7 @@
           el("td", { class: "num", text: pct(values.length ? Math.min.apply(null, values) : null) }),
           el("td", { class: "num", text: pct(values.length ? Math.max.apply(null, values) : null) }),
           el("td", { class: "num", text: String(values.length) }),
-          el("td", { class: "num", text: c.inactive ? translate("inactive") : c.reset ? fmtCountdown(c.reset * 1000 - Date.now()) : "—" })
+          el("td", { class: "num", text: c.inactive ? translate("inactive") : c.unread ? translate("unread_" + c.unread) : c.reset ? fmtCountdown(c.reset * 1000 - Date.now()) : "—" })
         ]));
       });
     });
@@ -4488,6 +4697,7 @@
   var historyCache = {};
   var historyPending = {};
   var historySeq = 0;
+  var historyGen = 0;
   var historyTicket = 0;
   var historyRange = "";
   var historyLoading = "";
@@ -4497,14 +4707,17 @@
 
   // Requests a history, or joins the request for it that is under way unless
   // fresh is set; timeout is that of api. The cache keeps the response of
-  // the latest request, and the promise resolves to it.
+  // the latest request, and the promise resolves to it. A request sent
+  // before the cache was dropped (noteBareGroups) resolves to its own
+  // response and leaves the cache as it is.
   function fetchHistory(kind, name, fresh, timeout) {
     var key = historyKey(kind, name);
     if (historyPending[key] && !fresh) return historyPending[key].promise;
-    var seq = ++historySeq;
+    var seq = ++historySeq, gen = historyGen;
     var entry = { seq: seq };
     var done = function () { if (historyPending[key] === entry) delete historyPending[key]; };
     entry.promise = api("GET", API + "/history?range=" + name + "&window=" + kind, undefined, timeout).then(function (data) {
+      if (gen !== historyGen) return data;
       var cached = historyCache[key];
       if (!cached || cached.seq < seq) historyCache[key] = { seq: seq, data: data };
       done();
@@ -4887,6 +5100,7 @@
     renderTimezone();
     $("timezone-note").textContent = timezoneText();
     renderIgnitionOff();
+    renderIgnitionSlots();
     renderMcp();
   }
 
@@ -4998,6 +5212,9 @@
     // text does not parse keeps the value the plugin uses.
     if ((top === "ignition" || top === "reset_reminder_hours") && !base) base = status.config && status.config[top];
     if (base && typeof base === "object") patch[top] = JSON.parse(JSON.stringify(base));
+    // end_grace_minutes is a setting that no longer exists; an older
+    // config.json can still hold it.
+    if (top === "ignition" && patch.ignition) delete patch.ignition.end_grace_minutes;
     Array.prototype.forEach.call($("settings").elements, function (input) {
       if (!input.name || topKey(input.name) !== top) return;
       var value, saved = state(input);
@@ -5283,7 +5500,7 @@
       any = true;
     });
     if (any) fillSettings(keys);
-    if (keys.ignition) renderIgnitionOff();
+    if (keys.ignition) { renderIgnitionOff(); renderIgnitionSlots(); }
   }
 
   function saveField(event) {
@@ -5999,6 +6216,7 @@
     if (host) editSaveState(host, e.target);
     // The client configs follow the addresses as they are typed.
     if (e.target.name === "public_listen" || e.target.name === "mcp_public_url") renderMcp();
+    if (e.target.name === "ignition.start_hour" || e.target.name === "ignition.end_hour") renderIgnitionSlots();
   });
   timezoneOptions().forEach(function (name) { $("timezone-options").appendChild(el("option", { value: name })); });
   // Saves the time zone the field shows, such as the browser's one filled in.

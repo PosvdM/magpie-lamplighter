@@ -133,16 +133,66 @@
   <!-- Settings save independently. One .save-state per section heading or
        advanced fieldset legend summarizes progress and persistent failures. -->
   <div id="view-settings" hidden>
-    <p class="hint settings-note" data-i18n="save_hint">修改后自动保存到 Lamplighter 的 config.json 并立即应用。文本和数字在离开输入框或按回车时保存，保存结果显示在区块标题旁，高级设置按分组显示。</p>
+    <p class="hint settings-note" data-i18n="save_hint">修改后自动保存并立即生效，文本和数字在离开输入框或按回车时保存。</p>
     <form id="settings">
       <section class="card settings-section">
+        <h2 class="card-title"><span data-i18n="timezone">时区</span></h2>
+        <div class="grid-3">
+          <label><span data-i18n="timezone_name">IANA 时区名称</span><input name="timezone" type="text" list="timezone-options" spellcheck="false" autocomplete="off" placeholder="Asia/Shanghai"></label>
+        </div>
+        <datalist id="timezone-options"></datalist>
+        <div class="off-note timezone-unsaved" id="timezone-unsaved" hidden>
+          <span data-i18n="timezone_unsaved">时区尚未保存，确认输入框中的时区后点“保存”。</span>
+          <button id="timezone-save" class="btn btn-secondary btn-sm" type="button" data-i18n="timezone_save">保存</button>
+        </div>
+        <p class="hint" data-i18n="timezone_hint">点火、通知和页面中的时间按这个时区计算，与服务器的时区（Magpie 的 Docker 镜像为 UTC）无关。尚未保存时预填浏览器的时区。</p>
+        <p class="hint" id="timezone-note"></p>
+      </section>
+
+      <section class="card settings-section">
         <h2 class="card-title" id="account-order-state"><span data-i18n="account_settings">账号</span></h2>
-        <p class="hint" data-i18n="account_order_hint">拖动手柄调整顺序，额度卡片和图表默认顺序随之调整。拖动时按 Esc 可取消。</p>
+        <p class="hint" data-i18n="account_order_hint">拖动手柄调整额度卡片和图表的默认顺序，拖动时按 Esc 可取消。</p>
         <div class="table-wrap">
           <div id="account-rows"></div>
         </div>
-        <p class="hint" data-i18n="rename_hint">名称保存在 Lamplighter 的设置中，不修改 Magpie 的账号名称。留空则显示 Magpie 中的账号名称或按邮箱区分账号。</p>
-        <p class="hint" data-i18n="weight_hint">同一服务有多个账号时，可设置各账号的权重，合计按权重平均剩余额度。权重须大于 0，可带小数；留空使用输入框中提示的套餐默认值。</p>
+        <p class="hint" data-i18n="rename_hint">名称只保存在 Lamplighter 中，不修改 Magpie 的账号名称；留空则显示 Magpie 中的名称或按邮箱区分。</p>
+        <p class="hint" data-i18n="weight_hint">同一服务有多个账号时，合计按权重平均剩余额度。权重须大于 0，可带小数；留空使用输入框中提示的套餐默认值。</p>
+      </section>
+
+      <section class="card settings-section">
+        <h2 class="card-title"><span data-i18n="services">服务</span></h2>
+        <div class="service-monitors" id="monitor-rows"></div>
+        <p class="hint" data-i18n="monitor_hint">勾选要监控额度的服务。取消勾选的额度组不在额度页显示，也不发送额度通知。</p>
+      </section>
+
+      <section class="card settings-section">
+        <h2 class="card-title"><span data-i18n="ignition">自动点火</span></h2>
+        <div class="checks">
+          <label class="inline"><input name="ignition.enabled" type="checkbox"><span data-i18n="ignition_enabled">启用自动点火</span></label>
+        </div>
+        <p class="hint" id="ignition-enable-hint" data-i18n="ignition_enable_hint">开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。错过的点火时刻不补点，等下一个时刻。</p>
+        <div id="ignition-params" class="ignition-params">
+          <p class="off-note" id="ignition-off" data-i18n="ignition_off" hidden>自动点火已关闭，这些设置暂不生效。</p>
+          <div class="grid-3">
+            <label><span data-i18n="start_hour">第一次点火（时）</span><input name="ignition.start_hour" type="number" min="0" max="23"></label>
+            <label><span data-i18n="end_hour">最后一次点火不晚于（时）</span><input name="ignition.end_hour" type="number" min="0" max="23"></label>
+          </div>
+          <p class="ignition-slots" id="ignition-slots" aria-live="polite"></p>
+          <div class="table-wrap">
+            <table class="services">
+              <thead><tr><th data-i18n="col_service">服务</th><th data-i18n="ignition">自动点火</th><th data-i18n="col_ignition_model">点火模型</th></tr></thead>
+              <tbody id="ignition-rows"></tbody>
+            </table>
+          </div>
+          <details class="advanced">
+            <summary data-i18n="ignition_advanced">高级：重置后延迟、失败重试间隔和临时错误上限</summary>
+            <div class="grid-3">
+              <label><span data-i18n="grace">重置后延迟（秒）</span><input name="ignition.grace_seconds" type="number" min="0" max="300"></label>
+              <label><span data-i18n="failure_retry">失败重试间隔（秒）</span><input name="ignition.failure_retry_seconds" type="number" min="60"></label>
+              <label><span data-i18n="max_transient">临时错误上限（次）</span><input name="ignition.max_transient_failures" type="number" min="1" max="10"></label>
+            </div>
+          </details>
+        </div>
       </section>
 
       <section class="card settings-section">
@@ -212,51 +262,6 @@
         </div>
         <p class="hint" data-i18n="notify_modes_hint">“告急后”：剩余降到告急阈值及以下后，在下一次重置时通知一次。“有余量”：剩余高于告急阈值时才提醒。重置前提醒按“提前（小时）”中填的时间发送，可填 1～3 个，用逗号分隔；每个时间每个周期提醒一次。恢复通知附带上一周期的剩余额度，取自每次重置前 30 秒的查询。</p>
         <p class="hint" id="language-note"></p>
-      </section>
-
-      <section class="card settings-section">
-        <h2 class="card-title"><span data-i18n="timezone">时区</span></h2>
-        <div class="grid-3">
-          <label><span data-i18n="timezone_name">IANA 时区名称</span><input name="timezone" type="text" list="timezone-options" spellcheck="false" autocomplete="off" placeholder="Asia/Shanghai"></label>
-        </div>
-        <datalist id="timezone-options"></datalist>
-        <div class="off-note timezone-unsaved" id="timezone-unsaved" hidden>
-          <span data-i18n="timezone_unsaved">时区尚未保存，确认输入框中的时区后点“保存”。</span>
-          <button id="timezone-save" class="btn btn-secondary btn-sm" type="button" data-i18n="timezone_save">保存</button>
-        </div>
-        <p class="hint" data-i18n="timezone_hint">点火时间、通知和页面中的时间按这个时区计算，不依赖服务器的时区（Magpie 的 Docker 镜像为 UTC）。尚未保存时，输入框中预填浏览器的时区。</p>
-        <p class="hint" id="timezone-note"></p>
-      </section>
-
-      <section class="card settings-section">
-        <h2 class="card-title"><span data-i18n="ignition">自动点火</span></h2>
-        <div class="checks">
-          <label class="inline"><input name="ignition.enabled" type="checkbox"><span data-i18n="ignition_enabled">启用自动点火</span></label>
-        </div>
-        <p class="hint" id="ignition-enable-hint" data-i18n="ignition_enable_hint">开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。</p>
-        <div id="ignition-params" class="ignition-params">
-          <p class="off-note" id="ignition-off" data-i18n="ignition_off" hidden>自动点火已关闭，这些设置暂不生效。</p>
-          <div class="grid-3">
-            <label><span data-i18n="start_hour">每日开始（时）</span><input name="ignition.start_hour" type="number" min="0" max="23"></label>
-            <label><span data-i18n="end_hour">每日结束（时）</span><input name="ignition.end_hour" type="number" min="0" max="23"></label>
-            <label><span data-i18n="end_grace">结束后宽限（分钟）</span><input name="ignition.end_grace_minutes" type="number" min="0"></label>
-            <label><span data-i18n="grace">重置后延迟（秒）</span><input name="ignition.grace_seconds" type="number" min="0"></label>
-            <label><span data-i18n="failure_retry">失败重试间隔（秒）</span><input name="ignition.failure_retry_seconds" type="number" min="60"></label>
-            <label><span data-i18n="max_transient">临时错误上限（次）</span><input name="ignition.max_transient_failures" type="number" min="1" max="10"></label>
-          </div>
-          <div class="table-wrap">
-            <table class="services">
-              <thead><tr><th data-i18n="col_service">服务</th><th data-i18n="ignition">自动点火</th><th data-i18n="col_ignition_model">点火模型</th></tr></thead>
-              <tbody id="ignition-rows"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <section class="card settings-section">
-        <h2 class="card-title"><span data-i18n="services">服务</span></h2>
-        <div class="service-monitors" id="monitor-rows"></div>
-        <p class="hint" data-i18n="monitor_hint">勾选要监控额度的服务。取消勾选的额度组不在额度页显示，也不发送额度通知。</p>
       </section>
 
       <section class="card settings-section">

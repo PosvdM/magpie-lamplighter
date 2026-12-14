@@ -120,7 +120,7 @@ func blockUntilClosed(closed <-chan struct{}) (host.StreamChunk, error) {
 // and fails the test when one runs while a stream is still open.
 func newLedgerEngine(t *testing.T) (*Engine, *ledgerHost, target, *int) {
 	t.Helper()
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	base := claudeIgnitionHost(c, nil)
 	e, _ := newTestEngine(t, base, c)
 	cfg := e.config()

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -210,7 +211,7 @@ func TestAgyNotReadYet(t *testing.T) {
 			t.Fatalf("group %s has windows %+v", g.Key, g.Windows)
 		}
 	}
-	if v := agyView(t, e); !v.FromLastSuccess || v.NextDue.IsZero() {
+	if v := agyView(t, e); !v.ReadWhenAsked || v.NextDue.IsZero() {
 		t.Fatalf("target %+v", v)
 	}
 	var row map[string]any
@@ -319,10 +320,10 @@ func TestAgyIsReadOnlyWhenTheUserRefreshesItOnThePage(t *testing.T) {
 }
 
 // With a reading of its 5-hour window, an agy-cli target is ignited at
-// the window's reset plus grace_seconds. After the ignition, the reading
-// is older than the window it started, and the target is ignited 5 hours
-// after the success, until a newer reading tells otherwise: a full window
-// without a reset read after the success is ignited at once.
+// the window's reset plus grace_seconds when the window resets within the
+// tolerance of a slot. After the ignition, the next slot waits for 5 hours
+// after the success plus grace_seconds, which falls within its tolerance,
+// whatever a later reading shows.
 func TestAgyIgnitionFollowsTheReading(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
@@ -333,7 +334,7 @@ func TestAgyIgnitionFollowsTheReading(t *testing.T) {
 	reset := card.Groups[0].Windows[0].Reset
 	setKept(h, card)
 	e.pollKept(ctx)
-	if v := agyView(t, e); v.FromLastSuccess || v.UsageWithheld || !v.Reset.Equal(reset) || v.Rolling || !v.NextDue.Equal(reset.Add(grace).UTC()) {
+	if v := agyView(t, e); !v.ReadWhenAsked || v.UsageWithheld || !v.Reset.Equal(reset) || v.Rolling || !v.NextDue.Equal(reset.Add(grace).UTC()) {
 		t.Fatalf("with a reading: %+v", v)
 	}
 	e.performDue(ctx, cfg)
@@ -346,7 +347,7 @@ func TestAgyIgnitionFollowsTheReading(t *testing.T) {
 		t.Fatalf("at the reset: %d requests, %+v, refreshed %v", len(h.executed), e.state.Target(agyGemini), h.refreshed)
 	}
 	success := c.t
-	if v := agyView(t, e); !v.FromLastSuccess || !v.Reset.IsZero() || !v.NextDue.Equal(success.Add(quota.FiveHours+grace).UTC()) {
+	if v := agyView(t, e); !v.NextDue.Equal(success.Add(quota.FiveHours + grace).UTC()) {
 		t.Fatalf("after the ignition: %+v", v)
 	}
 	c.add(time.Hour)
@@ -359,7 +360,7 @@ func TestAgyIgnitionFollowsTheReading(t *testing.T) {
 	idle.Groups[0].Windows[0].Reset = time.Time{}
 	setKept(h, idle)
 	e.pollKept(ctx)
-	if v := agyView(t, e); v.FromLastSuccess || !v.Reset.IsZero() || v.NextDue.After(c.t.Add(time.Hour)) {
+	if v := agyView(t, e); !v.Reset.IsZero() || !v.NextDue.Equal(success.Add(quota.FiveHours+grace).UTC()) {
 		t.Fatalf("with a full window read after the success: %+v", v)
 	}
 	if ts := e.state.Target(agyGemini); ts.RollingReset || ts.ResetObservation != nil {
@@ -367,20 +368,22 @@ func TestAgyIgnitionFollowsTheReading(t *testing.T) {
 	}
 }
 
-// Without a reading of its window, an agy-cli target is ignited at once
-// when it has never been, then 5 hours after its last success. A request
+// Without a reading of its window, an agy-cli target is ignited at the
+// next slot plus grace_seconds when it has never been, then at the next
+// slot, 5 hours plus grace_seconds after its last success. A request
 // the gateway answered is a success, recorded at once, with no
 // confirmation and no refresh.
 func TestAgyIgnitionIsDueFiveHoursAfterItsLastSuccess(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	ctx := context.Background()
 	cfg := e.config()
 	grace := time.Duration(cfg.Ignition.GraceSeconds) * time.Second
-	if v := agyView(t, e); !v.FromLastSuccess || v.UsageWithheld || !v.Reset.IsZero() || v.Rolling || !v.NextDue.Equal(c.t.UTC()) {
+	if v := agyView(t, e); !v.ReadWhenAsked || v.UsageWithheld || !v.Reset.IsZero() || v.Rolling || !v.NextDue.Equal(c.t.Add(grace).UTC()) {
 		t.Fatalf("before the first ignition: %+v", v)
 	}
 
+	c.t = c.t.Add(grace)
 	e.performDue(ctx, cfg)
 	if len(h.executed) != 1 || h.executed[0].Account != "4" {
 		t.Fatalf("want one ignition of the agy-cli account, got %+v", h.executed)
@@ -422,17 +425,20 @@ func TestAgyIgnitionIsDueFiveHoursAfterItsLastSuccess(t *testing.T) {
 
 // Automatic ignition of an agy-cli account does not wait for Magpie while
 // Magpie's card says that its last attempt to read the account failed, as
-// that of a Claude account would.
+// that of a Claude account would: its groups stay as loadCreds declares
+// them, not kept unread.
 func TestAgyIgnitionDoesNotWaitForAFailedReading(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 14, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	failed := host.KeptQuota{Pin: "4", Unreadable: true, Reason: "agy isn't signed in to this account"}
 	setKept(h, failed)
 	e.pollKept(context.Background())
-	if v := agyView(t, e); v.Held != "" || !v.FromLastSuccess || !v.NextDue.Equal(c.t.UTC()) {
+	grace := time.Duration(e.config().Ignition.GraceSeconds) * time.Second
+	if v := agyView(t, e); v.Held != "" || !v.ReadWhenAsked || !v.NextDue.Equal(c.t.Add(grace).UTC()) {
 		t.Fatalf("target %+v", v)
 	}
-	if a := agyStatus(t, e); !strings.Contains(a.Error, "agy isn't signed in to this account") || a.UsageNotRead {
+	c.t = c.t.Add(grace)
+	if a := agyStatus(t, e); !strings.Contains(a.Error, "agy isn't signed in to this account") || a.UsageNotRead || a.Unread != "" || len(a.Groups) == 0 {
 		t.Fatalf("status %+v", a)
 	}
 	e.performDue(context.Background(), e.config())
@@ -444,7 +450,7 @@ func TestAgyIgnitionDoesNotWaitForAFailedReading(t *testing.T) {
 // Google's 403 that disables the account still ends ignition of an agy-cli
 // account until its sign-in changes.
 func TestAgySuspensionIsStillFound(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) { return host.ModelResponse{}, tosError }
 	ctx := context.Background()
@@ -537,11 +543,13 @@ func TestHistoryKeepsAgySamples(t *testing.T) {
 	}
 }
 
-// An agy-cli target waits for 5 hours plus grace_seconds after its last
-// success even when the engine checks only after the 5 hours, and is not
-// ignited at the end of the daily hours when its grace ends after them.
-func TestAgyIgnitionKeepsGraceAndCutoff(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+// An agy-cli target is ignited at every slot: the end of the window of
+// its last success delays the request when it falls within the tolerance
+// of the slot, waiting for the grace even when the engine checks only
+// after the 5 hours, and a window that runs across the slot, as one a
+// manual ignition started, is ignited all the same, once.
+func TestAgyIgnitionFollowsTheSlots(t *testing.T) {
+	c := &clock{t: time.Date(2026, 11, 29, 12, 1, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	cfg := e.config()
 	cfg.Ignition.GraceSeconds = 60
@@ -557,28 +565,37 @@ func TestAgyIgnitionKeepsGraceAndCutoff(t *testing.T) {
 		return time.Date(2026, 11, 29, hour, minute, second, 0, shanghai)
 	}
 	// Checked 10 seconds after the 5 hours, within the grace.
-	c.t = at(15, 0, 10)
+	c.t = at(17, 1, 10)
 	e.performDue(ctx, cfg)
 	if len(h.executed) != 1 {
 		t.Fatalf("ignited within the grace: %d requests", len(h.executed))
 	}
-	if due := nextDue(); !due.Equal(at(15, 1, 0)) {
+	if due := nextDue(); !due.Equal(at(17, 2, 0)) {
 		t.Fatalf("next due %v", due.In(shanghai))
 	}
-	c.t = at(15, 1, 0)
+	c.t = at(17, 2, 0)
 	e.performDue(ctx, cfg)
 	if len(h.executed) != 2 {
 		t.Fatalf("after the grace: %d requests", len(h.executed))
 	}
-	// A success at 17:29:30 ends its window at 22:29:30, and the grace at
-	// 22:30:30, after the daily hours end at 22:30.
+	// A manual success at 17:29:30 ends its window at 22:29:30, past the
+	// tolerance of the 22:00 slot: the slot ignites the running window.
 	e.state.Target(agyGemini).LastSuccessEpoch = float64(at(17, 29, 30).Unix())
-	c.t = at(22, 30, 0)
-	e.performDue(ctx, cfg)
-	if len(h.executed) != 2 {
-		t.Fatalf("ignited at the end of the daily hours: %d requests", len(h.executed))
+	if due := nextDue(); !due.Equal(at(22, 1, 0)) {
+		t.Fatalf("next due %v", due.In(shanghai))
 	}
-	if due := nextDue(); !due.Equal(time.Date(2026, 11, 30, 7, 0, 0, 0, shanghai)) {
+	c.t = at(22, 1, 0)
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 3 {
+		t.Fatalf("not ignited while the window runs: %d requests", len(h.executed))
+	}
+	// Once within the slot.
+	c.t = at(22, 5, 0)
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 3 {
+		t.Fatalf("ignited twice in a slot: %d requests", len(h.executed))
+	}
+	if due := nextDue(); !due.Equal(time.Date(2026, 11, 30, 7, 1, 0, 0, shanghai)) {
 		t.Fatalf("next due %v", due.In(shanghai))
 	}
 }
@@ -736,12 +753,13 @@ func TestProviderInfoMarksUsageWithheld(t *testing.T) {
 // automatic ignition: Magpie may read the account with agy's sign-in that
 // ignition keeps failing with. Only a new sign-in does.
 func TestAgyNewReadingDoesNotEndARejectedCredential(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 14, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	ctx := context.Background()
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{StatusCode: 401}, rejected401
 	}
+	c.add(time.Duration(e.config().Ignition.GraceSeconds) * time.Second)
 	e.performDue(ctx, e.config())
 	if !e.credentialBlocked("4") || len(h.executed) != 1 {
 		t.Fatalf("executed %d, credential %+v", len(h.executed), e.state.Credentials["4"])
@@ -771,12 +789,12 @@ func TestAgyNewReadingDoesNotEndARejectedCredential(t *testing.T) {
 }
 
 // A 5-hour window whose reset passes without a new reading of Magpie's is
-// renewed as full, and is ignited at that reset plus grace_seconds within
-// the daily hours, as before the renewal: a renewal between the reset and
-// the end of the grace neither skips the grace nor ignites after the end
-// of the daily hours. The renewed window keeps the time Magpie read the
-// window, which the page and list_quotas show.
-func TestAgyRenewedWindowKeepsGraceCutoffAndReadingTime(t *testing.T) {
+// renewed as full, and keeps the time Magpie read the window, which the
+// page and list_quotas show. The reset that passed (quota.Window Elapsed)
+// plays no part in ignition: the target is ignited at the 22:00 slot,
+// though its window runs until 22:29:30, and not again at the renewal,
+// past the tolerance of the slot.
+func TestAgyRenewedWindowKeepsReadingTime(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 14, 20, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	cfg := e.config()
@@ -791,11 +809,14 @@ func TestAgyRenewedWindowKeepsGraceCutoffAndReadingTime(t *testing.T) {
 	card.Groups[0].Windows[0].Reset = at(22, 29, 30)
 	setKept(h, card)
 	e.pollKept(ctx)
-	// The engine ignited the target before the reading, so the reading's
-	// window is the one it started.
 	e.state.Target(agyGemini).LastSuccessEpoch = float64(at(17, 29, 30).Unix())
-	if v := agyView(t, e); !v.NextDue.Equal(time.Date(2026, 12, 15, 7, 0, 0, 0, shanghai)) || v.FromLastSuccess {
-		t.Fatalf("before the reset: %+v", v)
+	if v := agyView(t, e); !v.NextDue.Equal(at(22, 1, 0)) {
+		t.Fatalf("before the slot: %+v", v)
+	}
+	c.t = at(22, 1, 0)
+	e.performDue(ctx, e.config())
+	if len(h.executed) != 1 {
+		t.Fatalf("%d requests at the slot", len(h.executed))
 	}
 	c.t = at(22, 29, 40)
 	e.pollKept(ctx)
@@ -806,15 +827,15 @@ func TestAgyRenewedWindowKeepsGraceCutoffAndReadingTime(t *testing.T) {
 	if weekly := statusWindow(e, "4", "gemini-weekly"); !weekly.ReadAt.Equal(read) {
 		t.Fatalf("weekly window %+v", weekly)
 	}
-	if v := agyView(t, e); v.FromLastSuccess || !v.NextDue.Equal(time.Date(2026, 12, 15, 7, 0, 0, 0, shanghai)) {
+	if v := agyView(t, e); !v.NextDue.Equal(time.Date(2026, 12, 15, 7, 1, 0, 0, shanghai)) {
 		t.Fatalf("after the renewal: %+v", v)
 	}
 	for _, now := range []time.Time{at(22, 29, 40), at(22, 30, 0), at(22, 30, 30), at(22, 59, 0)} {
 		c.t = now
 		e.performDue(ctx, e.config())
 	}
-	if len(h.executed) != 0 {
-		t.Fatalf("ignited after the end of the daily hours: %+v", h.executed)
+	if len(h.executed) != 1 {
+		t.Fatalf("ignited past the last slot: %+v", h.executed)
 	}
 	found := false
 	for _, g := range listQuotas(t, e, c)["groups"].([]*quotaGroupDTO) {
@@ -829,16 +850,55 @@ func TestAgyRenewedWindowKeepsGraceCutoffAndReadingTime(t *testing.T) {
 	if !found {
 		t.Fatal("list_quotas does not give the renewed window with Magpie's reading time")
 	}
-	// The next morning, the target is ignited at the start of the hours.
-	c.t = time.Date(2026, 12, 15, 7, 0, 0, 0, shanghai)
+	// The next morning, the target is ignited at the first slot.
+	c.t = time.Date(2026, 12, 15, 7, 1, 0, 0, shanghai)
 	e.pollKept(ctx)
 	e.performDue(ctx, e.config())
-	if len(h.executed) != 1 {
+	if len(h.executed) != 2 {
 		t.Fatalf("%d requests in the morning", len(h.executed))
 	}
 }
 
-// Within the grace after a reset, the renewed window waits for the grace.
+// A placeholder read before a success that passes its reset, renewed as a
+// full window with the reset that passed (quota.Window Elapsed), does not
+// move the next ignition: read at 16:27 with a reset at 21:27, the target
+// ignited at 17:05 is ignited at 22:05 plus grace_seconds, the end of the
+// window of that success, within the tolerance of the 22:00 slot.
+func TestAgyPassedPlaceholderDoesNotMoveTheIgnition(t *testing.T) {
+	at := func(hour, minute, second int) time.Time {
+		return time.Date(2026, 12, 14, hour, minute, second, 0, shanghai)
+	}
+	c := &clock{t: at(16, 30, 0)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	cfg := e.config()
+	cfg.Ignition.GraceSeconds = 3
+	e.Configure(cfg, nil)
+	grace := 3 * time.Second
+	setKept(h, agyFiveHour(at(16, 27, 0), 100, at(21, 27, 0)))
+	e.pollKept(ctx)
+	e.state.Target(agyGemini).LastSuccessEpoch = float64(at(17, 5, 0).Unix())
+	c.t = at(21, 27, 10)
+	e.pollKept(ctx)
+	if w := statusWindow(e, "4", "gemini-5h"); w.Remaining != 100 || !w.Reset.IsZero() {
+		t.Fatalf("renewed window %+v", w)
+	}
+	for _, now := range []time.Time{at(22, 0, 0), at(22, 0, 3), at(22, 5, 0)} {
+		c.t = now
+		e.performDue(ctx, e.config())
+	}
+	if len(h.executed) != 0 || !agyView(t, e).NextDue.Equal(at(22, 5, 0).Add(grace).UTC()) {
+		t.Fatalf("%d requests before the end of the window, target %+v", len(h.executed), agyView(t, e))
+	}
+	c.t = at(22, 5, 0).Add(grace)
+	e.performDue(ctx, e.config())
+	if len(h.executed) != 1 {
+		t.Fatalf("%d requests at the end of the window", len(h.executed))
+	}
+}
+
+// Within the grace after a reset at a slot, the renewed window waits for
+// the grace.
 func TestAgyRenewedWindowWaitsForTheGrace(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 14, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
@@ -846,7 +906,7 @@ func TestAgyRenewedWindowWaitsForTheGrace(t *testing.T) {
 	cfg.Ignition.GraceSeconds = 60
 	e.Configure(cfg, nil)
 	ctx := context.Background()
-	reset := time.Date(2026, 12, 14, 14, 0, 0, 0, shanghai)
+	reset := time.Date(2026, 12, 14, 17, 0, 0, 0, shanghai)
 	card := agyCard(c.t, 40)
 	card.Groups[0].Windows[0].Reset = reset
 	setKept(h, card)
@@ -1322,11 +1382,11 @@ func TestAgyRenewalShowsMagpiesReadingTimeWhileApplied(t *testing.T) {
 }
 
 // Magpie gives a window whose reset passed since its reading renewed
-// (notReadSince, quota.Window Elapsed): read first after a restart between
-// the reset and the end of the grace, it is ignited at the reset plus
-// grace_seconds within the daily hours, as the window Lamplighter renews
-// itself.
-func TestAgyWindowMagpieRenewedKeepsGraceAndCutoff(t *testing.T) {
+// (notReadSince, quota.Window Elapsed): read first after a restart, it is
+// ignited at the next slot, and the end of the window of the last success
+// delays the request when it falls within the tolerance of the slot. The
+// reset that passed plays no part.
+func TestAgyWindowMagpieRenewedIsIgnitedAtTheSlots(t *testing.T) {
 	at := func(hour, minute, second int) time.Time {
 		return time.Date(2026, 12, 14, hour, minute, second, 0, shanghai)
 	}
@@ -1336,8 +1396,10 @@ func TestAgyWindowMagpieRenewedKeepsGraceAndCutoff(t *testing.T) {
 		due          time.Time
 		ignitedAtDue bool
 	}{
-		{"within the grace", at(14, 0, 0), at(14, 0, 10), at(14, 1, 0), true},
-		{"at the end of the hours", at(22, 29, 30), at(22, 29, 40), time.Date(2026, 12, 15, 7, 0, 0, 0, shanghai), false},
+		{"within the grace", at(17, 0, 0), at(17, 0, 10), at(17, 1, 0), true},
+		{"within the last slot", at(22, 5, 0), at(22, 5, 10), at(22, 6, 0), true},
+		{"between slots", at(14, 0, 0), at(14, 0, 10), at(17, 1, 0), true},
+		{"past the last slot", at(22, 29, 30), at(22, 29, 40), time.Date(2026, 12, 15, 7, 1, 0, 0, shanghai), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &clock{t: tc.now}
@@ -1359,7 +1421,7 @@ func TestAgyWindowMagpieRenewedKeepsGraceAndCutoff(t *testing.T) {
 			e.poll(ctx, e.config(), c.t, "", false)
 			e.pollKept(ctx)
 			e.performDue(ctx, e.config())
-			if v := agyView(t, e); len(h.executed) != 0 || !v.NextDue.Equal(tc.due.UTC()) || v.FromLastSuccess {
+			if v := agyView(t, e); len(h.executed) != 0 || !v.NextDue.Equal(tc.due.UTC()) {
 				t.Fatalf("%d requests, target %+v", len(h.executed), v)
 			}
 			if w := statusWindow(e, "4", "gemini-5h"); w.Remaining != 100 || !w.ReadAt.Equal(read) {
@@ -1371,6 +1433,145 @@ func TestAgyWindowMagpieRenewedKeepsGraceAndCutoff(t *testing.T) {
 				if len(h.executed) != 1 {
 					t.Fatalf("%d requests at the due time", len(h.executed))
 				}
+			}
+		})
+	}
+}
+
+// agyFiveHour is the Gemini 5-hour window of a card made by agyCard read
+// at read, remaining full and resetting at reset.
+func agyFiveHour(read time.Time, remaining float64, reset time.Time) host.KeptQuota {
+	card := agyCard(read, remaining)
+	card.Groups[0].Windows[0].Reset = reset
+	return card
+}
+
+// agy shows a 5-hour window that has not started as a full one that resets
+// 5 hours after the reading. Such a placeholder, judged by when Magpie read
+// it, shows as no running window: the target table and the card show no
+// reset, and list_quotas says the window has not started. Without a last
+// success the full window is taken as a placeholder. Ignition does not ask:
+// the target is ignited at the next slot, as any.
+func TestAgyPlaceholderIsIgnitedAtTheNextSlot(t *testing.T) {
+	read := time.Date(2026, 12, 14, 8, 27, 6, 0, time.UTC)
+	c := &clock{t: time.Date(2026, 12, 14, 16, 40, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	cfg := e.config()
+	setKept(h, agyFiveHour(read, 100, read.Add(quota.FiveHours)))
+	e.pollKept(ctx)
+	grace := time.Duration(cfg.Ignition.GraceSeconds) * time.Second
+	slot := time.Date(2026, 12, 14, 17, 0, 0, 0, shanghai)
+	if v := agyView(t, e); !v.Rolling || !v.Reset.IsZero() || !v.NextDue.Equal(slot.Add(grace)) {
+		t.Fatalf("placeholder: %+v", v)
+	}
+	for _, g := range agyStatus(t, e).Groups {
+		for _, w := range g.Windows {
+			if w.ID == "gemini-5h" && (!w.Reset.IsZero() || w.Remaining != 100) {
+				t.Fatalf("card window %+v", w)
+			}
+		}
+	}
+	raw, _ := json.Marshal(listQuotas(t, e, c))
+	if !regexp.MustCompile(`"window":"gemini-5h","kind":"5h","remaining_percent":100,"reset":null,"started":false`).Match(raw) {
+		t.Fatalf("list %s", raw)
+	}
+	c.t = slot.Add(grace)
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 1 {
+		t.Fatalf("not ignited at the slot: %d requests", len(h.executed))
+	}
+
+	// Read before that success, the placeholder shows as a window: the
+	// next slot waits for 5 hours and grace_seconds after the success.
+	success := c.t
+	if v := agyView(t, e); v.Rolling || !v.NextDue.Equal(success.Add(quota.FiveHours+grace)) {
+		t.Fatalf("after the success: %+v", v)
+	}
+	// Read after it, the window it started, full and resetting 5 hours
+	// after it, is no placeholder.
+	c.add(time.Minute)
+	setKept(h, agyFiveHour(c.t, 100, success.Add(quota.FiveHours)))
+	e.pollKept(ctx)
+	if v := agyView(t, e); v.Rolling || !v.Reset.Equal(success.Add(quota.FiveHours)) {
+		t.Fatalf("the started window: %+v", v)
+	}
+}
+
+// Only a full window is a placeholder, and the time of the reading
+// decides, not the time it is applied.
+func TestAgyPlaceholderNeedsAFullWindowJustRead(t *testing.T) {
+	read := time.Date(2026, 12, 14, 8, 27, 6, 0, time.UTC)
+	c := &clock{t: time.Date(2026, 12, 14, 19, 30, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	// Read 3 hours ago: a placeholder still, though its reset is 2 hours
+	// ahead now.
+	setKept(h, agyFiveHour(read, 100, read.Add(quota.FiveHours)))
+	e.pollKept(ctx)
+	grace := time.Duration(e.config().Ignition.GraceSeconds) * time.Second
+	if v := agyView(t, e); !v.Rolling || !v.NextDue.Equal(time.Date(2026, 12, 14, 22, 0, 0, 0, shanghai).Add(grace)) {
+		t.Fatalf("old placeholder: %+v", v)
+	}
+	// Used: a running window.
+	reset := read.Add(quota.FiveHours)
+	setKept(h, agyFiveHour(read.Add(time.Second), 99, reset))
+	e.pollKept(ctx)
+	if v := agyView(t, e); v.Rolling || !v.Reset.Equal(reset) {
+		t.Fatalf("used window: %+v", v)
+	}
+	// Used and resetting within 10 minutes of 5 hours after the reading:
+	// whether it had started when read is unknown to list_quotas.
+	setKept(h, agyFiveHour(read.Add(2*time.Second), 99, read.Add(4*time.Hour+55*time.Minute)))
+	e.pollKept(ctx)
+	if raw, _ := json.Marshal(listQuotas(t, e, c)); !regexp.MustCompile(`"window":"gemini-5h","kind":"5h","remaining_percent":99,"reset":\{[^}]*\},"started":null`).Match(raw) {
+		t.Fatalf("list %s", raw)
+	}
+	// Full, resetting 4 hours after the reading: a running window.
+	reset = read.Add(4 * time.Hour)
+	setKept(h, agyFiveHour(read.Add(3*time.Second), 100, reset))
+	e.pollKept(ctx)
+	if v := agyView(t, e); v.Rolling || !v.Reset.Equal(reset) {
+		t.Fatalf("window reset within 5 hours: %+v", v)
+	}
+	// Within 10 minutes of 5 hours: a placeholder.
+	setKept(h, agyFiveHour(read.Add(4*time.Second), 100, read.Add(4*time.Second+quota.FiveHours-9*time.Minute)))
+	e.pollKept(ctx)
+	if v := agyView(t, e); !v.Rolling {
+		t.Fatalf("placeholder within the slack: %+v", v)
+	}
+}
+
+// The reset of agy's placeholder of a 5-hour window that has not started
+// is 5 hours after the reading, no reset at all: no reminder comes before
+// it. A window that runs gets its reminder.
+func TestAgyPlaceholderHasNoResetReminder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		remaining float64
+		want      int
+	}{
+		{"placeholder", 100, 0},
+		{"running window", 40, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := time.Date(2026, 12, 14, 8, 27, 6, 0, time.UTC)
+			c := &clock{t: read.Add(time.Minute)}
+			h, e := agyHost(t, c)
+			sender := &fakeSender{}
+			e.alerts.Sender = sender
+			cfg := e.config()
+			cfg.Ignition.Enabled = false
+			cfg.ResetReminder = config.WindowModes{FiveHour: config.ReminderAll}
+			e.Configure(cfg, nil)
+			e.alerts.Cfg = e.config()
+			ctx := context.Background()
+			setKept(h, agyFiveHour(read, tc.remaining, read.Add(quota.FiveHours)))
+			e.pollKept(ctx)
+			c.t = read.Add(quota.FiveHours - 50*time.Minute)
+			e.pollKept(ctx)
+			if got := len(messagesOf(sender, notify.KindReminder)); got != tc.want {
+				t.Fatalf("%d reminders, want %d: %+v", got, tc.want, sender.sent)
 			}
 		})
 	}

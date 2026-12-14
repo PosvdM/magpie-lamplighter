@@ -55,7 +55,7 @@ func eventTexts(events []Event) []string {
 // account's error of the status, the log and the answers of a manual
 // refresh redacted.
 func TestCredentialErrorIsRedactedAtTheExits(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	logs := &logHost{fakeHost: h}
@@ -83,7 +83,7 @@ func TestCredentialErrorIsRedactedAtTheExits(t *testing.T) {
 
 // The account list's error reaches the status redacted.
 func TestListErrorIsRedacted(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	logs := &logHost{fakeHost: h}
@@ -113,7 +113,7 @@ func (f failingList) Accounts(context.Context) ([]host.Account, error) { return 
 func TestIgnitionErrorIsRedactedAtTheExits(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
-			c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+			c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 			refused := &host.Error{Code: "model_execution_failed", Status: status,
 				Message: `{"error":{"type":"authentication_error","message":"` + leaky + `","details":[{"metadata":{"appeal_url":"https://forms.gle/x?user=carol%40corp.example"}}]}}`}
 			if status == http.StatusForbidden {
@@ -198,7 +198,7 @@ func filesUnder(t *testing.T, path string) []string {
 // Events kept before redaction, in the history and in memory, leave the
 // status and the history redacted.
 func TestOldEventsAreRedactedWhenRead(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	dir := t.TempDir()
 	e, _ := newTestEngineIn(t, h, c, dir)
@@ -324,7 +324,7 @@ func (h *loggedRenewHost) Log(level, message string, fields map[string]any) {
 // The result of a test notification leaves the error of a channel
 // redacted.
 func TestTestNotifyErrorIsRedacted(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

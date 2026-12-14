@@ -91,13 +91,16 @@ type Engine struct {
 	dataDir            string
 	running            bool
 	creds              map[string]*Cred
-	groups             map[string]*GroupView
-	targets            []TargetView
-	events             []Event
-	lastPoll           time.Time
-	nextPoll           time.Time
-	pollErrs           map[string]string
-	modelsErr          string
+	// credsListed is true once Magpie's account list has been read
+	// (loadCreds): creds then holds every account monitored.
+	credsListed bool
+	groups      map[string]*GroupView
+	targets     []TargetView
+	events      []Event
+	lastPoll    time.Time
+	nextPoll    time.Time
+	pollErrs    map[string]string
+	modelsErr   string
 	// hidden lists when each quota group of hidden_groups, by
 	// config.GroupID, was hidden and shown again, oldest first; hiddenRead
 	// is the last reading of each quota group key the alerts processed.
@@ -127,13 +130,18 @@ type Engine struct {
 	// last attempt to read the account failed, or Magpie had no card of
 	// it. Absent while the last card was a good one. See keptHeld.
 	keptTrouble map[string]string
+	// keptUnread is, per account whose quota comes only from Magpie, what
+	// its last card said while Magpie had no reading of it that
+	// Lamplighter shows: its groups are kept without windows (unread). See
+	// keepUnreadGroups.
+	keptUnread map[string]keptUnread
 	// keptNotRead marks the accounts read only when asked
 	// (Cred.askedOnly) whose last card from Magpie says that Magpie has
 	// not read them yet (host.KeptQuota NotRead).
 	keptNotRead map[string]bool
 	// keptFiveReset is, per quota group of an account whose quota comes
 	// only from Magpie, the last reset its 5-hour window had in a kept
-	// reading; see keptHeldLocked.
+	// reading; see withoutUnknownResets.
 	keptFiveReset map[string]time.Time
 	// admission is the automatic ignition request being opened; see admit.
 	admission *admission
@@ -172,6 +180,11 @@ type Engine struct {
 	// Claude card whose last reading failed is not applied, and one with
 	// only an error forgets it (takeKept).
 	keptAt map[string]time.Time
+	// keptGood is the time of the latest good card taken per account
+	// whose quota comes only from Magpie (takeKept), kept when a card
+	// with an error makes keptAt forget it: a good card read before it
+	// changes nothing, as Magpie has said more since.
+	keptGood map[string]time.Time
 	// keptHeld is the time of the kept quota applied per account whose
 	// 5-hour window withoutUnknownResets left out: the same card is
 	// applied again once the window is no longer left out
@@ -227,11 +240,13 @@ func New(opts Options) *Engine {
 		now:            now,
 		cfg:            cfg,
 		keptAt:         map[string]time.Time{},
+		keptGood:       map[string]time.Time{},
 		keptHeld:       map[string]time.Time{},
 		renewedAt:      map[string]time.Time{},
 		keptMem:        map[string]*store.KeptRefreshState{},
 		alertedAt:      map[string]time.Time{},
 		keptTrouble:    map[string]string{},
+		keptUnread:     map[string]keptUnread{},
 		keptNotRead:    map[string]bool{},
 		keptFiveReset:  map[string]time.Time{},
 		creds:          map[string]*Cred{},
@@ -531,6 +546,7 @@ func (e *Engine) openStores(cfg config.Config) error {
 	}
 	e.state = state
 	e.clampKeptSent()
+	e.closeFailedSlots(cfg)
 	e.history = &store.History{Dir: filepath.Join(dir, "history")}
 	e.mu.Lock()
 	e.dataDir = dir
@@ -553,6 +569,18 @@ func (e *Engine) openStores(cfg config.Config) error {
 	}
 	e.loadRecentEvents()
 	return nil
+}
+
+// closeFailedSlots closes to each target the slot a retry recorded in a
+// state.json written before closed_slot_epoch gave up
+// (ignite.Schedule.CloseFailedSlot).
+func (e *Engine) closeFailedSlots(cfg config.Config) {
+	schedule, now := e.schedule(cfg), e.now()
+	for _, ts := range e.state.Scheduler {
+		if ts != nil && schedule.CloseFailedSlot(ts, now) {
+			e.dirty = true
+		}
+	}
 }
 
 // clampKeptSent sets each refresh that state.json records as sent later

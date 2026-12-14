@@ -293,7 +293,17 @@ test("all settings resolve to section headings or their own advanced legends", (
     }
   }
   const html = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
-  assert.match(html, /<form id="settings">\s*<section[^>]+>\s*<h2[^>]+id="account-order-state"/);
+  // The sections in their order: 时区, 账号, 服务, 自动点火, 通知渠道,
+  // 提醒规则, 高级.
+  const form = html.slice(html.indexOf('<form id="settings">'));
+  const sections = [...form.matchAll(/<section class="card settings-section">\s*<h2[^>]*><span data-i18n="(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(sections, ["timezone", "account_settings", "services", "ignition", "notify_channels", "alert_rules", "advanced"]);
+  assert.match(html, /<section[^>]+>\s*<h2[^>]+id="account-order-state"><span data-i18n="account_settings">/);
+  // The ignition delays sit in the section's collapsed advanced part, so
+  // they save to its heading like the hours.
+  const ignition = form.slice(form.indexOf('data-i18n="ignition">'), form.indexOf('data-i18n="notify_channels"'));
+  assert.match(ignition, /<details class="advanced">\s*<summary data-i18n="ignition_advanced">[^]*name="ignition\.grace_seconds"[^]*name="ignition\.failure_retry_seconds"[^]*name="ignition\.max_transient_failures"[^]*<\/details>/);
+  assert.doesNotMatch(ignition, /<fieldset/);
   assert.doesNotMatch(html, /data-save-in/);
 });
 
@@ -488,7 +498,7 @@ function settingsSaveContext(radio = false) {
     patchConfig: async patch => { Object.assign(ctx.rawConfig, patch); return "token"; },
     loadConfig: async () => {},
     showApplied: () => new Promise(resolve => applied.push(resolve)),
-    fillSettings: keys => refilled.push(plain(keys)), renderIgnitionOff: () => {},
+    fillSettings: keys => refilled.push(plain(keys)), renderIgnitionOff: () => {}, renderIgnitionSlots: () => {},
   });
   const edit = (input, value) => { input.value = value; input.settingsDirty = true; ctx.noteEdit(input); };
   return { ctx, a, b, applied, refilled, edit };
@@ -554,6 +564,81 @@ test("fields skipped by patch construction keep their drafts after confirmation"
   ctx.refillSaved(intent);
   assert.equal(a.settingsDirty, true);
   assert.equal(b.settingsDirty, false);
+});
+
+test("saving ignition drops end_grace_minutes that an older config.json still holds", () => {
+  const { ctx, a, edit } = settingsSaveContext();
+  ctx.rawConfig.ignition = { enabled: true, start_hour: 7, end_hour: 22, end_grace_minutes: 30, grace_seconds: 3 };
+  edit(a, "8");
+  const patch = plain(ctx.buildPatch("ignition", ctx.captureIntent(["ignition"])));
+  assert.deepEqual(patch.ignition, { enabled: true, start_hour: 8, end_hour: 22, grace_seconds: 3 });
+  // The saved object is left as it is until the patch is confirmed.
+  assert.equal(ctx.rawConfig.ignition.end_grace_minutes, 30);
+});
+
+test("the ignition note lists the slots of the day", () => {
+  const ctx = context(["ignitionSlots"], {});
+  assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 7, end_hour: 22 })), [7, 12, 17, 22]);
+  assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 7, end_hour: 21 })), [7, 12, 17]);
+  assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 20, end_hour: 2 })), [20, 1]);
+  assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 0, end_hour: 0 })), [0, 5, 10, 15, 20]);
+  // The table of TestSlotHours in internal/ignite/slots_test.go: the
+  // engine's hours (an hour of 24 or more is on the next day).
+  for (const [start, end, want] of [
+    [7, 22, [7, 12, 17, 22]], [7, 21, [7, 12, 17]], [1, 2, [1]], [22, 7, [22, 27]],
+    [7, 7, [7, 12, 17, 22, 27]], [0, 23, [0, 5, 10, 15, 20]], [23, 0, [23]]
+  ]) {
+    assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: start, end_hour: end })), want.map((h) => h % 24), start + "-" + end);
+  }
+});
+
+// The ignition times under the hours follow the fields as typed, with the
+// slots of the engine (ignitionSlots) and the time zone set, else the
+// server's by its offset.
+test("the ignition times follow the hours typed, in the time zone in effect", () => {
+  const I18N = { zh: { ignition_slots: "点火时刻：{0}（{1}）", server_zone: "服务器时区 {0}" },
+    en: { ignition_slots: "Ignition times: {0} ({1})", server_zone: "server time zone {0}" } };
+  const form = { "ignition.start_hour": { value: "7" }, "ignition.end_hour": { value: "22" } };
+  const node = { textContent: "" };
+  const ctx = context(["ignitionSlots", "slotHour", "ignitionSlotsText", "renderIgnitionSlots", "zoneSet", "utcText", "pad"], {
+    status: { timezone: "Asia/Singapore", utc_offset_seconds: 28800, config: { ignition: { start_hour: 7, end_hour: 22 } } },
+    $: (id) => id === "settings" ? { elements: form } : id === "ignition-slots" ? node : null,
+    lang: "zh",
+  });
+  ctx.translate = (key, ...args) => I18N[ctx.lang][key].replace(/\{(\d)\}/g, (_, i) => args[i]);
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：07:00 · 12:00 · 17:00 · 22:00（Asia/Singapore）");
+  form["ignition.start_hour"].value = "8";
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：08:00 · 13:00 · 18:00（Asia/Singapore）");
+  form["ignition.end_hour"].value = "2";
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：08:00 · 13:00 · 18:00 · 23:00（Asia/Singapore）");
+  // An hour the plugin would keep in 0-23, and an empty or broken field,
+  // which takes the hour in effect.
+  form["ignition.start_hour"].value = "30";
+  form["ignition.end_hour"].value = "";
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：23:00 · 04:00 · 09:00 · 14:00 · 19:00（Asia/Singapore）");
+  form["ignition.start_hour"].value = "7.5";
+  form["ignition.end_hour"].value = "-3";
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：07:00 · 12:00 · 17:00 · 22:00（Asia/Singapore）");
+  // Without a time zone set: the server's, by its offset as tz_note_unset
+  // names it.
+  ctx.status = { timezone: "Local", utc_offset_seconds: 0, config: { ignition: { start_hour: 7, end_hour: 22 } } };
+  form["ignition.start_hour"].value = "7";
+  form["ignition.end_hour"].value = "22";
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：07:00 · 12:00 · 17:00 · 22:00（服务器时区 UTC+0）");
+  ctx.lang = "en";
+  ctx.status.utc_offset_seconds = -5 * 3600;
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "Ignition times: 07:00 · 12:00 · 17:00 · 22:00 (server time zone UTC-5)");
+  // The preview takes the hours from the same function as the ignition
+  // card, the rules of ignite.Schedule.daySlots.
+  assert.match(source, /function ignitionSlotsText\(ignition, st\) \{\n    var times = ignitionSlots\(ignition\)/);
+  assert.match(source, /e\.target\.name === "ignition\.start_hour" \|\| e\.target\.name === "ignition\.end_hour"\) renderIgnitionSlots\(\);/);
 });
 
 test("recreated account inputs inherit drafts and failures and receive later save results", async () => {
@@ -1060,6 +1145,7 @@ test("older notifications are told by their titles", () => {
   assert.equal(kind("⚠️ Gemini ignition paused"), "circuit");
   assert.equal(kind("🎫 GPT · 套餐 plus → free"), "plan");
   assert.equal(kind("🟡 GPT · 5h 45%"), "quota");
+  assert.equal(kind("🟠 GPT · 5h 18%"), "quota");
   assert.equal(kind("🔴 GPT · 5h 5%"), "quota");
   assert.equal(kind("⏰ GPT · 5h 重置提醒"), "reminder");
   // Codex reset signals also start with ✅ but report no reset of an account.
@@ -1258,6 +1344,13 @@ test("manual ignition failures show no retry, and credential pauses no end time"
   // Automatic failures keep the retry; older manual failures without params
   // keep their stored text.
   assert.match(ctx.eventView(event("ignite_failed", 0, { label: "GPT", params: { retry_seconds: "300", error: "x" } })).detail, /^ev_retry\(/);
+  // A retry past the tolerance of the slot names the next slot.
+  view = ctx.eventView(event("ignite_failed", 0, { label: "GPT", params: { retry_seconds: "900", retry_at: "2026-11-17T09:00:00Z", error: "x" } }));
+  assert.equal(view.detail, "ev_retry_slot(11-17T09:00|x)");
+  assert.equal(view.tip, "ev_retry_slot(11-17T09:00|x)");
+  // No slot found for the retry.
+  view = ctx.eventView(event("ignite_failed", 0, { label: "GPT", params: { retry_seconds: "900", retry_unknown: "1", error: "x" } }));
+  assert.match(view.detail, /^ev_retry_unknown\(/);
   assert.equal(ctx.eventView(event("ignite_failed", 0, { label: "GPT", detail: "点火失败：x" })).detail, "点火失败：x");
 
   const paused = (params) => ctx.eventView(event("ignite_paused", 0, { level: "error", label: "Gemini", params }));
@@ -1804,7 +1897,7 @@ test("the ignition switch shows the saved config and assumes no default", () => 
       assert.match(dictionary, new RegExp("\\b" + name + ": \""), language + " " + name);
     }
   }
-  assert.match(source, /ignition_enable_hint: "开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。"/);
+  assert.match(source, /ignition_enable_hint: "开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。错过的点火时刻不补点，等下一个时刻。"/);
 });
 
 test("no text refers to CPA settings the Magpie plugin does not have", () => {
@@ -1836,6 +1929,14 @@ test("without a configured time zone times show in the browser's", () => {
   assert.equal(ctx.timezoneText(), "tz_note(America/St_Johns (UTC-3.5)|tz_config())");
   ctx.status = { timezone: "UTC+8", utc_offset_seconds: 28800 };
   assert.equal(ctx.timezoneText(), "tz_note(UTC+8|tz_config())");
+  // A name the browser does not know uses the offset the status gives.
+  assert.equal(ctx.fmtDateTime(t), "11/21 23:55");
+  // A time across a daylight saving change shows at the offset it has
+  // then: on the evening of 2026-03-07 in New York (UTC-5), a retry at
+  // 07:00 the next morning, after the change to UTC-4, reads 07:00.
+  ctx.status = { timezone: "America/New_York", utc_offset_seconds: -5 * 3600 };
+  assert.equal(ctx.fmtDateTime(new Date(Date.UTC(2026, 2, 8, 11, 0))), "03/08 07:00");
+  assert.equal(ctx.fmtDateTime(new Date(Date.UTC(2026, 2, 8, 2, 0))), "03/07 21:00");
   // The quota view says when no time zone is set and leads to the setting.
   const html = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
   assert.match(html, /<div id="view-quota">\s*<div id="zone-notice" class="notice notice-info" hidden><\/div>/);
@@ -2132,8 +2233,9 @@ test("a change of the displayed time zone redraws the chart from the loaded hist
   const ctx = context(["zoneSet", "zoneKey", "renderZoneChange"], {
     status: { timezone: "Local", utc_offset_seconds: 0 }, history: { series: [] }, shownZone: null,
     chartPointer: false, chartBehind: false, chartCard: { contains: () => false }, document: { activeElement: null },
-    renderChart: () => drawn++, timezoneText: () => "note", $: () => ({}),
+    renderChart: () => drawn++, timezoneText: () => "note", $: () => ({}), renderIgnitionSlots: () => slots++,
   });
+  let slots = 0;
   ctx.renderZoneChange();
   assert.equal(drawn, 0);
   // The same status again: nothing to redraw.
@@ -2387,7 +2489,7 @@ test("a redraw reads the font once and sets the canvas font only when it changes
 // tooltips and rates that read it.
 const LINE_FUNCTIONS = ["valueAt", "estimateLine", "resetTimes", "isReset", "lineAt", "pooled", "pooledAt", "pooledSamples", "rowAt",
   "readingsOf", "cycleFloor", "lineParts", "drawnRuns", "declining", "curvePoints", "straightPath", "monotonePath", "estimatedRuns", "lineEnd",
-  "estimatedSpan", "runs"];
+  "estimatedSpan", "runs", "counted", "ended"];
 function lineContext(names = [], globals = {}) {
   return context(LINE_FUNCTIONS.concat(names), { RESET_JUMP: 5, ...globals });
 }
@@ -2948,7 +3050,7 @@ test("the pointer snaps to readings, and within an estimated stretch only to one
 
 test("the end of a line has a dot only where every value is measured", () => {
   const detail = source.match(/  function renderDetail\([^]*?\n  \}\n/)[0];
-  assert.match(detail, /if \(last && !last\[5\] && !row\.inactive/);
+  assert.match(detail, /if \(last && !last\[5\] && !ended\(row\)/);
   assert.match(source.match(/  function projection\([^]*?\n  \}\n/)[0], /if \(last\[5\]\) return null;/);
 });
 
@@ -3003,6 +3105,79 @@ test("chart rows estimate their gaps up to now, an inactive window's only betwee
   vm.runInContext(source.match(/  function renderChartTable\([^]*?\n  }/)[0], ctx);
   ctx.renderChartTable(rows);
   assert.deepEqual(plain(cells.map((c) => c[5])), ["2", "2", "2"]);
+});
+
+test("an account Magpie cannot read keeps its row in its label, out of the total", () => {
+  const now = 1795280100, H = 3600;
+  const win = (remaining) => [{ id: "five-hour", kind: "5h", short: "5h", remaining, reset: "" }];
+  const accounts = (unread) => [
+    { auth_index: "1", provider: "claude", email: "a@example.com", groups: [{ key: "claude:1:main", label: "Claude#a", source_label: "Claude", windows: win(57) }] },
+    { auth_index: "2", provider: "claude", email: "b@example.com", unread,
+      groups: [{ key: "claude:2:main", label: "Claude#b", source_label: "Claude", unread: true, windows: [] }] },
+  ];
+  const series = (group, label, auth, points) => ({ group, label, source_label: "Claude", provider: "claude", auth_index: auth,
+    window: "five-hour", window_label: "5h", kind: "5h", points, resets: [] });
+  const make = (status, list) => {
+    const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "estimateLine", "resetTimes", "lineAt",
+      "pooledSamples", "valueAt", "pooled", "pooledAt", "hiddenGroups", "groupHidden", "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime",
+      "counted", "ended", "rowAt"], {
+      status, providerTitle: (id) => id, rawConfig: {}, chartSort: "default", historyWindow: "5h", RESET_JUMP: 5,
+      gapLimit: () => 1050, sampleStep: () => 300,
+    });
+    vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
+    ctx.history = { from: new Date((now - 6 * H) * 1000).toISOString(), to: new Date(now * 1000).toISOString(), series: list };
+    return ctx;
+  };
+  const both = [series("claude:1:main", "Claude#a", "1", [[now - 4 * H, 62, 0], [now - 600, 57, 0]]),
+    series("claude:2:main", "Claude#b", "2", [[now - 5 * H, 80, 0], [now - 3 * H, 40, 0]])];
+  const ctx = make({ accounts: accounts("sign_in"), group_order: [] }, both);
+  const rows = ctx.chartRows();
+  assert.equal(rows.length, 1);
+  const total = rows[0], b = total.children.find((c) => c.group === "claude:2:main");
+  // Both accounts are under the label, the unread one with its name; the
+  // total is the readable account alone.
+  assert.deepEqual(plain(total.children.map((c) => [c.group, !!c.inactive, c.unread])),
+    [["claude:1:main", false, ""], ["claude:2:main", false, "sign_in"]]);
+  assert.equal(b.name, "Claude#b");
+  assert.deepEqual(plain(total.counted.map((c) => c.group)), ["claude:1:main"]);
+  assert.equal(total.last, 57);
+  assert.equal(ctx.ended(b), true);
+  assert.equal(ctx.rowAt(b, now - 3 * H + 60, 1050), null);
+  assert.equal(ctx.rowAt(total, now - 600, 1050)[1], 57);
+
+  // Alone in its label, the account has its own row, still not inactive.
+  const alone = make({ accounts: accounts("unreadable").slice(1), group_order: [] }, both.slice(1)).chartRows();
+  assert.deepEqual(plain(alone.map((r) => [r.group, !!r.inactive, r.unread, !!r.children])), [["claude:2:main", false, "unreadable", false]]);
+  // Without its history in the range it is still listed: the history
+  // gives its series with the sample before the range within a day, or
+  // without points.
+  const lead = make({ accounts: accounts("unreadable").slice(1), group_order: [] },
+    [series("claude:2:main", "Claude#b", "2", [[now - 20 * H, 80, 0]])]).chartRows();
+  assert.deepEqual(plain(lead.map((r) => [r.group, r.unread, r.last])), [["claude:2:main", "unreadable", 80]]);
+  const none = make({ accounts: accounts("unreadable").slice(1), group_order: [] }, [series("claude:2:main", "Claude#b", "2", [])]).chartRows();
+  assert.deepEqual(plain(none.map((r) => [r.group, r.unread, r.last, r.lastAt])), [["claude:2:main", "unreadable", null, null]]);
+  // An empty series of a readable window that no longer shows is not.
+  assert.equal(make({ accounts: accounts("unreadable").slice(0, 1), group_order: [] },
+    [both[0], series("claude:1:other", "Claude#a", "1", [])]).chartRows().length, 1);
+
+  // With the other account, it stays in the total without samples.
+  const pair = make({ accounts: accounts("sign_in"), group_order: [] }, [both[0], series("claude:2:main", "Claude#b", "2", [])]).chartRows();
+  assert.equal(pair.length, 1);
+  assert.deepEqual(plain(pair[0].children.map((c) => [c.group, c.unread])), [["claude:1:main", ""], ["claude:2:main", "sign_in"]]);
+  assert.deepEqual(plain(pair[0].counted.map((c) => c.group)), ["claude:1:main"]);
+
+  // Neither account can be read: one total of both, without a value.
+  const unreadBoth = accounts("sign_in");
+  unreadBoth[0].unread = "sign_in";
+  Object.assign(unreadBoth[0].groups[0], { unread: true, windows: [] });
+  const ctx2 = make({ accounts: unreadBoth, group_order: [] }, [series("claude:1:main", "Claude#a", "1", [[now - 20 * H, 62, 0]]), series("claude:2:main", "Claude#b", "2", [])]);
+  const pooledBoth = ctx2.chartRows();
+  assert.equal(pooledBoth.length, 1);
+  const t = pooledBoth[0];
+  assert.deepEqual(plain([t.unread, t.last, t.lastAt, t.counted.length, t.children.map((c) => c.group), t.name]),
+    ["sign_in", null, now - 20 * H, 0, ["claude:1:main", "claude:2:main"], "Claude"]);
+  assert.equal(ctx2.ended(t), true);
+  assert.equal(ctx2.rowAt(t, now - 60, 1050), null);
 });
 
 // ---- Page state kept in the config ----
@@ -3161,7 +3336,7 @@ test("a saved window that only the history still has is restored once its histor
     const requested = [], timeouts = [];
     const { ctx, pressed } = pageStateContext({ filters: true }, {
       status: { accounts: [{ groups: [{ windows: [{ kind: other }] }] }] },
-      historyCache: {}, historyPending: {}, historySeq: 0, API: "api", pendingOrder: null, LOAD_TIMEOUT: 15000,
+      historyCache: {}, historyPending: {}, historySeq: 0, historyGen: 0, API: "api", pendingOrder: null, LOAD_TIMEOUT: 15000,
       $: (id) => id === "settings" ? { elements: { remember_chart_filters: { checked: true }, remember_chart_expanded: { checked: false } } }
         : { querySelectorAll: () => [] },
       api: async (method, p, body, timeout) => {
@@ -3172,7 +3347,7 @@ test("a saved window that only the history still has is restored once its histor
         return { from, series: answer === "samples" ? [{ kind: saved, points: [[now - 600, 50]] }] : [] };
       },
     });
-    for (const name of ["windowKinds", "recentSamples", "hiddenGroups", "groupHidden", "windowKind", "historyKey", "fetchHistory", "renderWindowButtons"]) {
+    for (const name of ["windowKinds", "bareGroups", "recentSamples", "hiddenGroups", "groupHidden", "windowKind", "historyKey", "fetchHistory", "renderWindowButtons"]) {
       vm.runInContext(source.match(new RegExp("  function " + name + "\\([^]*?\\n  }"))[0], ctx);
     }
     const restored = ctx.restoreChartState({ remember_chart_filters: true, chart_view: { window: saved, sort: "low", ranges: { "7d": "15d", "5h": "12h" } } });
@@ -3801,7 +3976,7 @@ test("the public MCP address is a setting that accepts only http and https addre
   const sent = [];
   const save = stateContext(["saveField", "captureIntent", "buildPatch", "inputTop", "topKey", "setPath", "getPath", "noteEdit", "rereadConfig"], {
     rawConfig: {}, status: { config: {} }, saveQueue: Promise.resolve(), THRESHOLDS: [],
-    $: () => ({ elements: [input] }), renderIgnitionOff: () => {}, autofilled: () => false,
+    $: () => ({ elements: [input] }), renderIgnitionOff: () => {}, renderIgnitionSlots: () => {}, autofilled: () => false,
     patchConfig: async (patch) => { sent.push(plain(patch)); return ""; },
     showApplied: async (say) => { say("saved", "save_saved"); return true; }, refillSaved: () => {}, loadConfig: async () => {},
   });
@@ -3833,7 +4008,7 @@ test("a saved public address stays in the field while the config is read again",
     saveSerial: 0, translate: (k) => k, saveText: (t) => t, saveItemLabel: (i) => i.name, el: (tag, attrs) => saveNode(tag.toUpperCase(), attrs),
     clear: (n) => { n.textContent = ""; }, maskedNodes: (t) => [{ textContent: t }],
     $: (id) => ({ settings: { elements: [input] }, "timezone-note": {} })[id], document: { activeElement: null, querySelectorAll: () => [] },
-    PAGE_STATE_KEYS: [], renderIgnitionOff: () => {}, autofilled: () => false, providersWithGroups: () => [], renderTimezone: () => {},
+    PAGE_STATE_KEYS: [], renderIgnitionOff: () => {}, renderIgnitionSlots: () => {}, autofilled: () => false, providersWithGroups: () => [], renderTimezone: () => {},
     timezoneText: () => "", renderMcp: () => {},
     // The plugin answers with the saved config, trimmed; the GET after the
     // save answers only when the test says so.
@@ -3893,7 +4068,7 @@ test("the chart switches are not refilled after the first restore", () => {
     effectiveConfig: () => ({ remember_chart_filters: false, mask_accounts_note: true }), status: {}, rawConfig: {},
     document: { activeElement: null, querySelectorAll: () => [] }, providersWithGroups: () => [],
     $: (id) => id === "settings" ? { elements: [filters, other] } : {}, saveControls: () => [],
-    renderTimezone: () => {}, timezoneText: () => "", renderIgnitionOff: () => {}, renderMcp: () => {}, renderAllShownGroups: () => {},
+    renderTimezone: () => {}, timezoneText: () => "", renderIgnitionOff: () => {}, renderIgnitionSlots: () => {}, renderMcp: () => {}, renderAllShownGroups: () => {},
   });
   // Signed in again with a config whose switch is off: the switch keeps the
   // state this page restored and saves.
@@ -3968,9 +4143,9 @@ test("a hidden quota group has no chart rows, total or table rows, also from his
     { auth_index: "3", provider: "claude", groups: [{ key: "claude:3:claude", label: "Claude", source_label: "Claude", windows: win(40) }] },
   ], group_order: [] };
   const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden",
-    "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "findRow", "windowKinds", "recentSamples", "historyKey"], {
+    "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "findRow", "windowKinds", "recentSamples", "historyKey", "bareGroups", "noteBareGroups"], {
     status, providerTitle: (id) => ({ antigravity: "Antigravity" })[id] || id, rawConfig: {}, chartSort: "low", historyWindow: "5h", RESET_JUMP: 5,
-    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], historyCache: {}, chartWindow: "5h", range: "6h", rangeFor: () => "6h",
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], historyCache: {}, chartWindow: "5h", range: "6h", rangeFor: () => "6h", lastBare: null,
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
   const series = (s, value) => ({ ...s, window: "five-hour", window_label: "5h", kind: "5h", points: [[now - 600, value], [now, value]], resets: [] });
@@ -4018,6 +4193,36 @@ test("a hidden quota group has no chart rows, total or table rows, also from his
   // None known: both.
   ctx.historyCache = {};
   assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
+  // A group kept without windows while Magpie cannot read the account
+  // keeps both tabs: with only a 7-day window reported and its 5-hour
+  // samples before the range, 5h is still offered, before its history is
+  // loaded and once it is, whatever the history cached, also an empty one
+  // prefetched while the group could be read.
+  ctx.status = { config: {}, accounts: [
+    { provider: "claude", groups: [
+      { key: "claude:3:claude:main", source_label: "Claude", unread: true, windows: [] },
+      { key: "claude:3:claude:seven-day-opus", source_label: "Claude", windows: [{ kind: "7d" }] },
+    ] },
+    { provider: "antigravity", usage_withheld: true, groups: [{ key: "antigravity:7:gemini", source_label: "Gemini", windows: [] }] },
+  ] };
+  ctx.historyCache = {};
+  assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
+  const from = new Date((now - 6 * 3600) * 1000).toISOString();
+  ctx.historyCache[ctx.historyKey("5h", "6h")] = { data: { from, series: [
+    { group: "claude:3:claude:main", kind: "5h", points: [[now - 7 * 3600, 40]] },
+  ] } };
+  assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
+  ctx.historyCache[ctx.historyKey("5h", "6h")] = { data: { from, series: [] } };
+  assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
+  ctx.historyCache[ctx.historyKey("7d", "6h")] = { data: { from, series: [] } };
+  assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
+  // A group of an account whose usage Magpie withholds is none of them.
+  ctx.status.accounts = ctx.status.accounts.slice(1);
+  ctx.historyCache = {};
+  assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
+  ctx.historyCache[ctx.historyKey("5h", "6h")] = { data: { from, series: [] } };
+  ctx.status.accounts.push({ provider: "claude", groups: [{ key: "claude:4:claude:main", source_label: "Claude", windows: [{ kind: "7d" }] }] });
+  assert.deepEqual(plain(ctx.windowKinds()), ["7d"]);
   // Without a window to offer, the buttons hide and the chosen one stays.
   const buttons = ["5h", "7d"].map((value) => ({ hidden: false, getAttribute: () => value }));
   const bar = context(["renderWindowButtons"], { windowKinds: () => [], chartWindow: "7d", $: () => ({ querySelectorAll: () => buttons }) });
@@ -4097,7 +4302,7 @@ function hiddenChartContext() {
   ctx.$ = (id) => id === "settings" ? { elements: state.form } : (nodes[id] = nodes[id] || node("div", { id }));
   for (const name of ["drawChart", "renderOverview", "renderDetail", "renderChartTable", "svgText", "svgSensitive", "maskedNodes", "hasSecret", "accountSecrets",
     "accountAlias", "findRow", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden", "sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName",
-    "groupTitle", "windowKind", "historyKey", "recentSamples", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime"]) {
+    "groupTitle", "windowKind", "historyKey", "recentSamples", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "counted", "ended", "bareGroups"]) {
     vm.runInContext(source.match(new RegExp("  function " + name + "\\([^]*?\\n  }"))[0], ctx);
   }
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
@@ -4140,6 +4345,30 @@ test("hiding the detail row while masked and remembering selects the first row s
   await settle();
   assert.equal(ctx.chartExpanded["group:antigravity|Claude / GPT"], true);
   assert.deepEqual(writes, []);
+});
+
+test("a total counts only the accounts Magpie can read, and one of accounts it cannot read has no count", () => {
+  const { ctx, nodes, texts, draw } = hiddenChartContext();
+  const unread = (account) => {
+    account.unread = "unreadable";
+    account.groups.filter((g) => g.source_label === "Claude / GPT").forEach((g) => { g.unread = true; g.windows = []; });
+  };
+  const counts = () => texts(nodes.chart).filter((t) => /^×/.test(t.textContent)).map((t) => t.textContent);
+  unread(ctx.status.accounts[1]);
+  ctx.chartSelected = "group:antigravity|Claude / GPT";
+  draw();
+  assert.deepEqual(counts(), ["×1"]);
+  assert.match(nodes["chart-detail-head"].textContent, /pooled_note 1/);
+
+  // Neither account can be read: one total without a value or a count.
+  unread(ctx.status.accounts[0]);
+  draw();
+  assert.equal(ctx.chartSelected, "group:antigravity|Claude / GPT");
+  assert.deepEqual(counts(), []);
+  assert.match(nodes["chart-detail-head"].textContent, /pooled_unread_note 2/);
+  // It shows as its accounts do: its last value, no pace.
+  assert.match(nodes["chart-detail-head"].textContent, /stat_last/);
+  assert.doesNotMatch(nodes["chart-detail-head"].textContent, /stat_pace/);
 });
 
 test("a remembered expanded total shown again is drawn expanded", async () => {
@@ -4308,7 +4537,7 @@ test("the shown groups save as hidden_groups, keeping hidden groups the page doe
     saveHost: () => ({}), claimState: () => () => true,
     patchConfig: async (patch) => { writes.push(plain(patch)); Object.assign(ctx.rawConfig, patch); return "token"; },
     loadConfig: async () => {}, showApplied: async () => true,
-    fillSettings: (keys) => refilled.push(plain(keys)), renderIgnitionOff: () => {},
+    fillSettings: (keys) => refilled.push(plain(keys)), renderIgnitionOff: () => {}, renderIgnitionSlots: () => {},
   });
   vm.runInContext(pageVar("PUBLIC_URL_TRIM"), ctx);
   assert.equal(ctx.inputTop(inputs[1]), "hidden_groups");
@@ -4337,7 +4566,7 @@ function shownSaveContext(inputs, rawConfig) {
     saveHost: () => ({}), claimState: () => () => true,
     patchConfig: async (patch) => { writes.push(plain(patch)); Object.assign(ctx.rawConfig, patch); return "token"; },
     loadConfig: async () => {}, showApplied: async () => true,
-    fillSettings: () => {}, renderIgnitionOff: () => {},
+    fillSettings: () => {}, renderIgnitionOff: () => {}, renderIgnitionSlots: () => {},
   });
   vm.runInContext(pageVar("PUBLIC_URL_TRIM"), ctx);
   return { ctx, writes };
@@ -4384,7 +4613,7 @@ test("an edit waiting to be saved survives its checkbox going and coming back, a
     $: () => ({ elements: list.inputs }), THRESHOLDS: [], saveQueue: Promise.resolve(), rawConfig: {},
     saveHost: () => ({}), claimState: () => () => true,
     patchConfig: async (patch) => { writes.push(plain(patch)); Object.assign(ctx.rawConfig, patch); return "token"; },
-    loadConfig: async () => {}, showApplied: async () => true, fillSettings: () => {}, renderIgnitionOff: () => {},
+    loadConfig: async () => {}, showApplied: async () => true, fillSettings: () => {}, renderIgnitionOff: () => {}, renderIgnitionSlots: () => {},
   });
   vm.runInContext(pageVar("PUBLIC_URL_TRIM"), ctx);
   const input = (id) => list.inputs.find((i) => i.getAttribute("data-shown-group") === id);
@@ -4434,7 +4663,7 @@ test("a failed edit of a shown group that a later save applies leaves the headin
       return "token";
     },
     showApplied: async (say) => { say("saved", "applied"); return true; },
-    loadConfig: async () => {}, fillSettings: () => {}, renderIgnitionOff: () => {},
+    loadConfig: async () => {}, fillSettings: () => {}, renderIgnitionOff: () => {}, renderIgnitionSlots: () => {},
   });
   vm.runInContext(pageVar("PUBLIC_URL_TRIM"), ctx);
   const state = () => heading.children[0].getAttribute("data-state");
@@ -4474,19 +4703,21 @@ test("a target of an account whose usage Magpie withholds shows how it is schedu
     children.filter(Boolean).forEach(child => node.appendChild(child));
     return node;
   };
-  const ctx = context(["targetStatus", "renderTargets"], {
+  const ctx = context(["targetStatus", "renderTargets", "ignitionSlots"], {
     status: { config: { ignition: { enabled: true, start_hour: 7, end_hour: 23 } }, targets: [
       { key: "antigravity:4:gemini", label: "Gemini", usage_withheld: true, next_due: "2026-11-21T12:00:00Z", consecutive_failures: 0 },
       { key: "antigravity:5:gemini", label: "Gemini", next_due: "2026-11-21T10:00:00Z", consecutive_failures: 0 },
     ] },
     $: id => ({ targets: rows, "ignition-card": card, "ignition-note": note })[id],
-    clear: node => { node.textContent = ""; }, el: element, pad: String,
+    clear: node => { node.textContent = ""; }, el: element, pad: String, lang: "zh",
     translate: (key, value) => value === undefined ? key : key + ": " + value,
     groupTitle: (key, label) => label, parseTime: () => null, badge: (kind, text) => element("span", { class: kind, text }),
     maskedNodes: text => [element("span", { text })], fmtDateTime: String, fmtDateTimeDay: String,
     confirmed: (button, message) => { asked.push(message); return false; },
   });
   ctx.renderTargets();
+  // The note lists the slots of the day.
+  assert.equal(note.textContent, "ignition_note: 7:00、12:00、17:00、22:00");
   const buttons = rows.children.map(row => row.children[6].children[0]);
   assert.ok(buttons.every(button => !button.attrs.disabled));
   // Its confirmation does not promise a new 5-hour window.
@@ -4516,9 +4747,28 @@ test("a target whose ignition waits for Magpie says why", () => {
   const ctx = context(["targetStatus"], { translate: (key) => key, parseTime: () => null, fmtDateTime: String });
   assert.deepEqual(plain(ctx.targetStatus({ held: "unread", consecutive_failures: 0 })),
     { kind: "muted", text: "held_unread", title: "held_unread_note" });
-  assert.deepEqual(plain(ctx.targetStatus({ held: "reset_unknown", consecutive_failures: 0 })),
-    { kind: "muted", text: "held_reset_unknown", title: "held_reset_unknown_note" });
+  // A reset that is not known holds nothing back: every slot ignites.
+  assert.equal(ctx.targetStatus({ held: "reset_unknown", consecutive_failures: 0 }).text, "normal");
   assert.equal(ctx.targetStatus({ consecutive_failures: 0 }).text, "normal");
+});
+
+test("a target paused while Magpie cannot read the account says so over earlier failures", () => {
+  const ctx = context(["targetStatus"], { translate: (key) => key, parseTime: (v) => (v ? new Date(v) : null), fmtDateTime: String });
+  assert.deepEqual(plain(ctx.targetStatus({ unread: "sign_in", unread_reason: "sign in again in magpie", consecutive_failures: 1, last_error: "HTTP 500" })),
+    { kind: "muted", text: "paused_sign_in", title: "sign in again in magpie · paused_sign_in_note" });
+  assert.equal(ctx.targetStatus({ unread: "unreadable", consecutive_failures: 3, circuit_until: "2026-12-01T12:00:00Z" }).text, "paused_unreadable");
+  // Readable again: the failures show.
+  assert.equal(ctx.targetStatus({ consecutive_failures: 1, last_error: "HTTP 500" }).text, "failures");
+});
+
+test("a target that waits for Magpie to read its account says so over earlier failures", () => {
+  const ctx = context(["targetStatus"], { translate: (key) => key, parseTime: (v) => (v ? new Date(v) : null), fmtDateTime: String });
+  // Magpie has no card of the account, which failed twice before: the
+  // engine holds its ignition (held: unread) without an unread mark.
+  assert.deepEqual(plain(ctx.targetStatus({ held: "unread", consecutive_failures: 2, last_error: "HTTP 500" })),
+    { kind: "muted", text: "held_unread", title: "held_unread_note" });
+  // An open circuit still shows with its end.
+  assert.equal(ctx.targetStatus({ held: "unread", consecutive_failures: 3, circuit_until: "2026-12-01T12:00:00Z" }).kind, "failure");
 });
 
 test("an agy-cli account Magpie reads only when asked shows its reading, says when it has none, and its refresh says what it costs", () => {
@@ -4577,14 +4827,14 @@ test("the foot of a group Magpie reads only when asked gives the time Magpie rea
   assert.equal(ctx.freshness({ windows: [{ observed_at: "2026-12-14T10:00:00Z", source: "active" }] }).textContent, "source_activeupdated: 2026-12-14T10:00:00.000Z");
 });
 
-test("a target without a current reading of its window says how it is scheduled, and its confirmation promises no new window", () => {
+test("a target of an account Magpie reads only when asked is normal, and its confirmation promises no new window", () => {
   const ctx = context(["targetStatus"], { translate: (key) => key, parseTime: () => null, fmtDateTime: String });
-  assert.deepEqual(plain(ctx.targetStatus({ from_last_success: true, consecutive_failures: 0 })),
-    { kind: "success", text: "normal", title: "last_success_due" });
+  assert.deepEqual(plain(ctx.targetStatus({ read_when_asked: true, consecutive_failures: 0 })),
+    { kind: "success", text: "normal" });
   const vmCtx = vm.createContext({});
   vm.runInContext(pageVar("I18N"), vmCtx);
   for (const lang of ["zh", "en"]) {
-    for (const key of ["read_at", "usage_not_read", "usage_not_read_note", "refresh_asked", "refresh_all_asked", "last_success_due"]) {
+    for (const key of ["read_at", "usage_not_read", "usage_not_read_note", "refresh_asked", "refresh_all_asked"]) {
       assert.ok(vm.runInContext("I18N." + lang + "." + key, vmCtx), lang + " " + key);
     }
     const confirm = vm.runInContext("I18N." + lang + ".ignite_confirm_unread", vmCtx);
@@ -4618,4 +4868,86 @@ test("an account row has a refresh button for an account Magpie reads only when 
   assert.deepEqual(actions, [["api/refresh", { auth_index: "agy-cli/1" }, "refreshed: Antigravity"]]);
   ctx.showAccountRefresh(refresh, { auth_index: "codex/1" });
   assert.equal(refresh.hidden, true);
+});
+
+test("a group that loses its windows drops the cached histories", () => {
+  const ctx = context(["bareGroups", "noteBareGroups", "hiddenGroups", "groupHidden"], { rawConfig: {}, historyCache: {}, historyPending: {}, historyGen: 0, lastBare: null });
+  const claude = (unread) => ({ provider: "claude", groups: [{ key: "claude:3:claude:main", source_label: "Claude", unread, windows: unread ? [] : [{ kind: "5h" }, { kind: "7d" }] }] });
+  ctx.status = { config: {}, accounts: [claude(false)] };
+  assert.equal(ctx.noteBareGroups(), false);
+  ctx.historyCache["5h|12h"] = { data: { series: [] } };
+  ctx.status = { config: {}, accounts: [claude(false)] };
+  assert.equal(ctx.noteBareGroups(), false);
+  assert.equal(Object.keys(ctx.historyCache).length, 1);
+  // Magpie can no longer read the account.
+  ctx.status = { config: {}, accounts: [claude(true)] };
+  assert.equal(ctx.noteBareGroups(), true);
+  assert.deepEqual(Object.keys(ctx.historyCache), []);
+  // Still unread: kept.
+  ctx.historyCache["5h|12h"] = { data: { series: [] } };
+  assert.equal(ctx.noteBareGroups(), false);
+  assert.equal(Object.keys(ctx.historyCache).length, 1);
+  // The renders load the chart again with the cache dropped.
+  assert.match(source.match(/var dropped = noteBareGroups\(\);\n\s*if \(\(renderWindowButtons\(\) \|\| dropped\) && \(history \|\| historyLoading\)\) loadHistory\(dropped\);/)[0], /loadHistory\(dropped\)/);
+});
+
+test("the day ticks of the chart follow the local calendar across a daylight saving change", () => {
+  const ctx = context(["chartTicks", "offsetSeconds", "zoneSet", "unixDate", "fmtDay", "fmtClock", "shifted", "pad"], { status: { timezone: "America/New_York", utc_offset_seconds: -4 * 3600 } });
+  vm.runInContext("var CHAR_W = 6.6;" + pageVar("TICK_STEPS") + pageVar("TICK_LABEL_W"), ctx);
+  // A 4-day chart up to 2026-03-10 12:00 EDT; the clocks moved on 03/08.
+  const to = Date.UTC(2026, 2, 10, 16) / 1000;
+  const g = { from: to - 4 * 86400, to, plotW: 900 };
+  const ticks = ctx.chartTicks(g);
+  assert.deepEqual(plain(ticks.list.map(ticks.label)), ["03/07", "03/08", "03/09", "03/10"]);
+  assert.deepEqual(plain(ticks.list.map((t) => ctx.fmtClock(ctx.unixDate(t)))), ["00:00", "00:00", "00:00", "00:00"]);
+  // Hour ticks across the change: 02:00 does not exist that night.
+  const night = { from: Date.UTC(2026, 2, 8, 5) / 1000, to: Date.UTC(2026, 2, 8, 9) / 1000, plotW: 900 };
+  const hours = ctx.chartTicks(night);
+  assert.deepEqual(plain(hours.list.map(hours.label)), ["00:00", "01:00", "03:00", "04:00", "05:00"]);
+});
+
+test("the ticks of the chart cover the hour a change back repeats", () => {
+  const ctx = context(["chartTicks", "offsetSeconds", "zoneSet", "unixDate", "fmtDay", "fmtClock", "shifted", "pad"], { status: { timezone: "America/New_York", utc_offset_seconds: -4 * 3600 } });
+  vm.runInContext("var CHAR_W = 6.6;" + pageVar("TICK_STEPS") + pageVar("TICK_LABEL_W"), ctx);
+  // New York on 2026-11-01: 01:59:59 EDT is followed by 01:00 EST
+  // (06:00Z). From the first 01:55 to the second.
+  let ticks = ctx.chartTicks({ from: Date.UTC(2026, 10, 1, 5, 55) / 1000, to: Date.UTC(2026, 10, 1, 6, 55) / 1000, plotW: 950 });
+  assert.deepEqual(plain(ticks.list.map(ticks.label)), ["01:00", "01:10", "01:20", "01:30", "01:40", "01:50"]);
+  assert.equal(ticks.list[0], Date.UTC(2026, 10, 1, 6, 0) / 1000);
+  // Ten minutes earlier: the first 01:50, then the hour again.
+  ticks = ctx.chartTicks({ from: Date.UTC(2026, 10, 1, 5, 45) / 1000, to: Date.UTC(2026, 10, 1, 6, 45) / 1000, plotW: 950 });
+  assert.deepEqual(plain(ticks.list.map(ticks.label)), ["01:50", "01:00", "01:10", "01:20", "01:30", "01:40"]);
+  assert.deepEqual(plain(ticks.list.map((t) => t - ticks.list[0])), [0, 600, 1200, 1800, 2400, 3000]);
+  // Hour ticks across the night: 01:00 twice.
+  ticks = ctx.chartTicks({ from: Date.UTC(2026, 10, 1, 4) / 1000, to: Date.UTC(2026, 10, 1, 9) / 1000, plotW: 950 });
+  assert.deepEqual(plain(ticks.list.map(ticks.label)), ["00:00", "01:00", "01:00", "02:00", "03:00", "04:00"]);
+  // The 4-day chart over the change keeps one tick each midnight.
+  const to = Date.UTC(2026, 10, 3, 17) / 1000;
+  ticks = ctx.chartTicks({ from: to - 4 * 86400, to, plotW: 900 });
+  assert.deepEqual(plain(ticks.list.map(ticks.label)), ["10/31", "11/01", "11/02", "11/03"]);
+});
+
+test("a history request sent before the cache is dropped stays out of it", async () => {
+  const calls = [];
+  const api = (method, url) => new Promise((resolve) => calls.push({ url, resolve }));
+  const ctx = context(["fetchHistory", "historyKey", "bareGroups", "noteBareGroups", "hiddenGroups", "groupHidden"], {
+    rawConfig: {}, historyCache: {}, historyPending: {}, historySeq: 0, historyGen: 0, lastBare: null, API: "/api", api,
+  });
+  const claude = (unread) => ({ provider: "claude", groups: [{ key: "claude:3:claude:main", source_label: "Claude", unread, windows: unread ? [] : [{ kind: "5h" }, { kind: "7d" }] }] });
+  ctx.status = { config: {}, accounts: [claude(false)] };
+  ctx.noteBareGroups();
+  // The 5h prefetch goes out while the account can be read.
+  const old = ctx.fetchHistory("5h", "12h");
+  // Magpie can no longer read the account: the cache is dropped.
+  ctx.status = { config: {}, accounts: [claude(true)] };
+  assert.equal(ctx.noteBareGroups(), true);
+  // Switching to 5h does not join the old request.
+  const fresh = ctx.fetchHistory("5h", "12h");
+  assert.equal(calls.length, 2);
+  calls[0].resolve({ series: [] });
+  await old;
+  assert.deepEqual(Object.keys(ctx.historyCache), []);
+  calls[1].resolve({ series: [{ group: "claude:3:claude:main" }] });
+  assert.equal((await fresh).series.length, 1);
+  assert.equal(ctx.historyCache["5h|12h"].data.series.length, 1);
 });

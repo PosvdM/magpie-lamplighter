@@ -224,14 +224,16 @@ func (a *Alerts) buildChangeMessage(g Group, changes []change, now time.Time) Me
 		}
 		parts = append(parts, text)
 	}
-	// Yellow for the first threshold, red from the second one down; the
-	// page colors quota the same way. ⚠️ is kept for errors.
+	// By the worst window: yellow for the first threshold, orange for the
+	// second, red for the third and for an empty window. The page splits
+	// its medium and low quota colors at the second threshold too. ⚠️ is
+	// kept for errors.
 	prefix, level := "🟡", LevelActive
-	if worst.to != SeverityNotice {
-		prefix = "🔴"
-	}
-	if worst.to == SeverityCritical || worst.to == SeverityExhausted {
-		level = LevelTimeSensitive
+	switch worst.to {
+	case SeverityLow:
+		prefix = "🟠"
+	case SeverityCritical, SeverityExhausted:
+		prefix, level = "🔴", LevelTimeSensitive
 	}
 	return Message{
 		Kind:  KindQuota,

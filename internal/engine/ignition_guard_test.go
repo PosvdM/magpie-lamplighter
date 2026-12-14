@@ -70,7 +70,7 @@ func TestAutomaticIgnitionRechecksSettingsBeforeEachRequest(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+			c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 			h := twoTargetHost(c)
 			e, _ := newTestEngine(t, h, c)
 			ctx := context.Background()
@@ -117,7 +117,7 @@ func TestManualIgnitionIgnoresIgnitionEnabled(t *testing.T) {
 	old := confirmDelays
 	confirmDelays = []time.Duration{time.Millisecond}
 	defer func() { confirmDelays = old }()
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, pinUnservedErr)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -168,7 +168,7 @@ func TestKeptReadingFromBeforeIgnitionDoesNotConfirm(t *testing.T) {
 		{"read after", 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+			c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 			h := claudeIgnitionHost(c, nil)
 			h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 				return host.ModelResponse{StatusCode: 200, Header: http.Header{}}, nil
@@ -198,7 +198,7 @@ func TestKeptRollingPlaceholderDoesNotConfirm(t *testing.T) {
 	old := confirmDelays
 	confirmDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
 	defer func() { confirmDelays = old }()
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
@@ -231,7 +231,7 @@ func TestKeptRollingPlaceholderDoesNotConfirm(t *testing.T) {
 // A reading after the ignition that still carries the reset of the window
 // the ignition was meant to replace does not confirm it.
 func TestConfirmationKeepsTheResetBeforeIgnition(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	e, _ := newTestEngine(t, standardHost(c), c)
 	e.poll(context.Background(), e.config(), c.t, "", false)
 	chosen := claudeTarget(t, e)
@@ -272,7 +272,7 @@ func TestConfirmationKeepsTheResetBeforeIgnition(t *testing.T) {
 // magpie_warmup uses the targets of automatic ignition: an account with
 // only a weekly window is not ignited, so it is not listed.
 func TestMagpieWarmupNeedsAFiveHourWindow(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	base := standardHost(c)
 	next := base.http
 	base.http = func(req httpRequest) httpResponse {
@@ -298,7 +298,7 @@ func TestMagpieWarmupNeedsAFiveHourWindow(t *testing.T) {
 // Only the Magpie providers whose credentials can be read are monitored:
 // Magpie's own antigravity accounts are left out, agy-cli ones are kept.
 func TestLoadCredsTakesKnownHostProvidersOnly(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.auths = append(h.auths,
 		authEntry{AuthIndex: "antigravity/x", Provider: "antigravity"},

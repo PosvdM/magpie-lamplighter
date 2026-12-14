@@ -353,6 +353,9 @@ type GroupStatus struct {
 	Label       string         `json:"label"`
 	SourceLabel string         `json:"source_label"`
 	Windows     []WindowStatus `json:"windows"`
+	// Unread is set for a group kept without windows while Magpie cannot
+	// read the account (GroupView unread); see AccountStatus Unread.
+	Unread bool `json:"unread,omitempty"`
 }
 
 // AccountStatus is one credential on the status page.
@@ -375,6 +378,12 @@ type AccountStatus struct {
 	// neither read nor refreshed; the page shows why in place of its
 	// quota.
 	UsageWithheld bool `json:"usage_withheld,omitempty"`
+	// Unread is set while the account's groups are kept without windows
+	// because Magpie cannot read it (keepUnreadGroups): "sign_in" when
+	// Magpie says it has to be signed in again, otherwise "unreadable".
+	// UnreadReason is Magpie's reason.
+	Unread       string `json:"unread,omitempty"`
+	UnreadReason string `json:"unread_reason,omitempty"`
 	// ReadWhenAsked is set for an account Magpie reads only when asked
 	// (Cred.askedOnly): its windows are Magpie's last reading, with
 	// WindowStatus ReadAt, and only a refresh of the account on the page
@@ -428,6 +437,11 @@ type Status struct {
 	// settings, and GroupOrder the display order of quota groups.
 	Providers  []ProviderInfo `json:"providers"`
 	GroupOrder []string       `json:"group_order"`
+	// starts is, per quota group, whether the start of its 5-hour window
+	// is known and whether it has not started (startStates), taken with
+	// the rest under the same lock, so that list_quotas reads one
+	// snapshot.
+	starts map[string][2]bool
 }
 
 // ProviderInfo describes a provider for the settings page.
@@ -632,6 +646,7 @@ func (e *Engine) Status() Status {
 			ReadWhenAsked:     cred.askedOnly(),
 			UsageNotRead:      cred.askedOnly() && e.keptNotRead[cred.AuthIndex],
 		}
+		account.Unread, account.UnreadReason = e.unreadOfLocked(cred.AuthIndex)
 		plan := providers.PlanOf(cred.Provider, e.plans[cred.AuthIndex])
 		account.Plan, account.DefaultWeight = plan.Name, plan.Weight
 		var groups []*GroupView
@@ -647,7 +662,11 @@ func (e *Engine) Status() Status {
 			return groups[i].Key < groups[j].Key
 		})
 		for _, group := range groups {
-			gs := GroupStatus{Key: group.Key, Label: group.Label, SourceLabel: group.SourceLabel}
+			gs := GroupStatus{Key: group.Key, Label: group.Label, SourceLabel: group.SourceLabel, Unread: group.unread}
+			// The 5-hour window of an agy-cli account that is a placeholder
+			// shows without its made-up reset (GroupView placeholder,
+			// which the loop sets: Status reads no e.state).
+			placeholder := group.placeholder
 			for _, w := range group.Windows {
 				ws := WindowStatus{
 					ID:            w.ID,
@@ -659,6 +678,9 @@ func (e *Engine) Status() Status {
 					Reset:         w.Reset,
 					Source:        string(w.Source),
 					ObservedAt:    w.ObservedAt,
+				}
+				if placeholder && quota.IsFiveHour(w.Window) {
+					ws.Reset = time.Time{}
 				}
 				if account.ReadWhenAsked {
 					ws.ReadAt = w.MagpieReadAt
@@ -682,7 +704,28 @@ func (e *Engine) Status() Status {
 		status.Events = []Event{}
 	}
 	redactStatus(&status)
+	status.starts = e.startStatesLocked()
 	return status
+}
+
+// startStatesLocked returns, per quota group, whether the start of its
+// 5-hour window is known and whether it has not started. The caller
+// holds mu.
+func (e *Engine) startStatesLocked() map[string][2]bool {
+	out := make(map[string][2]bool, len(e.groups))
+	for key, g := range e.groups {
+		out[key] = [2]bool{g.startKnown, g.rolling}
+		// That an agy-cli window has not started is known (GroupView
+		// unstarted, which the loop sets: readers read no e.state); a
+		// placeholder read before the last success tells nothing.
+		switch {
+		case g.unstarted:
+			out[key] = [2]bool{true, true}
+		case g.placeholder:
+			out[key] = [2]bool{false, false}
+		}
+	}
+	return out
 }
 
 // Series is the history of one window.
@@ -805,8 +848,10 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	dataDir := e.dataDir
 	labels := map[string]GroupView{}
 	withheld := map[string]bool{}
+	unread := map[string]bool{}
 	for key, group := range e.groups {
 		withheld[key] = group.withheld
+		unread[key] = group.unread
 		labels[key] = GroupView{Key: key, Provider: group.Provider, AuthIndex: group.AuthIndex, SourceLabel: group.SourceLabel, Label: group.Label, Windows: append([]WindowView(nil), group.Windows...)}
 	}
 	e.mu.Unlock()
@@ -844,6 +889,43 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	resetEvents := map[string][][2]int64{}
 	knownReset := window.KnownReset
 	previousReset := map[string]int64{}
+	// newSeries starts the series of record's window, with the sample
+	// before the span as its first point.
+	newSeries := func(record store.Record) *Series {
+		key := record.Group + "|" + record.Window
+		// Windows no longer reported are known by their ID.
+		kind := quota.Kind(quota.Window{ID: record.Window})
+		if kind == "" {
+			kind = providers.WindowKind(record.Window)
+		}
+		s := &Series{Group: record.Group, Window: record.Window, WindowLabel: record.Window, Kind: kind, Points: [][3]float64{}}
+		if label := providers.WindowLabel(record.Window); label != "" {
+			s.WindowLabel = quota.ShortLabel(label)
+		} else if kind != "" {
+			s.WindowLabel = kind
+		}
+		if group, ok := labels[record.Group]; ok {
+			s.Label = group.Label
+			s.SourceLabel = group.SourceLabel
+			s.Provider = group.Provider
+			s.AuthIndex = group.AuthIndex
+			for _, w := range group.Windows {
+				if w.ID == record.Window {
+					s.WindowLabel = quota.ShortLabel(w.Label)
+					s.Kind = quota.Kind(w.Window)
+				}
+			}
+		} else {
+			s.Label = record.Group
+			s.SourceLabel = record.Group
+		}
+		if lead, ok := before[key]; ok {
+			s.Points = append(s.Points, lead)
+		}
+		series[key] = s
+		order = append(order, key)
+		return s
+	}
 	visit := func(record store.Record) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -891,35 +973,7 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		}
 		s, ok := series[key]
 		if !ok {
-			// Windows no longer reported are known by their ID.
-			kind := quota.Kind(quota.Window{ID: record.Window})
-			if kind == "" {
-				kind = providers.WindowKind(record.Window)
-			}
-			s = &Series{Group: record.Group, Window: record.Window, WindowLabel: record.Window, Kind: kind}
-			if kind != "" {
-				s.WindowLabel = kind
-			}
-			if group, ok := labels[record.Group]; ok {
-				s.Label = group.Label
-				s.SourceLabel = group.SourceLabel
-				s.Provider = group.Provider
-				s.AuthIndex = group.AuthIndex
-				for _, w := range group.Windows {
-					if w.ID == record.Window {
-						s.WindowLabel = quota.ShortLabel(w.Label)
-						s.Kind = quota.Kind(w.Window)
-					}
-				}
-			} else {
-				s.Label = record.Group
-				s.SourceLabel = record.Group
-			}
-			if lead, ok := before[key]; ok {
-				s.Points = append(s.Points, lead)
-			}
-			series[key] = s
-			order = append(order, key)
+			s = newSeries(record)
 		}
 		// The sample before the span stays its own point.
 		if resp.Bucket > 0 && len(s.Points) > 0 {
@@ -941,6 +995,23 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	for _, record := range records {
 		if err := visit(record); err != nil {
 			return resp, err
+		}
+	}
+	if !bounded {
+		// A group kept without windows while Magpie cannot read the
+		// account keeps its rows in the chart, in its label's total, also
+		// when no sample of it falls in the span: each window it has in
+		// the history gets a series, whose only point is the sample
+		// before the span within historyLead, or none.
+		var keys []string
+		for key, record := range window.Before {
+			if series[key] == nil && record.Kind == "s" && unread[record.Group] {
+				keys = append(keys, key)
+			}
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			newSeries(window.Before[key])
 		}
 	}
 	filter := kind == quota.KindFiveHour || kind == quota.KindSevenDay
