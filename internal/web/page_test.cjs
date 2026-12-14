@@ -3344,7 +3344,7 @@ test("a saved window that only the history still has is restored once its histor
         return { from, series: answer === "samples" ? [{ kind: saved, points: [[now - 600, 50]] }] : [] };
       },
     });
-    for (const name of ["windowKinds", "recentSamples", "hiddenGroups", "groupHidden", "windowKind", "historyKey", "fetchHistory", "renderWindowButtons"]) {
+    for (const name of ["windowKinds", "bareGroups", "recentSamples", "hiddenGroups", "groupHidden", "windowKind", "historyKey", "fetchHistory", "renderWindowButtons"]) {
       vm.runInContext(source.match(new RegExp("  function " + name + "\\([^]*?\\n  }"))[0], ctx);
     }
     const restored = ctx.restoreChartState({ remember_chart_filters: true, chart_view: { window: saved, sort: "low", ranges: { "7d": "15d", "5h": "12h" } } });
@@ -4140,9 +4140,9 @@ test("a hidden quota group has no chart rows, total or table rows, also from his
     { auth_index: "3", provider: "claude", groups: [{ key: "claude:3:claude", label: "Claude", source_label: "Claude", windows: win(40) }] },
   ], group_order: [] };
   const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden",
-    "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "findRow", "windowKinds", "recentSamples", "historyKey"], {
+    "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "findRow", "windowKinds", "recentSamples", "historyKey", "bareGroups", "noteBareGroups"], {
     status, providerTitle: (id) => ({ antigravity: "Antigravity" })[id] || id, rawConfig: {}, chartSort: "low", historyWindow: "5h", RESET_JUMP: 5,
-    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], historyCache: {}, chartWindow: "5h", range: "6h", rangeFor: () => "6h",
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], historyCache: {}, chartWindow: "5h", range: "6h", rangeFor: () => "6h", lastBare: null,
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
   const series = (s, value) => ({ ...s, window: "five-hour", window_label: "5h", kind: "5h", points: [[now - 600, value], [now, value]], resets: [] });
@@ -4191,10 +4191,10 @@ test("a hidden quota group has no chart rows, total or table rows, also from his
   ctx.historyCache = {};
   assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
   // A group kept without windows while Magpie cannot read the account
-  // keeps the kinds of its history: with only a 7-day window reported and
-  // its 5-hour samples before the range, 5h is still offered, before its
-  // history is loaded and once it is, with the series the history gives
-  // the group. A loaded history without a series of the group does not.
+  // keeps both tabs: with only a 7-day window reported and its 5-hour
+  // samples before the range, 5h is still offered, before its history is
+  // loaded and once it is, whatever the history cached, also an empty one
+  // prefetched while the group could be read.
   ctx.status = { config: {}, accounts: [
     { provider: "claude", groups: [
       { key: "claude:3:claude:main", source_label: "Claude", unread: true, windows: [] },
@@ -4210,7 +4210,9 @@ test("a hidden quota group has no chart rows, total or table rows, also from his
   ] } };
   assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
   ctx.historyCache[ctx.historyKey("5h", "6h")] = { data: { from, series: [] } };
-  assert.deepEqual(plain(ctx.windowKinds()), ["7d"]);
+  assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
+  ctx.historyCache[ctx.historyKey("7d", "6h")] = { data: { from, series: [] } };
+  assert.deepEqual(plain(ctx.windowKinds()), ["5h", "7d"]);
   // A group of an account whose usage Magpie withholds is none of them.
   ctx.status.accounts = ctx.status.accounts.slice(1);
   ctx.historyCache = {};
@@ -4297,7 +4299,7 @@ function hiddenChartContext() {
   ctx.$ = (id) => id === "settings" ? { elements: state.form } : (nodes[id] = nodes[id] || node("div", { id }));
   for (const name of ["drawChart", "renderOverview", "renderDetail", "renderChartTable", "svgText", "svgSensitive", "maskedNodes", "hasSecret", "accountSecrets",
     "accountAlias", "findRow", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden", "sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName",
-    "groupTitle", "windowKind", "historyKey", "recentSamples", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "counted", "ended"]) {
+    "groupTitle", "windowKind", "historyKey", "recentSamples", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "counted", "ended", "bareGroups"]) {
     vm.runInContext(source.match(new RegExp("  function " + name + "\\([^]*?\\n  }"))[0], ctx);
   }
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
@@ -4853,4 +4855,25 @@ test("an account row has a refresh button for an account Magpie reads only when 
   assert.deepEqual(actions, [["api/refresh", { auth_index: "agy-cli/1" }, "refreshed: Antigravity"]]);
   ctx.showAccountRefresh(refresh, { auth_index: "codex/1" });
   assert.equal(refresh.hidden, true);
+});
+
+test("a group that loses its windows drops the cached histories", () => {
+  const ctx = context(["bareGroups", "noteBareGroups", "hiddenGroups", "groupHidden"], { rawConfig: {}, historyCache: {}, lastBare: null });
+  const claude = (unread) => ({ provider: "claude", groups: [{ key: "claude:3:claude:main", source_label: "Claude", unread, windows: unread ? [] : [{ kind: "5h" }, { kind: "7d" }] }] });
+  ctx.status = { config: {}, accounts: [claude(false)] };
+  assert.equal(ctx.noteBareGroups(), false);
+  ctx.historyCache["5h|12h"] = { data: { series: [] } };
+  ctx.status = { config: {}, accounts: [claude(false)] };
+  assert.equal(ctx.noteBareGroups(), false);
+  assert.equal(Object.keys(ctx.historyCache).length, 1);
+  // Magpie can no longer read the account.
+  ctx.status = { config: {}, accounts: [claude(true)] };
+  assert.equal(ctx.noteBareGroups(), true);
+  assert.deepEqual(Object.keys(ctx.historyCache), []);
+  // Still unread: kept.
+  ctx.historyCache["5h|12h"] = { data: { series: [] } };
+  assert.equal(ctx.noteBareGroups(), false);
+  assert.equal(Object.keys(ctx.historyCache).length, 1);
+  // The renders load the chart again with the cache dropped.
+  assert.match(source.match(/var dropped = noteBareGroups\(\);\n\s*if \(\(renderWindowButtons\(\) \|\| dropped\) && \(history \|\| historyLoading\)\) loadHistory\(dropped\);/)[0], /loadHistory\(dropped\)/);
 });

@@ -2387,8 +2387,11 @@
     // Accounts can report quota groups the checkboxes do not list yet.
     if (settingsFilled) renderAllShownGroups(effectiveConfig(), document.activeElement);
     renderServiceText();
-    // Before the first load starts, start() loads the chosen window.
-    if (renderWindowButtons() && (history || historyLoading)) loadHistory();
+    // Before the first load starts, start() loads the chosen window. A
+    // group that lost its windows drops the cached histories, and the
+    // chart is loaded again.
+    var dropped = noteBareGroups();
+    if ((renderWindowButtons() || dropped) && (history || historyLoading)) loadHistory(dropped);
     renderAccounts();
     renderTargets();
     renderEvents();
@@ -2693,10 +2696,9 @@
   // the history of that kind is not loaded, or when it has a series of the
   // group. An account whose usage Magpie withholds has no history.
   function windowKinds() {
-    var seen = {}, known = false, hidden = hiddenGroups(), bare = {};
+    var seen = {}, known = false, hidden = hiddenGroups();
     (status.accounts || []).forEach(function (a) {
       (a.groups || []).forEach(function (g) {
-        if (!(g.windows || []).length && g.key && !a.usage_withheld && !groupHidden(hidden, a.provider, g.source_label)) bare[g.key] = true;
         (g.windows || []).forEach(function (w) {
           if (!w.kind) return;
           known = true;
@@ -2704,19 +2706,46 @@
         });
       });
     });
+    // A group without windows, as while Magpie cannot read the account,
+    // keeps both tabs, whatever a cached or prefetched history holds: its
+    // rows wait for a reading in either.
+    if (Object.keys(bareGroups()).length) return ["5h", "7d"];
     ["5h", "7d"].forEach(function (kind) {
       var cached = historyCache[historyKey(kind, kind === chartWindow ? range : rangeFor(kind))];
       if (seen[kind]) return;
-      if (Object.keys(bare).length && (!cached || (cached.data.series || []).some(function (s) { return windowKind(s) === kind && bare[s.group]; }))) {
-        seen[kind] = known = true;
-        return;
-      }
       if (!cached) return;
       if (recentSamples(cached.data, kind, hidden)) seen[kind] = true;
       else if (recentSamples(cached.data, kind, {})) known = true;
     });
     var kinds = ["5h", "7d"].filter(function (k) { return seen[k]; });
     return kinds.length || known ? kinds : ["5h", "7d"];
+  }
+
+  // The keys of the quota groups shown that have no windows, such as one
+  // kept while Magpie cannot read the account or an agy-cli account Magpie
+  // has not read; not those of an account whose usage Magpie withholds,
+  // which never have any.
+  function bareGroups() {
+    var bare = {}, hidden = hiddenGroups();
+    (status.accounts || []).forEach(function (a) {
+      (a.groups || []).forEach(function (g) {
+        if (!(g.windows || []).length && g.key && !a.usage_withheld && !groupHidden(hidden, a.provider, g.source_label)) bare[g.key] = true;
+      });
+    });
+    return bare;
+  }
+
+  // Notes the groups without windows of the status (bareGroups) and
+  // returns true when one has lost its windows since the last status: the
+  // cached histories, as one prefetched while the group could be read,
+  // lack the series the history gives such a group, and are dropped.
+  var lastBare = null;
+  function noteBareGroups() {
+    var bare = bareGroups(), lost = lastBare !== null && Object.keys(bare).some(function (key) { return !lastBare[key]; });
+    lastBare = bare;
+    if (!lost) return false;
+    historyCache = {};
+    return true;
   }
 
   // Whether data has a sample in its range of a window of kind, leaving out
