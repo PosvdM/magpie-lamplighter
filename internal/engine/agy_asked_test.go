@@ -1541,3 +1541,38 @@ func TestAgyPlaceholderNeedsAFullWindowJustRead(t *testing.T) {
 		t.Fatalf("placeholder within the slack: %+v", v)
 	}
 }
+
+// The reset of agy's placeholder of a 5-hour window that has not started
+// is 5 hours after the reading, no reset at all: no reminder comes before
+// it. A window that runs gets its reminder.
+func TestAgyPlaceholderHasNoResetReminder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		remaining float64
+		want      int
+	}{
+		{"placeholder", 100, 0},
+		{"running window", 40, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := time.Date(2026, 12, 14, 8, 27, 6, 0, time.UTC)
+			c := &clock{t: read.Add(time.Minute)}
+			h, e := agyHost(t, c)
+			sender := &fakeSender{}
+			e.alerts.Sender = sender
+			cfg := e.config()
+			cfg.Ignition.Enabled = false
+			cfg.ResetReminder = config.WindowModes{FiveHour: config.ReminderAll}
+			e.Configure(cfg, nil)
+			e.alerts.Cfg = e.config()
+			ctx := context.Background()
+			setKept(h, agyFiveHour(read, tc.remaining, read.Add(quota.FiveHours)))
+			e.pollKept(ctx)
+			c.t = read.Add(quota.FiveHours - 50*time.Minute)
+			e.pollKept(ctx)
+			if got := len(messagesOf(sender, notify.KindReminder)); got != tc.want {
+				t.Fatalf("%d reminders, want %d: %+v", got, tc.want, sender.sent)
+			}
+		})
+	}
+}
