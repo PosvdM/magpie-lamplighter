@@ -294,6 +294,10 @@ type quotaGroupDTO struct {
 	Accounts []quotaAccountDTO `json:"accounts"`
 	Totals   []*aggregateDTO   `json:"totals"`
 	byWindow map[string]*aggregateDTO
+	// byAccount holds the index in Accounts of each account's entry, by
+	// auth index, and next its earliest next ignition.
+	byAccount map[string]int
+	next      map[string]time.Time
 }
 
 func (b *MCPBackend) list(args map[string]string) (any, error) {
@@ -367,12 +371,27 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 			key := a.Provider + "|" + g.SourceLabel
 			group := byGroup[key]
 			if group == nil {
-				group = &quotaGroupDTO{Provider: a.Provider, Group: g.SourceLabel, Totals: []*aggregateDTO{}, byWindow: map[string]*aggregateDTO{}}
+				group = &quotaGroupDTO{Provider: a.Provider, Group: g.SourceLabel, Totals: []*aggregateDTO{}, byWindow: map[string]*aggregateDTO{},
+					byAccount: map[string]int{}, next: map[string]time.Time{}}
 				byGroup[key] = group
 				groups = append(groups, group)
 			}
-			queryErr := safeQueryError(a)
-			account := quotaAccountDTO{Account: label, Plan: a.Plan, Weight: weight, CredentialInvalid: credentialInvalid(a), Suspended: a.CredentialProblem == failure.ReasonSuspended, Error: queryErr, NextIgnition: describeTime(targets[g.Key].NextDue, s.Now), Windows: []quotaWindowDTO{}}
+			// Groups of one account with the same source label, such as
+			// Claude's main group and its Opus and Sonnet groups, make one
+			// entry: their windows, the earliest next ignition, and
+			// quota_unreadable when one of them is kept without windows.
+			index, ok := group.byAccount[a.AuthIndex]
+			if !ok {
+				index = len(group.Accounts)
+				group.byAccount[a.AuthIndex] = index
+				group.Accounts = append(group.Accounts, quotaAccountDTO{Account: label, Plan: a.Plan, Weight: weight, CredentialInvalid: credentialInvalid(a),
+					Suspended: a.CredentialProblem == failure.ReasonSuspended, Error: safeQueryError(a), Windows: []quotaWindowDTO{}})
+			}
+			account := &group.Accounts[index]
+			if due := targets[g.Key].NextDue; !due.IsZero() && (group.next[a.AuthIndex].IsZero() || due.Before(group.next[a.AuthIndex])) {
+				group.next[a.AuthIndex] = due
+				account.NextIgnition = describeTime(due, s.Now)
+			}
 			if g.Unread {
 				account.Unreadable, account.UnreadableReason = true, a.UnreadReason
 			}
@@ -407,7 +426,6 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 					}
 				}
 			}
-			group.Accounts = append(group.Accounts, account)
 		}
 		if !hasWindows {
 			row := map[string]any{"account": label, "provider": a.Provider, "plan": a.Plan, "weight": weight, "credential_invalid": credentialInvalid(a), "account_suspended": a.CredentialProblem == failure.ReasonSuspended, "recent_error": safeQueryError(a)}

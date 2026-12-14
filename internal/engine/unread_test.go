@@ -521,3 +521,57 @@ func TestUnreadGroupsKeepTheirHistorySeries(t *testing.T) {
 		t.Fatalf("history %s", raw)
 	}
 }
+
+// list_quotas lists an account once in a quota pool that several of its
+// groups share, such as Claude's main, Opus and Sonnet groups: one entry
+// with all their windows, the main group's next ignition, and, while
+// Magpie cannot read the account, one entry without windows.
+func TestListQuotasListsAnAccountOncePerPool(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
+	card := claudeCard("3", c.t, c.t.Add(5*time.Hour), 40)
+	for _, id := range []string{"seven-day-opus", "seven-day-sonnet"} {
+		card.Groups = append(card.Groups, quota.RawGroup{Key: "claude:" + id, SourceLabel: "Claude", Windows: []quota.Window{
+			{ID: id, Label: providers.WindowLabel(id), Remaining: 60, Reset: c.t.Add(48 * time.Hour), Period: quota.SevenDays}}})
+	}
+	e, h, _ := newKeptClaudeEngine(t, c, card)
+	ctx := context.Background()
+	e.poll(ctx, e.config(), c.t, "", false)
+	e.refreshTargets(e.config())
+	list := func() []map[string]json.RawMessage {
+		t.Helper()
+		e.running, e.lastPoll = true, c.t
+		out, err := NewMCPBackend(e).CallTool(ctx, "list_quotas", map[string]string{"provider": "claude"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(out)
+		var l struct {
+			Groups []struct {
+				Group    string                       `json:"group"`
+				Accounts []map[string]json.RawMessage `json:"accounts"`
+			} `json:"groups"`
+		}
+		if err := json.Unmarshal(raw, &l); err != nil || len(l.Groups) != 1 || l.Groups[0].Group != "Claude" {
+			t.Fatalf("list %s", raw)
+		}
+		return l.Groups[0].Accounts
+	}
+	accounts := list()
+	if len(accounts) != 1 {
+		t.Fatalf("accounts %v", accounts)
+	}
+	var windows []struct {
+		ID string `json:"id"`
+	}
+	json.Unmarshal(accounts[0]["windows"], &windows)
+	if len(windows) != 4 || string(accounts[0]["next_ignition"]) == "null" {
+		t.Fatalf("account %v", accounts[0])
+	}
+
+	h.kept = []host.KeptQuota{{Pin: "3", Unreadable: true, Reason: "Claude Code's /usage failed"}}
+	c.add(time.Minute)
+	e.pollKept(ctx)
+	if accounts = list(); len(accounts) != 1 || string(accounts[0]["windows"]) != "[]" || string(accounts[0]["quota_unreadable"]) != "true" {
+		t.Fatalf("accounts %v", accounts)
+	}
+}
