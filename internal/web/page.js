@@ -3279,15 +3279,24 @@
     // The ticks fall on the local clock (wall seconds): every day's
     // midnight, or the same clock times, also across a daylight saving
     // change, which makes a day 23 or 25 hours long. A time the change
-    // skips has no tick; a repeated one, one.
-    var list = [], wallOf = function (t) { return t + offsetSeconds(unixDate(t)); };
-    for (var wall = Math.ceil(wallOf(g.from) / step) * step; ; wall += step) {
-      var guess = wall - offsetSeconds(unixDate(wall - offsetSeconds(unixDate(g.from))));
-      var t = wall - offsetSeconds(unixDate(guess));
-      if (t > g.to) break;
-      if (t < g.from || wallOf(t) !== wall || (list.length && t <= list[list.length - 1])) continue;
-      list.push(t);
-    }
+    // skips has no tick; one it repeats has a tick each time it comes,
+    // as the hour after a change back, whose clock times start over
+    // (New York on 2026-11-01: 01:50 EDT, then 01:00 EST). Each offset
+    // the range has (sampled at its ends and in between, so that two
+    // changes within a long range count too) gives the clock times that
+    // fall under it.
+    var offsets = {}, sample = Math.max(3600, span / 48);
+    for (var at = g.from; at < g.to; at += sample) offsets[offsetSeconds(unixDate(at))] = true;
+    offsets[offsetSeconds(unixDate(g.to))] = true;
+    var list = [];
+    Object.keys(offsets).forEach(function (key) {
+      var offset = Number(key);
+      for (var wall = Math.ceil((g.from + offset) / step) * step; wall - offset <= g.to; wall += step) {
+        var t = wall - offset;
+        if (t >= g.from && offsetSeconds(unixDate(t)) === offset) list.push(t);
+      }
+    });
+    list = list.sort(function (a, b) { return a - b; }).filter(function (t, i, all) { return i === 0 || t !== all[i - 1]; });
     return { list: list, label: function (t) { return span <= 2 * 86400 ? fmtClock(unixDate(t)) : fmtDay(unixDate(t)); } };
   }
 

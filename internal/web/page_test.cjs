@@ -4896,6 +4896,27 @@ test("the day ticks of the chart follow the local calendar across a daylight sav
   assert.deepEqual(plain(hours.list.map(hours.label)), ["00:00", "01:00", "03:00", "04:00", "05:00"]);
 });
 
+test("the ticks of the chart cover the hour a change back repeats", () => {
+  const ctx = context(["chartTicks", "offsetSeconds", "zoneSet", "unixDate", "fmtDay", "fmtClock", "shifted", "pad"], { status: { timezone: "America/New_York", utc_offset_seconds: -4 * 3600 } });
+  vm.runInContext("var CHAR_W = 6.6;" + pageVar("TICK_STEPS") + pageVar("TICK_LABEL_W"), ctx);
+  // New York on 2026-11-01: 01:59:59 EDT is followed by 01:00 EST
+  // (06:00Z). From the first 01:55 to the second.
+  let ticks = ctx.chartTicks({ from: Date.UTC(2026, 10, 1, 5, 55) / 1000, to: Date.UTC(2026, 10, 1, 6, 55) / 1000, plotW: 950 });
+  assert.deepEqual(plain(ticks.list.map(ticks.label)), ["01:00", "01:10", "01:20", "01:30", "01:40", "01:50"]);
+  assert.equal(ticks.list[0], Date.UTC(2026, 10, 1, 6, 0) / 1000);
+  // Ten minutes earlier: the first 01:50, then the hour again.
+  ticks = ctx.chartTicks({ from: Date.UTC(2026, 10, 1, 5, 45) / 1000, to: Date.UTC(2026, 10, 1, 6, 45) / 1000, plotW: 950 });
+  assert.deepEqual(plain(ticks.list.map(ticks.label)), ["01:50", "01:00", "01:10", "01:20", "01:30", "01:40"]);
+  assert.deepEqual(plain(ticks.list.map((t) => t - ticks.list[0])), [0, 600, 1200, 1800, 2400, 3000]);
+  // Hour ticks across the night: 01:00 twice.
+  ticks = ctx.chartTicks({ from: Date.UTC(2026, 10, 1, 4) / 1000, to: Date.UTC(2026, 10, 1, 9) / 1000, plotW: 950 });
+  assert.deepEqual(plain(ticks.list.map(ticks.label)), ["00:00", "01:00", "01:00", "02:00", "03:00", "04:00"]);
+  // The 4-day chart over the change keeps one tick each midnight.
+  const to = Date.UTC(2026, 10, 3, 17) / 1000;
+  ticks = ctx.chartTicks({ from: to - 4 * 86400, to, plotW: 900 });
+  assert.deepEqual(plain(ticks.list.map(ticks.label)), ["10/31", "11/01", "11/02", "11/03"]);
+});
+
 test("a history request sent before the cache is dropped stays out of it", async () => {
   const calls = [];
   const api = (method, url) => new Promise((resolve) => calls.push({ url, resolve }));
