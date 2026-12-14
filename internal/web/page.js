@@ -338,7 +338,7 @@
       ev_ignite: "点火成功", ev_ignite_manual: "手动点火", ev_ignite_failed: "点火失败", ev_ignite_paused: "点火暂停", ev_model_refused: "模型被拒",
       ev_plan_change: "套餐变化", ev_notify: "已推送", ev_notify_failed: "推送失败", ev_codex_reset: "重置信号", ev_error: "错误",
       ev_ignited: "{0} · 下次重置 {1}",
-      ev_retry: "{0}后重试：{1}", ev_retry_cooldown: "冷却结束，{0}后重试：{1}",
+      ev_retry: "{0}后重试：{1}", ev_retry_cooldown: "冷却结束，{0}后重试：{1}", ev_retry_slot: "下一个点火时刻 {0} 重试：{1}",
       ev_seconds: "{0} 秒", ev_minutes: "{0} 分钟",
       ev_paused: "暂停到 {0}：{1}",
       ev_paused_auth: "暂停，等待更新凭证：{0}", ev_paused_suspended: "暂停，账号已停用：{0}",
@@ -549,7 +549,7 @@
       ev_ignite: "Ignited", ev_ignite_manual: "Manual ignition", ev_ignite_failed: "Ignition failed", ev_ignite_paused: "Ignition paused", ev_model_refused: "Model refused",
       ev_plan_change: "Plan changed", ev_notify: "Notified", ev_notify_failed: "Notification failed", ev_codex_reset: "Reset signal", ev_error: "Error",
       ev_ignited: "{0} · next reset {1}",
-      ev_retry: "Retrying in {0}: {1}", ev_retry_cooldown: "Retrying when the cooldown ends, in {0}: {1}",
+      ev_retry: "Retrying in {0}: {1}", ev_retry_cooldown: "Retrying when the cooldown ends, in {0}: {1}", ev_retry_slot: "Retrying at the next ignition time, {0}: {1}",
       ev_seconds: "{0} s", ev_minutes: "{0} min",
       ev_paused: "Paused until {0}: {1}",
       ev_paused_auth: "Paused until the credential is updated: {0}", ev_paused_suspended: "Paused, account suspended: {0}",
@@ -2123,8 +2123,13 @@
           view.tip = p.error || view.detail;
           break;
         }
-        view.detail = translate(p.cooldown ? "ev_retry_cooldown" : "ev_retry", retryText(Number(p.retry_seconds) || 0), error(p.summary, p.error));
-        view.tip = translate(p.cooldown ? "ev_retry_cooldown" : "ev_retry", retryText(Number(p.retry_seconds) || 0), p.error || "");
+        // A retry after the tolerance of the slot waits for the next slot
+        // (retry_at).
+        var retryAt = parseTime(p.retry_at);
+        var retryKey = retryAt ? "ev_retry_slot" : p.cooldown ? "ev_retry_cooldown" : "ev_retry";
+        var retryWhen = retryAt ? time(p.retry_at) : retryText(Number(p.retry_seconds) || 0);
+        view.detail = translate(retryKey, retryWhen, error(p.summary, p.error));
+        view.tip = translate(retryKey, retryWhen, p.error || "");
         break;
       case "ignite_paused":
         // A pause for an invalid credential or a suspended account has no

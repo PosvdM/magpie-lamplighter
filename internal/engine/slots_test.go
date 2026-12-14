@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,5 +152,96 @@ func TestRequestAfterTheToleranceIsNotSent(t *testing.T) {
 	}
 	if ts := e.state.Target("claude:3:claude:main"); ts.ConsecutiveFailures != 0 || ts.RetryAtEpoch != 0 {
 		t.Fatalf("a candidate not sent is no failure: %+v", ts)
+	}
+}
+
+// The failure event names when the retry runs: a retry within the
+// tolerance of the slot after its delay, one past it at the next slot
+// (retry_at), as the schedule runs it.
+func TestFailureEventNamesTheRetryThatRuns(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
+	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, time.Time{}, 100))
+	cfg := e.config()
+	e.poll(ctx, cfg, c.t, "", false)
+	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
+		return host.ModelResponse{}, errors.New("connection reset")
+	}
+	lastFailure := func() Event {
+		t.Helper()
+		for _, ev := range e.Status().Events {
+			if ev.Kind == "ignite_failed" {
+				return ev
+			}
+		}
+		t.Fatal("no ignite_failed event")
+		return Event{}
+	}
+	e.performDue(ctx, cfg)
+	if ev := lastFailure(); ev.Params["retry_seconds"] != "300" || ev.Params["retry_at"] != "" {
+		t.Fatalf("first failure %+v", ev)
+	}
+	c.t = time.Date(2026, 12, 1, 12, 5, 0, 0, shanghai)
+	e.performDue(ctx, cfg)
+	ev := lastFailure()
+	want := time.Date(2026, 12, 1, 17, 0, 0, 0, shanghai)
+	if at, _ := time.Parse(time.RFC3339, ev.Params["retry_at"]); !at.Equal(want) {
+		t.Fatalf("second failure %+v, want retry_at 17:00", ev)
+	}
+	if !strings.Contains(ev.Message, "下一个点火时刻 12/01 17:00 重试") {
+		t.Fatalf("message %q", ev.Message)
+	}
+	e.refreshTargets(cfg)
+	if view, _ := statusTarget(e, "claude:3:claude:main"); !view.NextDue.Equal(want) {
+		t.Fatalf("next due %v", view.NextDue.In(shanghai))
+	}
+}
+
+// A Claude window renewed after its reset passed (renewElapsed) keeps the
+// reset for ignition: reset 12:09:30 plus 60 seconds of grace falls after
+// the 12:00 slot's tolerance, so the window is ignited at 17:00, not as
+// one whose reset is unknown at 12:09:40.
+func TestRenewedClaudeWindowKeepsTheGrace(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
+	reset := time.Date(2026, 12, 1, 12, 9, 30, 0, shanghai)
+	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, reset, 40))
+	cfg := e.config()
+	cfg.Ignition.GraceSeconds = 60
+	e.Configure(cfg, nil)
+	e.poll(ctx, cfg, c.t, "", false)
+	c.t = time.Date(2026, 12, 1, 12, 9, 40, 0, shanghai)
+	e.pollKept(ctx)
+	if group := claudeTarget(t, e).group; true {
+		w, _ := group.fiveHour()
+		if !w.Reset.IsZero() || !w.Elapsed.Equal(reset) {
+			t.Fatalf("window not renewed: %+v", w)
+		}
+	}
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 0 {
+		t.Fatalf("ignited at 12:09:40: %+v", h.executed)
+	}
+	e.refreshTargets(cfg)
+	if view, _ := statusTarget(e, "claude:3:claude:main"); !view.NextDue.Equal(time.Date(2026, 12, 1, 17, 0, 0, 0, shanghai)) {
+		t.Fatalf("next due %v, want 17:00", view.NextDue.In(shanghai))
+	}
+
+	// A reset within the tolerance with its grace is ignited after the
+	// grace.
+	c.t = time.Date(2026, 12, 1, 17, 0, 0, 0, shanghai)
+	reset = time.Date(2026, 12, 1, 17, 2, 0, 0, shanghai)
+	e, h, _ = newKeptClaudeEngine(t, c, claudeCard("3", c.t, reset, 40))
+	e.Configure(cfg, nil)
+	e.poll(ctx, cfg, c.t, "", false)
+	c.t = time.Date(2026, 12, 1, 17, 2, 10, 0, shanghai)
+	e.pollKept(ctx)
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 0 {
+		t.Fatalf("ignited within the grace: %+v", h.executed)
+	}
+	e.refreshTargets(cfg)
+	if view, _ := statusTarget(e, "claude:3:claude:main"); !view.NextDue.Equal(reset.Add(time.Minute)) {
+		t.Fatalf("next due %v, want 17:03", view.NextDue.In(shanghai))
 	}
 }

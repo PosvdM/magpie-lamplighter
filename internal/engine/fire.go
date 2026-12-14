@@ -267,7 +267,8 @@ func askedReset(group GroupView, ts *store.TargetState) (reset time.Time, read b
 // collectTargets returns the groups that are ignition targets
 // (ignitionTarget). The reset of a target of an account whose usage Magpie
 // withholds is withheldReset, and that of one read only when asked
-// askedReset.
+// askedReset; that of another target is its 5-hour window's, or the reset
+// that passed of a window renewed since (quota.Window Elapsed).
 func (e *Engine) collectTargets(cfg config.Config) []target {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -287,6 +288,12 @@ func (e *Engine) collectTargets(cfg config.Config) []target {
 		switch {
 		case group.withheld && e.state != nil:
 			t.reset = withheldReset(e.state.Target(group.Key))
+		case !group.asked && w.Reset.IsZero() && !w.Elapsed.IsZero():
+			// A window renewElapsed renewed after its reset passed keeps
+			// that reset, as for an account read only when asked: the
+			// target still waits for grace_seconds after it, and its slot
+			// is the one the reset falls in (Schedule.DueAt).
+			t.reset = w.Elapsed
 		case group.asked && e.state != nil:
 			var read bool
 			t.reset, read = askedReset(snapshot, e.state.Target(group.Key))
@@ -745,7 +752,7 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 				}
 			}
 		} else {
-			retry := retryText(outcome.RetryIn)
+			retry := retryText(outcome.RetryIn) + "后重试"
 			if outcome.Cooldown {
 				retry = "Magpie 账号休息结束，" + retry
 			}
@@ -753,9 +760,16 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 			if outcome.Cooldown {
 				params["cooldown"] = "1"
 			}
+			// A retry runs within the tolerance of a slot like any automatic
+			// ignition: one that would come after it waits for the next
+			// slot, which the event names instead (retry_at).
+			if next := t.dueAt(schedule, ts, now); next.After(now.Add(outcome.RetryIn + time.Second)) {
+				retry = "下一个点火时刻 " + next.In(cfg.Location()).Format("01/02 15:04") + " 重试"
+				params["retry_at"] = eventTime(next)
+			}
 			e.addEventDetail("warn", "ignite_failed", t.group.Key, t.group.Label,
-				fmt.Sprintf("%s后重试：%v", retry, err),
-				fmt.Sprintf("%s 点火失败，%s后重试：%v", t.group.Label, retry, err), params)
+				fmt.Sprintf("%s：%v", retry, err),
+				fmt.Sprintf("%s 点火失败，%s：%v", t.group.Label, retry, err), params)
 		}
 		return err
 	}

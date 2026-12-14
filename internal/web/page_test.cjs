@@ -1344,6 +1344,10 @@ test("manual ignition failures show no retry, and credential pauses no end time"
   // Automatic failures keep the retry; older manual failures without params
   // keep their stored text.
   assert.match(ctx.eventView(event("ignite_failed", 0, { label: "GPT", params: { retry_seconds: "300", error: "x" } })).detail, /^ev_retry\(/);
+  // A retry past the tolerance of the slot names the next slot.
+  view = ctx.eventView(event("ignite_failed", 0, { label: "GPT", params: { retry_seconds: "900", retry_at: "2026-11-17T09:00:00Z", error: "x" } }));
+  assert.equal(view.detail, "ev_retry_slot(11-17T09:00|x)");
+  assert.equal(view.tip, "ev_retry_slot(11-17T09:00|x)");
   assert.equal(ctx.eventView(event("ignite_failed", 0, { label: "GPT", detail: "点火失败：x" })).detail, "点火失败：x");
 
   const paused = (params) => ctx.eventView(event("ignite_paused", 0, { level: "error", label: "Gemini", params }));
