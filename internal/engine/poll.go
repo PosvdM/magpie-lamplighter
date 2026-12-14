@@ -2343,7 +2343,11 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 				seen = readAt
 			}
 			startKnown := requested || target.ResetObservation != nil || w.Reset.Sub(seen) < quota.FiveHours-2*time.Minute
+			prev := target.ResetObservation
 			ignite.Observe(target, w.Reset, seen, requested)
+			if origin == fromQuery && !keptOnly {
+				e.noteRollingCheck(cred.AuthIndex, prev, w.Reset, seen, target.RollingReset)
+			}
 			e.mu.Lock()
 			if live := e.groups[group.Key]; live != nil {
 				live.rolling = target.RollingReset

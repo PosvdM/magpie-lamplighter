@@ -3,11 +3,13 @@ package engine
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
+	"github.com/PosvdM/magpie-lamplighter/internal/providers"
 )
 
 // A window that is not running between slots, as after a restart or once
@@ -243,5 +245,58 @@ func TestRenewedClaudeWindowKeepsTheGrace(t *testing.T) {
 	e.refreshTargets(cfg)
 	if view, _ := statusTarget(e, "claude:3:claude:main"); !view.NextDue.Equal(reset.Add(time.Minute)) {
 		t.Fatalf("next due %v, want 17:03", view.NextDue.In(shanghai))
+	}
+}
+
+// A Codex window that resets within the tolerance of a slot is known as a
+// rolling placeholder within it: the scheduled query at 12:05 is the first
+// to show the placeholder, so the credential is queried again 30 seconds
+// later (noteRollingCheck), which tells it, and the window is ignited at
+// 12:05:30 instead of waiting for 17:00.
+func TestCodexResetWithinTheToleranceIsIgnitedInTheSlot(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{t: time.Date(2026, 12, 1, 11, 58, 0, 0, shanghai)}
+	h := standardHost(c)
+	oldReset := time.Date(2026, 12, 1, 12, 5, 0, 0, shanghai)
+	base := h.http
+	h.http = func(req httpRequest) httpResponse {
+		if req.URL != providers.CodexUsageURL || req.Headers.Get("Authorization") != "Bearer t1" {
+			return base(req)
+		}
+		used, reset := 40, oldReset
+		if !c.t.Before(oldReset) {
+			// The window reset and has not started: its reset moves with
+			// every reading.
+			used, reset = 0, c.t.Add(5*time.Hour)
+		}
+		body := `{"rate_limit":{"primary_window":{"used_percent":` + strconv.Itoa(used) + `,"limit_window_seconds":18000,"reset_at":` +
+			strconv.FormatInt(reset.Unix(), 10) + `},"secondary_window":{"used_percent":10,"limit_window_seconds":604800,"reset_after_seconds":86400}}}`
+		return httpResponse{StatusCode: 200, Body: []byte(body)}
+	}
+	e, _ := newTestEngine(t, h, c)
+	cfg := e.config()
+	key := "codex:1:codex:main"
+	e.poll(ctx, cfg, c.t, "", false)
+
+	c.t = oldReset
+	e.poll(ctx, cfg, c.t, "", false)
+	if e.state.Target(key).RollingReset {
+		t.Fatal("one reading told a rolling placeholder")
+	}
+	if _, next := e.probes(c.t); !next.Equal(oldReset.Add(30 * time.Second)) {
+		t.Fatalf("next probe %v, want 12:05:30", next.In(shanghai))
+	}
+	c.t = oldReset.Add(30 * time.Second)
+	e.runProbes(ctx, cfg, c.t)
+	if !e.state.Target(key).RollingReset {
+		t.Fatal("the second reading did not tell the rolling placeholder")
+	}
+	e.refreshTargets(cfg)
+	if view, _ := statusTarget(e, key); !view.NextDue.Equal(c.t) {
+		t.Fatalf("next due %v, want 12:05:30", view.NextDue.In(shanghai))
+	}
+	// The check ran once: a fixed reset or the placeholder is known now.
+	if due, _ := e.probes(c.t.Add(time.Minute)); len(due) != 0 {
+		t.Fatalf("probes %+v", due)
 	}
 }

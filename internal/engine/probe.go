@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/config"
+	"github.com/PosvdM/magpie-lamplighter/internal/quota"
+	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
 // probeOffset is how long before and after every reset the engine queries
@@ -18,6 +20,36 @@ const probeOffset = 30 * time.Second
 // probeTolerance treats two reset times of one credential as the same
 // reset; providers return slightly different values per call.
 const probeTolerance = 10 * time.Second
+
+// rollingOffset is how far from 5 hours ahead of its reading a reset may
+// lie to be a rolling placeholder (ignite.Observe).
+const rollingOffset = 2 * time.Minute
+
+// noteRollingCheck notes what an active query of authIndex at seen showed
+// of a 5-hour window: reset, rolling as ignite.Observe found it, and prev,
+// the observation before it. A reset about 5 hours ahead (rollingOffset)
+// that the observation before did not show may be a rolling placeholder,
+// which only a second reading tells (ignite.Observe): the window reset
+// and has not started again. The credential is then queried again
+// probeOffset later (probes), so that the placeholder is known within
+// the tolerance of a slot, as when the window reset at 12:05 and the
+// scheduled query at 12:05 was the first to show the placeholder: the
+// query after the reset no longer runs once the reset is replaced, and
+// the next scheduled one comes after 12:10. Any other reading ends the
+// check.
+func (e *Engine) noteRollingCheck(authIndex string, prev *store.Observation, reset, seen time.Time, rolling bool) {
+	first := prev == nil || prev.ResetEpoch == nil
+	if !first {
+		diff := epochTime(*prev.ResetEpoch).Sub(reset)
+		first = diff > probeTolerance || diff < -probeTolerance
+	}
+	offset := reset.Sub(seen) - quota.FiveHours
+	if !rolling && first && !reset.IsZero() && offset >= -rollingOffset && offset <= rollingOffset {
+		e.rollingCheck[authIndex] = seen.Add(probeOffset)
+		return
+	}
+	delete(e.rollingCheck, authIndex)
+}
 
 // probeLate is how long after a reset its query after the reset is still
 // run. A window whose view still shows a reset older than that, for example
@@ -33,8 +65,9 @@ type probe struct {
 // probes returns the queries around resets that are due at now and the time
 // of the next one, zero when there is none. Every window with a reset time
 // is queried probeOffset before and after its reset, once each, unless a
-// reading at or after that time already exists. probes does not mark
-// anything; runProbes does.
+// reading at or after that time already exists; a credential whose last
+// query may have shown a rolling placeholder is queried once more
+// (noteRollingCheck). probes does not mark anything; runProbes does.
 func (e *Engine) probes(now time.Time) (due []probe, next time.Time) {
 	e.mu.Lock()
 	groups := make([]GroupView, 0, len(e.groups))
@@ -66,6 +99,16 @@ func (e *Engine) probes(now time.Time) (due []probe, next time.Time) {
 				}
 				due = append(due, probe{authIndex: g.AuthIndex, at: slot.at})
 			}
+		}
+	}
+	for authIndex, at := range e.rollingCheck {
+		switch {
+		case now.Before(at):
+			if next.IsZero() || at.Before(next) {
+				next = at
+			}
+		case now.Before(at.Add(probeLate)):
+			due = append(due, probe{authIndex: authIndex, at: at})
 		}
 	}
 	return due, next
@@ -103,6 +146,12 @@ func (e *Engine) runProbes(ctx context.Context, cfg config.Config, now time.Time
 		}
 	}
 	due, _ := e.probes(now)
+	for authIndex, at := range e.rollingCheck {
+		// Run below when due, or too late to matter.
+		if !now.Before(at) {
+			delete(e.rollingCheck, authIndex)
+		}
+	}
 	queried := map[string]bool{}
 	for _, p := range due {
 		e.probed[p.authIndex] = append(e.probed[p.authIndex], p.at)

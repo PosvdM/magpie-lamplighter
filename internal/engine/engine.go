@@ -160,9 +160,13 @@ type Engine struct {
 	activeAt        map[string]time.Time
 	// probed holds the times around resets each credential was queried
 	// for, until probeLate after them.
-	probed      map[string][]time.Time
-	lastSample  map[string]sampleMark
-	pendingSamp map[string]store.Record
+	probed map[string][]time.Time
+	// rollingCheck holds, by credential, when to query it again because
+	// its last active query showed a 5-hour reset about 5 hours ahead for
+	// the first time (noteRollingCheck); see probes.
+	rollingCheck map[string]time.Time
+	lastSample   map[string]sampleMark
+	pendingSamp  map[string]store.Record
 	// askedLast is the time of the last sample this process took of each
 	// window ("<group key>|<window ID>") of the accounts Magpie reads only
 	// when asked; askedUnwritten are their samples still to be written
@@ -247,6 +251,7 @@ func New(opts Options) *Engine {
 		passiveAt:      map[string]time.Time{},
 		activeAt:       map[string]time.Time{},
 		probed:         map[string][]time.Time{},
+		rollingCheck:   map[string]time.Time{},
 		lastSample:     map[string]sampleMark{},
 		pendingSamp:    map[string]store.Record{},
 		lister:         &models.Lister{},
