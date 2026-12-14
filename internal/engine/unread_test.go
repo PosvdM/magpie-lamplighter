@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/config"
 	"github.com/PosvdM/magpie-lamplighter/internal/failure"
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
+	"github.com/PosvdM/magpie-lamplighter/internal/ignite"
 	"github.com/PosvdM/magpie-lamplighter/internal/notify"
 	"github.com/PosvdM/magpie-lamplighter/internal/providers"
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
@@ -430,9 +432,11 @@ func TestKeptReadingEndsTheSignInProblem(t *testing.T) {
 }
 
 // The confirmation of a manual ignition reads Magpie's card untracked: a
-// card that says the account has to be signed in again changes no
-// credential state there, sends nothing and does not pause automatic
-// ignition. The next tracked reading reports it.
+// card that says the account has to be signed in again, or that Magpie
+// cannot read the account, changes nothing there: no credential state,
+// notification, read trouble, unread group, removed window or account
+// error, and automatic ignition goes on. The next tracked reading reports
+// it.
 func TestManualConfirmationLeavesTheCredential(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, sender := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(-time.Minute), 100))
@@ -456,10 +460,57 @@ func TestManualConfirmationLeavesTheCredential(t *testing.T) {
 	if e.credentialBlocked("3") {
 		t.Fatal("automatic ignition paused")
 	}
+	if trouble := e.keptTroubleOf("3"); trouble != "" || claudeHeld(t, e) != "" || claudeError(e) != "" {
+		t.Fatalf("trouble %q, held %q, error %q", trouble, claudeHeld(t, e), claudeError(e))
+	}
+	if w := statusWindow(e, "3", quota.WindowFiveHour); w.ID == "" {
+		t.Fatal("the confirmation removed the window")
+	}
+	if u, _ := e.unreadOfLocked("3"); u != "" {
+		t.Fatalf("unread %q", u)
+	}
 	e.pollKept(ctx)
 	if len(eventsOf(e, "credential_invalid")) != 1 {
 		t.Fatal("the tracked reading did not report the problem")
 	}
+}
+
+// A new reading the confirmation of a manual ignition takes, while the
+// account has the credential problem of a lapsed sign-in, counts as a
+// tracked one would: it ends the unread state and lets automatic ignition
+// try again (noteKeptReading), though the ignition itself is not
+// confirmed. The same card, read again, is skipped, and the state stays.
+func TestManualConfirmationTakesANewReading(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
+	e, h, _ := newKeptClaudeEngine(t, c, signInLapsed())
+	ctx := context.Background()
+	cfg := e.config()
+	e.poll(ctx, cfg, c.t, "", false)
+	if !e.credentialBlocked("3") || claudeHeld(t, e) != heldUnread {
+		t.Fatalf("credential %+v, held %q", e.state.Credentials["3"], claudeHeld(t, e))
+	}
+	c.add(time.Minute)
+	// Read a second before the request: no confirmation of it.
+	good := claudeCard("3", c.t.Add(-time.Second), c.t.Add(2*time.Hour), 70)
+	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
+		h.kept = []host.KeptQuota{good}
+		return host.ModelResponse{StatusCode: 200}, nil
+	}
+	if err := e.igniteTarget(ctx, cfg, claudeTarget(t, e), true); !errors.Is(err, ignite.ErrNotConfirmed) {
+		t.Fatalf("err = %v", err)
+	}
+	check := func(when string) {
+		t.Helper()
+		if e.credentialBlocked("3") || claudeHeld(t, e) != "" {
+			t.Fatalf("%s: credential %+v, held %q", when, e.state.Credentials["3"], claudeHeld(t, e))
+		}
+		if u, _ := e.unreadOfLocked("3"); u != "" || statusWindow(e, "3", quota.WindowFiveHour).Remaining != 70 {
+			t.Fatalf("%s: unread %q, window %+v", when, u, statusWindow(e, "3", quota.WindowFiveHour))
+		}
+	}
+	check("after the confirmation")
+	e.pollKept(ctx)
+	check("after the same card again")
 }
 
 // The history of an account Magpie cannot read, with no sample in the
