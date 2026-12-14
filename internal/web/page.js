@@ -1703,10 +1703,12 @@
     return { kind: "success", text: tr("normal") };
   }
 
-  // The hours of the daily ignition slots (ignite.Schedule.daySlots): every
+  // The hours of the daily ignition slots (ignite.Schedule.SlotHours): every
   // 5 hours from start_hour, the last one not after end_hour, which is on
   // the next day when it is not after start_hour. A slot at the next
-  // start_hour belongs to the next day.
+  // start_hour belongs to the next day. The hours are clock hours: on a day
+  // daylight saving time skips one of them, the engine has no slot at that
+  // hour (ignite.Schedule.daySlots), and the note still lists it.
   function ignitionSlots(ignition) {
     var start = ignition.start_hour || 0, end = ignition.end_hour || 0, out = [];
     if (end <= start) end += 24;
