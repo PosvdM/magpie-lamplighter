@@ -224,3 +224,39 @@ func TestManualConfirmationRenewsNothingWhileARefreshRuns(t *testing.T) {
 		t.Fatalf("recovery notifications %+v", got)
 	}
 }
+
+// The windows of a reading and the marks of whether its 5-hour window has
+// started are published together: a Status taken right after the windows
+// of agy's real 40% window replace a placeholder (groupsAppliedHook)
+// shows the window with its reset and started, not the placeholder's
+// hidden reset and started:false.
+func TestWindowsAndTheirStartArePublishedTogether(t *testing.T) {
+	read := time.Date(2026, 12, 14, 16, 0, 0, 0, shanghai)
+	c := &clock{t: read.Add(time.Minute)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	setKept(h, agyFiveHour(read, 100, read.Add(quota.FiveHours)))
+	e.pollKept(ctx)
+	if w := statusWindow(e, "4", "gemini-5h"); !w.Reset.IsZero() {
+		t.Fatalf("placeholder shows its reset: %+v", w)
+	}
+	later := read.Add(10 * time.Minute)
+	reset := later.Add(3 * time.Hour)
+	c.t = later.Add(time.Minute)
+	setKept(h, agyFiveHour(later, 40, reset))
+	var mid WindowStatus
+	var start [2]bool
+	groupsAppliedHook = func() {
+		mid = statusWindow(e, "4", "gemini-5h")
+		start = e.Status().starts[agyGemini]
+	}
+	t.Cleanup(func() { groupsAppliedHook = nil })
+	e.pollKept(ctx)
+	if mid.Remaining != 40 || !mid.Reset.Equal(reset) {
+		t.Fatalf("window in between %+v", mid)
+	}
+	// [known, rolling]: the start is known and the window runs.
+	if start != [2]bool{true, false} {
+		t.Fatalf("start in between %v, want started", start)
+	}
+}

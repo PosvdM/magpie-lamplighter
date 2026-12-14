@@ -2373,11 +2373,15 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 		sort.SliceStable(group.Windows, func(i, j int) bool {
 			return windowOrder(group.Windows[i].Window) < windowOrder(group.Windows[j].Window)
 		})
+		e.noteStartLocked(group, requested, keptOnly, freshFive[key], source, origin, now, readAt)
 		snapshot := *group
 		snapshot.Windows = append([]WindowView(nil), group.Windows...)
 		changed = append(changed, &snapshot)
 	}
 	e.mu.Unlock()
+	if groupsAppliedHook != nil {
+		groupsAppliedHook()
+	}
 
 	for _, group := range changed {
 		if source == quota.SourceActive {
@@ -2395,56 +2399,6 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 				}
 			}
 		}
-		// A reading of an account whose quota comes only from Magpie
-		// without the 5-hour window, as when withoutUnknownResets left it
-		// out, leaves the window shown as it was: an earlier reading,
-		// observed when it was applied, and not again with this reading's
-		// time.
-		w, hasFive := group.fiveHour()
-		if hasFive && group.asked && freshFive[group.Key] {
-			// agy's placeholder of a window that has not started is no
-			// rolling placeholder (ignite.Observe): its reset stays 5 hours
-			// after the reading, which Magpie takes only when asked.
-			seen := now
-			if origin == fromMagpie {
-				seen = readAt
-			}
-			// agy shows a window that has not started as a full one that
-			// resets 5 hours after the reading; askedRolling tells it.
-			startKnown := requested || w.Reset.Sub(seen) < quota.FiveHours-placeholderSlack
-			e.mu.Lock()
-			if live := e.groups[group.Key]; live != nil {
-				live.rolling = false
-				live.startKnown = startKnown
-				e.notePlaceholderLocked(live)
-			}
-			e.mu.Unlock()
-		} else if hasFive && !group.asked && (!keptOnly || freshFive[group.Key]) {
-			target := e.state.Target(group.Key)
-			seen := now
-			if origin == fromMagpie {
-				seen = readAt
-			}
-			startKnown := requested || target.ResetObservation != nil || w.Reset.Sub(seen) < quota.FiveHours-2*time.Minute
-			ignite.Observe(target, w.Reset, seen, requested)
-			e.mu.Lock()
-			if live := e.groups[group.Key]; live != nil {
-				live.rolling = target.RollingReset
-				live.startKnown = startKnown
-			}
-			e.mu.Unlock()
-		} else if !hasFive && source == quota.SourceActive {
-			if target := e.state.Scheduler[group.Key]; target != nil {
-				target.ResetObservation = nil
-				target.RollingReset = false
-			}
-			e.mu.Lock()
-			if live := e.groups[group.Key]; live != nil {
-				live.startKnown = false
-				live.rolling = false
-			}
-			e.mu.Unlock()
-		}
 		e.recordQuotaTransitions(group, previous[group.Key], now)
 		e.recordSamples(group, source, now, cred.askedOnly())
 		if e.alerts != nil && alerts {
@@ -2452,6 +2406,56 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 		}
 	}
 	e.dirty = true
+}
+
+// groupsAppliedHook, when set by a test, runs in applyGroupsFrom right
+// after the new windows are published, between the locks.
+var groupsAppliedHook func()
+
+// noteStartLocked notes, with engine.mu held, whether the 5-hour window of
+// group, whose windows a reading has just replaced, has started: the
+// placeholder, unstarted, rolling and startKnown marks the status and MCP
+// read. They are published in the same lock as the windows, so that a
+// Status in between never pairs a new window with the marks of the old
+// one, such as a real 40% window with a hidden reset and started:false.
+//
+// A reading of an account whose quota comes only from Magpie without the
+// 5-hour window, as when withoutUnknownResets left it out, leaves the
+// window shown as it was, and its marks with it.
+func (e *Engine) noteStartLocked(group *GroupView, requested, keptOnly, freshFive bool, source quota.Source, origin readingOrigin, now, readAt time.Time) {
+	seen := now
+	if origin == fromMagpie {
+		seen = readAt
+	}
+	w, hasFive := group.fiveHour()
+	switch {
+	case hasFive && group.asked && freshFive:
+		// agy's placeholder of a window that has not started is no rolling
+		// placeholder (ignite.Observe): its reset stays 5 hours after the
+		// reading, which Magpie takes only when asked. agy shows a window
+		// that has not started as a full one that resets 5 hours after the
+		// reading; askedRolling tells it.
+		group.rolling = false
+		group.startKnown = requested || w.Reset.Sub(seen) < quota.FiveHours-placeholderSlack
+		e.notePlaceholderLocked(group)
+	case hasFive && !group.asked && (!keptOnly || freshFive):
+		if e.state == nil {
+			return
+		}
+		target := e.state.Target(group.Key)
+		group.startKnown = requested || target.ResetObservation != nil || w.Reset.Sub(seen) < quota.FiveHours-2*time.Minute
+		ignite.Observe(target, w.Reset, seen, requested)
+		group.rolling = target.RollingReset
+	case !hasFive && source == quota.SourceActive:
+		if e.state != nil {
+			if target := e.state.Scheduler[group.Key]; target != nil {
+				target.ResetObservation = nil
+				target.RollingReset = false
+			}
+		}
+		group.startKnown = false
+		group.rolling = false
+	}
 }
 
 // processAlerts runs the alerts on the windows of group at now, and records
