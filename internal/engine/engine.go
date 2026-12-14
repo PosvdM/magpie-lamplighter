@@ -91,13 +91,16 @@ type Engine struct {
 	dataDir            string
 	running            bool
 	creds              map[string]*Cred
-	groups             map[string]*GroupView
-	targets            []TargetView
-	events             []Event
-	lastPoll           time.Time
-	nextPoll           time.Time
-	pollErrs           map[string]string
-	modelsErr          string
+	// credsListed is true once Magpie's account list has been read
+	// (loadCreds): creds then holds every account monitored.
+	credsListed bool
+	groups      map[string]*GroupView
+	targets     []TargetView
+	events      []Event
+	lastPoll    time.Time
+	nextPoll    time.Time
+	pollErrs    map[string]string
+	modelsErr   string
 	// hidden lists when each quota group of hidden_groups, by
 	// config.GroupID, was hidden and shown again, oldest first; hiddenRead
 	// is the last reading of each quota group key the alerts processed.

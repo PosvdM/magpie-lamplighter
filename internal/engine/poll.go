@@ -599,6 +599,7 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 	}
 	e.mu.Lock()
 	e.creds = byIndex
+	e.credsListed = true
 	// An account no longer loaded, switched off in Magpie or of a provider
 	// not monitored, loses its groups below; it also forgets the time of
 	// its last kept reading, so that its first card after it returns is

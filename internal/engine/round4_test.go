@@ -9,6 +9,7 @@ import (
 
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/providers"
+	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
 // codexPauseEngine is a test engine whose Codex account 1 reports a
@@ -118,5 +119,56 @@ func TestGivenUpSlotSendsNothingAfterTheRetry(t *testing.T) {
 	}
 	if due := claudeNextDue(t, e); !due.Equal(round3At(17, 0, 0, 0)) {
 		t.Fatalf("next due %v, want 17:00", due.In(shanghai))
+	}
+}
+
+// The plans of a target stay while its account is in Magpie's account
+// list, even with no reading, as when the first query after a restart
+// fails; they are dropped once the list no longer has the account, also
+// when it has no account at all, and not before the list has been read.
+func TestPlansGoOnlyWithTheAccount(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{t: round3At(11, 58, 0, 0)}
+	h := standardHost(c)
+	base := h.http
+	h.http = func(req httpRequest) httpResponse {
+		if req.URL == providers.CodexUsageURL && req.Headers.Get("Authorization") == "Bearer t1" {
+			return httpResponse{StatusCode: 500}
+		}
+		return base(req)
+	}
+	e, _ := newTestEngine(t, h, c)
+	cfg := e.config()
+	key := "codex:1:codex:main"
+	plan := func() *store.TargetState {
+		return &store.TargetState{LastSuccessEpoch: 1, PlanSlotEpoch: float64(round3At(12, 0, 0, 0).Unix()), PlanDueEpoch: float64(round3At(12, 6, 0, 0).Unix()), ClosedSlotEpoch: 2}
+	}
+	e.state.Scheduler[key] = plan()
+	e.state.Scheduler["claude:9:claude:main"] = plan()
+	e.refreshTargets(cfg)
+	if ts := e.state.Scheduler[key]; ts.PlanDueEpoch == 0 {
+		t.Fatalf("dropped before the account list was read: %+v", ts)
+	}
+	e.poll(ctx, cfg, c.t, "", false)
+	e.refreshTargets(cfg)
+	if _, ok := e.group(key); ok {
+		t.Fatal("the failed query gave the group a reading")
+	}
+	if ts := e.state.Scheduler[key]; ts.PlanDueEpoch == 0 || ts.PlanSlotEpoch == 0 || ts.ClosedSlotEpoch == 0 {
+		t.Fatalf("plan of a listed account without a reading dropped: %+v", ts)
+	}
+	if ts := e.state.Scheduler["claude:9:claude:main"]; ts.PlanDueEpoch != 0 || ts.ClosedSlotEpoch != 0 || ts.LastSuccessEpoch != 1 {
+		t.Fatalf("plan of an account not listed kept: %+v", ts)
+	}
+	// Magpie lists no account at all.
+	h.mu.Lock()
+	h.auths = nil
+	h.mu.Unlock()
+	e.poll(ctx, cfg, c.t, "", false)
+	e.refreshTargets(cfg)
+	for k, ts := range e.state.Scheduler {
+		if ts.PlanDueEpoch != 0 || ts.PlanSlotEpoch != 0 || ts.ClosedSlotEpoch != 0 {
+			t.Fatalf("%s kept its plan with no account listed: %+v", k, ts)
+		}
 	}
 }

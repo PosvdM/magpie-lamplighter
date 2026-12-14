@@ -445,22 +445,26 @@ func epochTime(epoch float64) time.Time {
 }
 
 // clearUnloadedPlans drops the plans and closed slots (ignite.ClearPlan)
-// of the targets in state.json whose quota group is no longer
-// loaded, as an account Magpie no longer lists: should they come back,
-// they start afresh. Nothing is dropped while no group is loaded, as
-// before the first reading.
+// of the targets in state.json whose account is not in Magpie's account
+// list as last read (loadCreds): removed, switched off or of a provider
+// not monitored. Should it come back, its targets start afresh. A target
+// whose account is listed keeps them, with or without a reading, as when
+// the first query after a restart fails; an empty list drops them all;
+// nothing is dropped before the list has been read.
 func (e *Engine) clearUnloadedPlans() {
 	e.mu.Lock()
-	loaded := make(map[string]bool, len(e.groups))
-	for key := range e.groups {
-		loaded[key] = true
-	}
-	e.mu.Unlock()
-	if len(loaded) == 0 {
+	if !e.credsListed {
+		e.mu.Unlock()
 		return
 	}
+	listed := make(map[string]bool, len(e.creds))
+	for _, cred := range e.creds {
+		listed[cred.Provider+":"+cred.AuthIndex] = true
+	}
+	e.mu.Unlock()
 	for key, ts := range e.state.Scheduler {
-		if loaded[key] || ts == nil {
+		parts := strings.SplitN(key, ":", 3)
+		if ts == nil || len(parts) == 3 && listed[parts[0]+":"+parts[1]] {
 			continue
 		}
 		if ignite.ClearPlan(ts) {
