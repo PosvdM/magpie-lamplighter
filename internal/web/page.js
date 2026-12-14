@@ -1516,7 +1516,21 @@
         el("span", { text: translate(kind === "name" ? "rename" : "weight") })
       ]), input]));
     });
+    // An account Magpie reads only when asked can be refreshed from its row
+    // too: its card does not show while all its quota groups are hidden.
+    var refresh = el("button", { type: "button", class: "btn btn-ghost btn-sm account-refresh", hidden: true, onclick: function () {
+      runAction(refresh, API + "/refresh", { auth_index: row.account.auth_index }, translate("refreshed", row.account.title));
+    } });
+    row.appendChild(refresh);
     return row;
+  }
+
+  // The refresh button of an account row shows for an account Magpie reads
+  // only when asked, and says what a refresh costs.
+  function showAccountRefresh(button, account) {
+    button.hidden = !account.read_when_asked;
+    button.textContent = translate("refresh");
+    button.title = translate("refresh_asked");
   }
 
   function renderAccountSettings() {
@@ -1543,6 +1557,7 @@
         if (masked) node.removeAttribute("title"); else node.title = node.textContent;
       });
       row.querySelector(".drag-handle").title = translate("drag_handle");
+      showAccountRefresh(row.querySelector(".account-refresh"), account);
       Array.prototype.forEach.call(row.querySelectorAll("[data-account-field]"), function (input) {
         var kind = input.getAttribute("data-account-field"), weight = kind === "weight";
         input.parentNode.firstChild.firstChild.textContent = translate(weight ? "weight" : "rename");

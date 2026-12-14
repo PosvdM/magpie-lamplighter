@@ -251,10 +251,13 @@ func (h *Host) noteCardError(pin string, err error) {
 // groups, which tells that Magpie has no reading it stands by. Magpie
 // gives such a card for an account it never read, and for one whose
 // sign-in Claude refused, whose earlier reading it no longer shows. An
-// agy-cli card without a reading time and without a failure, as Magpie
+// agy-cli card without a reading time, windows or failure, as Magpie
 // gives for an account it has not been asked to read yet ("not read yet:
 // magpie reads allowances only when you ask", errAgyNotAsked in its
-// internal/provider/agy_asked.go), is a KeptQuota marked NotRead. A
+// internal/provider/agy_asked.go), is a KeptQuota marked NotRead. An
+// agy-cli card with windows but no reading time is checked as any, and
+// is a format error unless it says that Magpie failed to read the
+// account, when it is one without groups. A
 // Claude card with a reading time, no failure and no window Lamplighter
 // reads, such as one with only a weekly window of a model Lamplighter
 // does not know, is a KeptQuota without groups: a reading that the
@@ -268,12 +271,6 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 	if readAt == nil {
 		readAt = q.AsOf
 	}
-	if readAt == nil || readAt.IsZero() {
-		if q.Provider == agyCLI && unreadable.Reason == "" {
-			return host.KeptQuota{Pin: pin, Plan: unreadable.Plan, NotRead: true}, true, nil
-		}
-		return unreadable, unreadable.Reason != "", nil
-	}
 	ws := make([]keptWindow, len(q.Windows))
 	for i, w := range q.Windows {
 		if w.ResetsAt == nil && w.ResetSecs > 0 {
@@ -281,6 +278,23 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 			w.ResetsAt = &reset
 		}
 		ws[i] = w
+	}
+	if readAt == nil || readAt.IsZero() {
+		if q.Provider == agyCLI && len(ws) > 0 {
+			// Windows without a reading time: they are checked as any, and
+			// cannot be applied. Without a failure to show instead, the
+			// card is not the one Magpie gives an account it has not read.
+			if _, err := keptAgy(ws); err != nil {
+				return host.KeptQuota{}, false, err
+			}
+			if unreadable.Reason == "" {
+				return host.KeptQuota{}, false, fmt.Errorf("%w: the card has windows but no reading time", host.ErrFormat)
+			}
+		}
+		if q.Provider == agyCLI && unreadable.Reason == "" {
+			return host.KeptQuota{Pin: pin, Plan: unreadable.Plan, NotRead: true}, true, nil
+		}
+		return unreadable, unreadable.Reason != "", nil
 	}
 	var groups []quota.RawGroup
 	switch q.Provider {

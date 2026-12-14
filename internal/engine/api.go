@@ -661,7 +661,10 @@ func (e *Engine) Status() Status {
 					ObservedAt:    w.ObservedAt,
 				}
 				if account.ReadWhenAsked {
-					ws.ReadAt = w.ReadAt
+					ws.ReadAt = w.MagpieReadAt
+					if ws.ReadAt.IsZero() {
+						ws.ReadAt = w.ReadAt
+					}
 				}
 				gs.Windows = append(gs.Windows, ws)
 			}
@@ -889,6 +892,9 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		if !ok {
 			// Windows no longer reported are known by their ID.
 			kind := quota.Kind(quota.Window{ID: record.Window})
+			if kind == "" {
+				kind = providers.WindowKind(record.Window)
+			}
 			s = &Series{Group: record.Group, Window: record.Window, WindowLabel: record.Window, Kind: kind}
 			if kind != "" {
 				s.WindowLabel = kind

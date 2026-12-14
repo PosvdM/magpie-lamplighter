@@ -4592,3 +4592,30 @@ test("a target without a current reading of its window says how it is scheduled,
     assert.doesNotMatch(confirm, lang === "zh" ? /会开始一个新的/ : /This starts/, lang);
   }
 });
+
+test("an account row has a refresh button for an account Magpie reads only when asked", () => {
+  const actions = [];
+  const element = (tag, attrs = {}, children = []) => {
+    const node = saveNode(tag.toUpperCase(), attrs);
+    if (attrs.text) node.textContent = attrs.text;
+    node.addEventListener = () => {};
+    children.filter(Boolean).forEach(child => node.appendChild(child));
+    return node;
+  };
+  const ctx = context(["makeAccountSetting", "showAccountRefresh"], {
+    el: element, SENSITIVE: "account-sensitive", API: "api", translate: (key, value) => value === undefined ? key : key + ": " + value,
+    runAction: (button, path, body, success) => actions.push([path, plain(body), success]),
+    startAccountDrag: () => {}, saveAccountField: () => {},
+  });
+  const row = ctx.makeAccountSetting({ name: "a" });
+  const refresh = row.children.at(-1);
+  assert.equal(refresh.attrs.class, "btn btn-ghost btn-sm account-refresh");
+  assert.equal(refresh.attrs.hidden, true);
+  row.account = { auth_index: "agy-cli/1", title: "Antigravity", read_when_asked: true };
+  ctx.showAccountRefresh(refresh, row.account);
+  assert.deepEqual([refresh.hidden, refresh.textContent, refresh.title], [false, "refresh", "refresh_asked"]);
+  refresh.attrs.onclick();
+  assert.deepEqual(actions, [["api/refresh", { auth_index: "agy-cli/1" }, "refreshed: Antigravity"]]);
+  ctx.showAccountRefresh(refresh, { auth_index: "codex/1" });
+  assert.equal(refresh.hidden, true);
+});

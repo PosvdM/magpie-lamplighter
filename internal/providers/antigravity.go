@@ -84,6 +84,22 @@ func AntigravityPoolOf(pool string) (AntigravityPool, bool) {
 	return g, ok
 }
 
+// WindowKind returns quota.KindFiveHour or quota.KindSevenDay for the ID
+// of a window of an Antigravity pool, and "" for another ID: the history
+// knows a window no longer shown by its ID alone (quota.Kind), and these
+// IDs do not tell their length.
+func WindowKind(id string) string {
+	for _, g := range antigravityPools {
+		switch id {
+		case g.FiveHour:
+			return quota.KindFiveHour
+		case g.Weekly:
+			return quota.KindSevenDay
+		}
+	}
+	return ""
+}
+
 // antigravityCandidates orders the models of one quota group: Flash first
 // for Gemini; Haiku, Sonnet, Opus and GPT-OSS for Claude / GPT.
 func antigravityCandidates(groupLabel string, available []string) []string {

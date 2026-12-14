@@ -82,6 +82,14 @@ type WindowView struct {
 	ObservedAt time.Time
 	// ReadAt is when the provider produced the reading; see applyGroups.
 	ReadAt time.Time
+	// MagpieReadAt is when Magpie read the window, for a reading of
+	// Magpie's kept quota: ReadAt, but for a window renewElapsed renewed,
+	// that of the reading it renewed, as the renewal is no reading of
+	// Magpie's.
+	MagpieReadAt time.Time
+	// Elapsed is the reset that passed for a window renewElapsed renewed,
+	// zero for a reading.
+	Elapsed time.Time
 }
 
 // GroupView is the current state of one quota group.
@@ -138,6 +146,8 @@ type sampleMark struct {
 	at        time.Time
 	remaining float64
 	reset     int64
+	// read is when the reading the sample was written of was taken.
+	read time.Time
 }
 
 // ObservePassive queues a passive reading of one account: groups read
@@ -429,6 +439,18 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 	for pin := range e.keptNotRead {
 		if byIndex[pin] == nil {
 			delete(e.keptNotRead, pin)
+		}
+	}
+	if e.state != nil {
+		// The samples kept of the windows of an account no longer loaded
+		// (recordSamples).
+		for key := range e.state.Samples {
+			_, rest, _ := strings.Cut(key, ":")
+			pin, _, _ := strings.Cut(rest, ":")
+			if cred := byIndex[pin]; cred == nil || !cred.askedOnly() {
+				delete(e.state.Samples, key)
+				e.dirty = true
+			}
 		}
 	}
 	for key, group := range e.groups {
@@ -1395,6 +1417,11 @@ func (e *Engine) keptAlerts(ctx context.Context, cfg config.Config, cred *Cred) 
 // account has a keptTrouble, as when Magpie's card says that its last
 // attempt to read the account failed. A window without a reset, whose
 // reset is not known, is never renewed.
+//
+// A renewed window keeps the time Magpie read the window it renews
+// (WindowView MagpieReadAt), which the page and list_quotas show for an
+// account Magpie reads only when asked, and the reset that passed
+// (WindowView Elapsed), by which askedReset ignites it.
 func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred) {
 	if e.keptTroubleOf(cred.AuthIndex) != "" {
 		return
@@ -1402,6 +1429,8 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 	now := e.now()
 	prefix := cred.Provider + ":" + cred.AuthIndex + ":"
 	renewed := map[time.Time]map[string]*quota.RawGroup{}
+	type origin struct{ at, magpieRead, elapsed time.Time }
+	origins := map[string]origin{}
 	e.mu.Lock()
 	for key, g := range e.groups {
 		if g.AuthIndex != cred.AuthIndex || !strings.HasPrefix(key, prefix) || g.withheld {
@@ -1426,9 +1455,26 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 			full := w.Window
 			full.Remaining, full.Reset = 100, time.Time{}
 			rg.Windows = append(rg.Windows, full)
+			magpieRead := w.MagpieReadAt
+			if magpieRead.IsZero() {
+				magpieRead = w.ReadAt
+			}
+			origins[key+"|"+w.ID] = origin{at: at, magpieRead: magpieRead, elapsed: w.Reset}
 		}
 	}
 	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for key, g := range e.groups {
+			for i := range g.Windows {
+				w := &g.Windows[i]
+				if o, ok := origins[key+"|"+w.ID]; ok && w.ReadAt.Equal(o.at) && w.Reset.IsZero() {
+					w.MagpieReadAt, w.Elapsed = o.magpieRead, o.elapsed
+				}
+			}
+		}
+	}()
 	times := make([]time.Time, 0, len(renewed))
 	for at := range renewed {
 		times = append(times, at)
@@ -2092,6 +2138,9 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 				continue
 			}
 			view := WindowView{Window: w, Source: source, ObservedAt: now, ReadAt: readAt}
+			if origin == fromMagpie {
+				view.MagpieReadAt = readAt
+			}
 			replaced := false
 			for i := range group.Windows {
 				if group.Windows[i].ID == w.ID {
@@ -2186,7 +2235,7 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 			e.mu.Unlock()
 		}
 		e.recordQuotaTransitions(group, previous[group.Key], now)
-		e.recordSamples(group, source, now)
+		e.recordSamples(group, source, now, cred.askedOnly())
 		if e.alerts != nil && alerts {
 			e.processAlerts(ctx, cfg, group, now)
 		}
@@ -2232,7 +2281,12 @@ func windowOrder(w quota.Window) int {
 // recordSamples writes history samples. Active samples are always written.
 // Passive samples are written when the value changes, at most once per
 // minute per window; a newer value inside that minute waits in pendingSamp.
-func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.Time) {
+// With kept, the group is of an account Magpie reads only when asked, and
+// the last sample of each window is also kept in state.json
+// (store.State Samples): a reading no newer than the one of that sample,
+// such as Magpie's same card, or the window renewElapsed renews from it,
+// applied again after a restart, is not written again.
+func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.Time, kept bool) {
 	var records []store.Record
 	for _, w := range group.Windows {
 		if w.Source != source || !w.ObservedAt.Equal(now) {
@@ -2251,6 +2305,13 @@ func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.T
 			record.Reset = w.Reset.Unix()
 		}
 		last, seen := e.lastSample[key]
+		if m := e.keptSample(key); !seen && kept && m != nil {
+			last, seen = sampleMark{at: time.Unix(m.Time, 0), remaining: m.Remaining, reset: m.Reset, read: time.Unix(m.Read, 0)}, true
+		}
+		if kept && seen && !last.read.IsZero() && w.ReadAt.Unix() <= last.read.Unix() {
+			delete(e.pendingSamp, key)
+			continue
+		}
 		if source == quota.SourcePassive && seen {
 			unchanged := last.remaining == record.Remaining && absInt64(last.reset-record.Reset) <= 10
 			if unchanged {
@@ -2259,11 +2320,12 @@ func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.T
 			}
 			if now.Sub(last.at) < time.Minute {
 				e.pendingSamp[key] = record
+				e.pendingRead[key] = w.ReadAt
 				continue
 			}
 		}
 		delete(e.pendingSamp, key)
-		e.lastSample[key] = sampleMark{at: now, remaining: record.Remaining, reset: record.Reset}
+		e.noteSample(key, sampleMark{at: now, remaining: record.Remaining, reset: record.Reset, read: w.ReadAt}, kept)
 		records = append(records, record)
 	}
 	if len(records) > 0 && e.history != nil {
@@ -2283,13 +2345,40 @@ func (e *Engine) flushSamples(now time.Time, force bool) {
 			continue
 		}
 		record.Time = now.Unix()
-		e.lastSample[key] = sampleMark{at: now, remaining: record.Remaining, reset: record.Reset}
+		e.noteSample(key, sampleMark{at: now, remaining: record.Remaining, reset: record.Reset, read: e.pendingRead[key]}, e.keptSample(key) != nil)
+		delete(e.pendingRead, key)
 		records = append(records, record)
 		delete(e.pendingSamp, key)
 	}
 	if len(records) > 0 && e.history != nil {
 		e.history.Append(records...)
 	}
+}
+
+// keptSample is the last sample of the window key that state.json keeps
+// (store.State Samples), nil for none.
+func (e *Engine) keptSample(key string) *store.SampleState {
+	if e.state == nil {
+		return nil
+	}
+	return e.state.Samples[key]
+}
+
+// noteSample records m as the last sample written of the window key, also
+// in state.json with kept.
+func (e *Engine) noteSample(key string, m sampleMark, kept bool) {
+	e.lastSample[key] = m
+	if !kept || e.state == nil {
+		return
+	}
+	if e.state.Samples == nil {
+		e.state.Samples = map[string]*store.SampleState{}
+	}
+	e.state.Samples[key] = &store.SampleState{Time: m.at.Unix(), Remaining: m.remaining, Reset: m.reset}
+	if !m.read.IsZero() {
+		e.state.Samples[key].Read = m.read.Unix()
+	}
+	e.dirty = true
 }
 
 func absInt64(v int64) int64 {

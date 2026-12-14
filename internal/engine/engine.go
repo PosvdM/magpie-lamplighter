@@ -158,6 +158,8 @@ type Engine struct {
 	probed      map[string][]time.Time
 	lastSample  map[string]sampleMark
 	pendingSamp map[string]store.Record
+	// pendingRead is the reading time of each sample in pendingSamp.
+	pendingRead map[string]time.Time
 	// modelsTried and modelsOK tell whether the model list was read outside
 	// an ignition and whether that worked.
 	modelsTried bool
@@ -237,6 +239,7 @@ func New(opts Options) *Engine {
 		probed:         map[string][]time.Time{},
 		lastSample:     map[string]sampleMark{},
 		pendingSamp:    map[string]store.Record{},
+		pendingRead:    map[string]time.Time{},
 		lister:         &models.Lister{},
 		usageCh:        make(chan usageEvent, 512),
 		cmdCh:          make(chan command),

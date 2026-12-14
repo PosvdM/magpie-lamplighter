@@ -204,6 +204,10 @@ func withheldReset(ts *store.TargetState) time.Time {
 //   - A reset in the reading that comes after the last success is the
 //     reset of the window running at the reading, which the last success,
 //     if any, fell into: it is the reset.
+//   - A window renewElapsed renewed after its reset passed, a reset that
+//     comes after the last success: that reset (WindowView Elapsed), so
+//     that the target waits for grace_seconds after it and the daily
+//     hours as for the reading before the renewal (Schedule.DueAfter).
 //   - A full window without a reset, as Magpie shows one that has not
 //     started or whose reset passed since its reading, read after the
 //     last success (or with none), has not started: zero, so that the
@@ -211,15 +215,16 @@ func withheldReset(ts *store.TargetState) time.Time {
 //   - Otherwise, as without a reading, a window used without a reset or a
 //     reading from before the last success, the reset is withheldReset:
 //     5 hours after the last success, zero when there is none.
-//
-// The window renewed after its reset (renewElapsed) counts as read at
-// that reset.
 func askedReset(group GroupView, ts *store.TargetState) (reset time.Time, read bool) {
 	last := epochTime(ts.LastSuccessEpoch)
 	if w, ok := group.fiveHour(); ok {
 		switch {
 		case !w.Reset.IsZero() && w.Reset.After(last):
 			return w.Reset, true
+		case w.Reset.IsZero() && !w.Elapsed.IsZero():
+			if w.Elapsed.After(last) {
+				return w.Elapsed, true
+			}
 		case w.Reset.IsZero() && w.Remaining >= 100 && w.ReadAt.After(last):
 			return time.Time{}, true
 		}

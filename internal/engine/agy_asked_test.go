@@ -725,3 +725,260 @@ func TestProviderInfoMarksUsageWithheld(t *testing.T) {
 		}
 	}
 }
+
+// After ignition found the agy-cli account's credential rejected, a new
+// reading of Magpie's, with or without a failure, does not resume
+// automatic ignition: Magpie may read the account with agy's sign-in that
+// ignition keeps failing with. Only a new sign-in does.
+func TestAgyNewReadingDoesNotEndARejectedCredential(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
+		return host.ModelResponse{StatusCode: 401}, rejected401
+	}
+	e.performDue(ctx, e.config())
+	if !e.credentialBlocked("4") || len(h.executed) != 1 {
+		t.Fatalf("executed %d, credential %+v", len(h.executed), e.state.Credentials["4"])
+	}
+	c.add(10 * time.Minute)
+	setKept(h, agyCard(c.t.Add(-time.Minute), 100))
+	e.pollKept(ctx)
+	if !e.credentialBlocked("4") {
+		t.Fatalf("a new reading resumed ignition: %+v", e.state.Credentials["4"])
+	}
+	c.add(10 * time.Minute)
+	failed := agyCard(c.t.Add(-time.Minute), 100)
+	failed.Unreadable, failed.Reason = true, "agy's sign-in is due to be renewed."
+	setKept(h, failed)
+	e.pollKept(ctx)
+	e.poll(ctx, e.config(), c.t, "", false)
+	e.performDue(ctx, e.config())
+	if !e.credentialBlocked("4") || len(h.executed) != 1 {
+		t.Fatalf("a new failed reading resumed ignition: executed %d, %+v", len(h.executed), e.state.Credentials["4"])
+	}
+	h.files["4"] = `{"access_token":"t4b","refresh_token":"r4b"}`
+	c.add(10 * time.Minute)
+	e.poll(ctx, e.config(), c.t, "", false)
+	if e.credentialBlocked("4") {
+		t.Fatalf("a new sign-in: %+v", e.state.Credentials["4"])
+	}
+}
+
+// A 5-hour window whose reset passes without a new reading of Magpie's is
+// renewed as full, and is ignited at that reset plus grace_seconds within
+// the daily hours, as before the renewal: a renewal between the reset and
+// the end of the grace neither skips the grace nor ignites after the end
+// of the daily hours. The renewed window keeps the time Magpie read the
+// window, which the page and list_quotas show.
+func TestAgyRenewedWindowKeepsGraceCutoffAndReadingTime(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 20, 0, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	cfg := e.config()
+	cfg.Ignition.GraceSeconds = 60
+	e.Configure(cfg, nil)
+	ctx := context.Background()
+	at := func(hour, minute, second int) time.Time {
+		return time.Date(2026, 12, 14, hour, minute, second, 0, shanghai)
+	}
+	read := at(19, 30, 0)
+	card := agyCard(read, 40)
+	card.Groups[0].Windows[0].Reset = at(22, 29, 30)
+	setKept(h, card)
+	e.pollKept(ctx)
+	// The engine ignited the target before the reading, so the reading's
+	// window is the one it started.
+	e.state.Target(agyGemini).LastSuccessEpoch = float64(at(17, 29, 30).Unix())
+	if v := agyView(t, e); !v.NextDue.Equal(time.Date(2026, 12, 15, 7, 0, 0, 0, shanghai)) || v.FromLastSuccess {
+		t.Fatalf("before the reset: %+v", v)
+	}
+	c.t = at(22, 29, 40)
+	e.pollKept(ctx)
+	w := statusWindow(e, "4", "gemini-5h")
+	if w.Remaining != 100 || !w.Reset.IsZero() || !w.ReadAt.Equal(read) {
+		t.Fatalf("renewed window %+v", w)
+	}
+	if weekly := statusWindow(e, "4", "gemini-weekly"); !weekly.ReadAt.Equal(read) {
+		t.Fatalf("weekly window %+v", weekly)
+	}
+	if v := agyView(t, e); v.FromLastSuccess || !v.NextDue.Equal(time.Date(2026, 12, 15, 7, 0, 0, 0, shanghai)) {
+		t.Fatalf("after the renewal: %+v", v)
+	}
+	for _, now := range []time.Time{at(22, 29, 40), at(22, 30, 0), at(22, 30, 30), at(22, 59, 0)} {
+		c.t = now
+		e.performDue(ctx, e.config())
+	}
+	if len(h.executed) != 0 {
+		t.Fatalf("ignited after the end of the daily hours: %+v", h.executed)
+	}
+	found := false
+	for _, g := range listQuotas(t, e, c)["groups"].([]*quotaGroupDTO) {
+		for _, a := range g.Accounts {
+			for _, dto := range a.Windows {
+				if g.Provider == "antigravity" && dto.ID == "gemini-5h" {
+					found = dto.ReadAt != nil && dto.AgeSeconds == int64(c.t.Sub(read).Seconds()) && dto.Stale
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("list_quotas does not give the renewed window with Magpie's reading time")
+	}
+	// The next morning, the target is ignited at the start of the hours.
+	c.t = time.Date(2026, 12, 15, 7, 0, 0, 0, shanghai)
+	e.pollKept(ctx)
+	e.performDue(ctx, e.config())
+	if len(h.executed) != 1 {
+		t.Fatalf("%d requests in the morning", len(h.executed))
+	}
+}
+
+// Within the grace after a reset, the renewed window waits for the grace.
+func TestAgyRenewedWindowWaitsForTheGrace(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 12, 0, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	cfg := e.config()
+	cfg.Ignition.GraceSeconds = 60
+	e.Configure(cfg, nil)
+	ctx := context.Background()
+	reset := time.Date(2026, 12, 14, 14, 0, 0, 0, shanghai)
+	card := agyCard(c.t, 40)
+	card.Groups[0].Windows[0].Reset = reset
+	setKept(h, card)
+	e.pollKept(ctx)
+	e.state.Target(agyGemini).LastSuccessEpoch = float64(reset.Add(-quota.FiveHours).Unix())
+	c.t = reset.Add(10 * time.Second)
+	e.pollKept(ctx)
+	e.performDue(ctx, e.config())
+	if len(h.executed) != 0 || !agyView(t, e).NextDue.Equal(reset.Add(time.Minute).UTC()) {
+		t.Fatalf("within the grace: %d requests, %+v", len(h.executed), agyView(t, e))
+	}
+	c.t = reset.Add(time.Minute)
+	e.performDue(ctx, e.config())
+	if len(h.executed) != 1 {
+		t.Fatalf("after the grace: %d requests", len(h.executed))
+	}
+}
+
+// When Magpie's list of kept quotas leaves out the card of an agy-cli
+// account, as package magpie does with a card it cannot read, the account
+// keeps its windows and shows the problem: it is not taken for an account
+// Magpie has not read.
+func TestAgyCardLeftOutIsNoAccountNotRead(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	setKept(h, agyCard(c.t.Add(-time.Hour), 40))
+	e.pollKept(ctx)
+	setKept(h)
+	c.add(2 * time.Minute)
+	e.pollKept(ctx)
+	a := agyStatus(t, e)
+	if a.UsageNotRead || !strings.Contains(a.Error, "Magpie 没有这个账号的额度记录") || statusWindow(e, "4", "gemini-5h").Remaining != 40 {
+		t.Fatalf("status %+v", a)
+	}
+}
+
+// A restart does not write Magpie's same reading again to the history,
+// nor the window renewed from it.
+func TestAgyRestartWritesNoSampleOfTheSameReading(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	setKept(h, agyCard(c.t.Add(-time.Hour), 40))
+	e.pollKept(ctx)
+	if n := agySamples(t, e); n != 1 {
+		t.Fatalf("%d samples", n)
+	}
+	restart := func() {
+		t.Helper()
+		e.saveState()
+		c.add(10 * time.Minute)
+		e, _ = newTestEngineIn(t, h, c, e.defaultDataDir)
+		monitorAgy(e)
+		e.poll(ctx, e.config(), c.t, "", false)
+		e.pollKept(ctx)
+	}
+	restart()
+	if n := agySamples(t, e); n != 1 {
+		t.Fatalf("%d samples after a restart", n)
+	}
+	// The reset passes: the renewed window is a sample, once.
+	c.add(2 * time.Hour)
+	e.pollKept(ctx)
+	if n := agySamples(t, e); n != 2 || statusWindow(e, "4", "gemini-5h").Remaining != 100 {
+		t.Fatalf("%d samples after the reset", n)
+	}
+	restart()
+	if n := agySamples(t, e); n != 2 || statusWindow(e, "4", "gemini-5h").Remaining != 100 {
+		t.Fatalf("%d samples after another restart, window %+v", n, statusWindow(e, "4", "gemini-5h"))
+	}
+	// A newer reading is written.
+	c.add(time.Minute)
+	setKept(h, agyCard(c.t, 70))
+	e.pollKept(ctx)
+	if n := agySamples(t, e); n != 3 {
+		t.Fatalf("%d samples after a new reading", n)
+	}
+	// The samples of an account no longer loaded are forgotten.
+	h.auths[0].Disabled = true
+	e.poll(ctx, e.config(), c.t, "", false)
+	if len(e.state.Samples) != 0 {
+		t.Fatalf("samples kept %+v", e.state.Samples)
+	}
+}
+
+// The history of agy-cli windows Lamplighter no longer shows, as of an
+// account Magpie has not read since or that is no longer loaded, is
+// still found by the window kind.
+func TestAgyHistoryKindWithoutCurrentWindows(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
+	h, e := agyHost(t, c)
+	ctx := context.Background()
+	at := c.t.Add(-2 * time.Hour).Unix()
+	if err := e.history.Append(
+		store.Record{Kind: "s", Time: at, Group: agyGemini, Window: "gemini-5h", Remaining: 40, Source: "passive"},
+		store.Record{Kind: "s", Time: at, Group: agyGemini, Window: "gemini-weekly", Remaining: 80, Source: "passive"},
+		store.Record{Kind: "s", Time: at, Group: "antigravity:4:antigravity:claude-and-gpt-models", Window: "3p-5h", Remaining: 60, Source: "passive"},
+		store.Record{Kind: "s", Time: at, Group: "antigravity:4:antigravity:claude-and-gpt-models", Window: "3p-weekly", Remaining: 90, Source: "passive"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	check := func(state string) {
+		t.Helper()
+		for kind, want := range map[string][]string{"5h": {"gemini-5h", "3p-5h"}, "7d": {"gemini-weekly", "3p-weekly"}} {
+			resp, err := e.History(24*time.Hour, kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, s := range resp.Series {
+				if strings.HasPrefix(s.Group, "antigravity:4:") {
+					got = append(got, s.Window)
+				}
+			}
+			if strings.Join(got, ",") != strings.Join(want, ",") {
+				t.Fatalf("%s, %s: series %v", state, kind, got)
+			}
+			mcp, err := e.mcpHistoryRange(ctx, "24h", kind, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, s := range mcp.Series {
+				if strings.HasPrefix(s.Group, "antigravity:4:") {
+					n++
+				}
+			}
+			if n != 2 {
+				t.Fatalf("%s, %s: MCP series %+v", state, kind, mcp.Series)
+			}
+		}
+	}
+	setKept(h, host.KeptQuota{Pin: "4", NotRead: true})
+	e.pollKept(ctx)
+	check("not read")
+	h.auths[0].Disabled = true
+	e.poll(ctx, e.config(), c.t, "", false)
+	check("no longer loaded")
+}
