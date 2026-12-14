@@ -34,10 +34,12 @@ func redactStatus(s *Status) {
 	s.NotifyError = redact.Text(s.NotifyError)
 	for i := range s.Accounts {
 		s.Accounts[i].Error = redact.Text(s.Accounts[i].Error)
+		s.Accounts[i].UnreadReason = redact.Text(s.Accounts[i].UnreadReason)
 	}
 	for i := range s.Targets {
 		s.Targets[i].LastError = redact.Text(s.Targets[i].LastError)
 		s.Targets[i].CircuitReason = redact.Text(s.Targets[i].CircuitReason)
+		s.Targets[i].UnreadReason = redact.Text(s.Targets[i].UnreadReason)
 	}
 	for i := range s.Events {
 		s.Events[i] = redactEvent(s.Events[i])

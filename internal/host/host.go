@@ -142,6 +142,11 @@ type KeptQuota struct {
 	// a reading without any window Lamplighter reads.
 	Unreadable bool
 	Reason     string
+	// SignInRequired is set with Unreadable when the card's error is
+	// Magpie's word that the account has to be signed in again in Magpie,
+	// such as "Claude Code could not authenticate this account; sign in
+	// again in magpie": the credential is no longer valid.
+	SignInRequired bool
 }
 
 // ModelRequest is one ignition request through the Magpie gateway.

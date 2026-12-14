@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/config"
+	"github.com/PosvdM/magpie-lamplighter/internal/failure"
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/ignite"
 	"github.com/PosvdM/magpie-lamplighter/internal/notify"
@@ -85,6 +86,15 @@ type GroupView struct {
 	// (Cred.usageWithheld): it never has windows, and loadCreds keeps it
 	// so that the account has ignition targets.
 	withheld bool
+	// unread marks a group of an account whose quota comes only from
+	// Magpie, kept without windows while Magpie has no reading of the
+	// account that Lamplighter shows (keepUnreadGroups). unreadFive is set
+	// with it for a group that had a 5-hour window, or that is the
+	// account's main group (providers.Provider KeptGroups): it stays an
+	// ignition target, held while Magpie cannot read the account
+	// (keptHeldLocked).
+	unread     bool
+	unreadFive bool
 }
 
 func (g *GroupView) windows() []quota.Window {
@@ -216,8 +226,13 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota) bool {
 		e.recordPlan(ctx, cred, e.state.PlanFor(k.Pin), k.Plan, e.now())
 	}
 	e.noteKeptCard(cred, k)
+	if k.Unreadable {
+		e.keepUnreadGroups(cred, k)
+		if k.SignInRequired {
+			e.noteSignInRequired(ctx, cred, k)
+		}
+	}
 	if k.Unreadable && len(k.Groups) == 0 {
-		e.pruneKeptWindows(cred, nil)
 		delete(e.keptAt, k.Pin)
 		e.mu.Lock()
 		e.pollErrs[k.Pin] = keptUnreadable(k).Error()
@@ -226,6 +241,102 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota) bool {
 	}
 	e.applyKeptQuota(ctx, cred, k)
 	return true
+}
+
+// keptUnread is what the last card of an account whose groups are kept
+// without windows (keepUnreadGroups) said: Magpie's reason, and whether
+// it is Magpie's word that the account has to be signed in again.
+type keptUnread struct {
+	reason string
+	signIn bool
+}
+
+// keepUnreadGroups keeps the quota groups of cred, an account whose quota
+// comes only from Magpie and is still in Magpie's account list, when k,
+// its card, says Magpie's last attempt to read it failed. The account
+// stays in its groups, with their keys, labels and ignition targets, so
+// that the page, the history and the MCP tools still place it there.
+//
+// A card with only an error removes the windows, as it gives no reading
+// Magpie stands by, and keeps the groups without windows (unread). A card
+// whose windows are an earlier reading leaves the windows Lamplighter
+// shows as they are (applyKeptQuota does not apply it); only when the
+// account has no group, as after a restart, are its groups made from the
+// card's, without windows.
+//
+// When the account has no group and the card none either, the groups are
+// made from the provider's (providers.Provider KeptGroups): the main group
+// always, the others when state.json has a group of the account with
+// their key, as one Lamplighter saw before.
+func (e *Engine) keepUnreadGroups(cred *Cred, k host.KeptQuota) {
+	if len(k.Groups) == 0 {
+		e.pruneKeptWindows(cred, nil, true)
+	}
+	prefix := cred.Provider + ":" + cred.AuthIndex + ":"
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	has := false
+	for _, g := range e.groups {
+		if g.AuthIndex == cred.AuthIndex && g.Provider == cred.Provider {
+			has = true
+			break
+		}
+	}
+	if !has {
+		var defs []quota.RawGroup
+		five := map[string]bool{}
+		if len(k.Groups) > 0 {
+			for _, g := range k.Groups {
+				defs = append(defs, quota.RawGroup{Key: g.Key, SourceLabel: g.SourceLabel})
+				for _, w := range g.Windows {
+					if quota.IsFiveHour(w) {
+						five[g.Key] = true
+					}
+				}
+			}
+		} else if p := providers.Lookup(cred.Provider); p != nil {
+			for i, g := range p.KeptGroups {
+				if i == 0 {
+					five[g.Key] = true
+				} else if e.state == nil || e.state.Groups[prefix+g.Key] == nil {
+					continue
+				}
+				defs = append(defs, g)
+			}
+		}
+		for _, g := range defs {
+			key := prefix + g.Key
+			e.groups[key] = &GroupView{Key: key, Provider: cred.Provider, AuthIndex: cred.AuthIndex, SourceLabel: g.SourceLabel,
+				Label: labelFor(g.SourceLabel, cred), unread: true, unreadFive: five[g.Key]}
+		}
+	}
+	unread := false
+	for _, g := range e.groups {
+		if g.AuthIndex == cred.AuthIndex && g.unread {
+			unread = true
+		}
+	}
+	if unread {
+		e.keptUnread[cred.AuthIndex] = keptUnread{reason: k.Reason, signIn: k.SignInRequired}
+	} else {
+		delete(e.keptUnread, cred.AuthIndex)
+	}
+}
+
+// noteSignInRequired records the credential of cred, an account whose
+// quota comes only from Magpie, as invalid when k, its card, says the
+// account has to be signed in again in Magpie (host.KeptQuota
+// SignInRequired): a credential_invalid event, a notification and
+// credential_invalid in list_quotas, as for a credential a quota query
+// found rejected. A new reading of the account lets ignition try again
+// (noteKeptReading), and a working query ends the problem
+// (noteCredentialOK, from queryKept).
+func (e *Engine) noteSignInRequired(ctx context.Context, cred *Cred, k host.KeptQuota) {
+	if e.state == nil {
+		return
+	}
+	d := failure.Diagnosis{Reason: failure.ReasonAuth, Summary: k.Reason}
+	e.noteCredentialProblem(ctx, cred, e.accountGroup(cred.AuthIndex), d, sourceQuery, "")
 }
 
 func (e *Engine) drainUsage(ctx context.Context) {
@@ -378,6 +489,11 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 	for pin := range e.keptTrouble {
 		if byIndex[pin] == nil {
 			delete(e.keptTrouble, pin)
+		}
+	}
+	for pin := range e.keptUnread {
+		if byIndex[pin] == nil {
+			delete(e.keptUnread, pin)
 		}
 	}
 	for key, group := range e.groups {
@@ -1109,7 +1225,10 @@ func (e *Engine) applyKeptQuota(ctx context.Context, cred *Cred, k host.KeptQuot
 	if keptOnly {
 		e.noteKeptReading(cred, k.ReadAt)
 		e.noteFiveResets(cred, k.Groups)
-		e.pruneKeptWindows(cred, k.Groups)
+		e.pruneKeptWindows(cred, k.Groups, false)
+		e.mu.Lock()
+		delete(e.keptUnread, k.Pin)
+		e.mu.Unlock()
 	}
 	if len(groups) > 0 {
 		e.applyUsage(ctx, usageEvent{authIndex: k.Pin, groups: groups, at: k.ReadAt, kept: true})
@@ -1179,7 +1298,8 @@ func (e *Engine) noteFiveResets(cred *Cred, groups []quota.RawGroup) {
 
 // pruneKeptWindows removes the windows of cred, an account whose quota
 // comes only from Magpie, that groups, the groups of its kept card, do not
-// have, and the groups left without a window; nil groups remove them all.
+// have, and the groups left without a window; groups without any window
+// remove them all.
 // Magpie's card has every window of the account Magpie knows of: a window
 // it no longer gives, such as the 5-hour window of an account Magpie found
 // to have none, or a weekly window of a model the plan no longer has, is
@@ -1187,10 +1307,17 @@ func (e *Engine) noteFiveResets(cred *Cred, groups []quota.RawGroup) {
 // notification baseline of a removed window starts afresh when it returns
 // (store.WindowState Rebase), and an ignition target that loses its 5-hour
 // window forgets its observation of it.
-func (e *Engine) pruneKeptWindows(cred *Cred, groups []quota.RawGroup) {
+//
+// keep, for a card that gives no reading (keepUnreadGroups), removes
+// every window and keeps the groups without windows, marked unread. A
+// reading ends the unread state: the groups kept unread that it does not
+// have are removed, and its windows go to the others.
+func (e *Engine) pruneKeptWindows(cred *Cred, groups []quota.RawGroup, keep bool) {
 	prefix := cred.Provider + ":" + cred.AuthIndex + ":"
 	have := map[string]bool{}
+	read := map[string]bool{}
 	for _, g := range groups {
+		read[prefix+g.Key] = true
 		for _, w := range g.Windows {
 			have[prefix+g.Key+"|"+w.ID] = true
 		}
@@ -1202,6 +1329,13 @@ func (e *Engine) pruneKeptWindows(cred *Cred, groups []quota.RawGroup) {
 		if g.AuthIndex != cred.AuthIndex || !strings.HasPrefix(key, prefix) || g.withheld {
 			continue
 		}
+		if g.unread && !keep {
+			g.unread, g.unreadFive = false, false
+			if !read[key] && len(g.Windows) == 0 {
+				delete(e.groups, key)
+				continue
+			}
+		}
 		_, hadFive := g.fiveHour()
 		windows := make([]WindowView, 0, len(g.Windows))
 		for _, w := range g.Windows {
@@ -1212,6 +1346,9 @@ func (e *Engine) pruneKeptWindows(cred *Cred, groups []quota.RawGroup) {
 			}
 		}
 		if len(windows) == len(g.Windows) {
+			if keep && len(windows) == 0 {
+				g.unread = true
+			}
 			continue
 		}
 		g.Windows = windows
@@ -1220,7 +1357,12 @@ func (e *Engine) pruneKeptWindows(cred *Cred, groups []quota.RawGroup) {
 			g.rolling, g.startKnown = false, false
 		}
 		if len(windows) == 0 {
-			delete(e.groups, key)
+			if keep {
+				g.unread = true
+				g.unreadFive = g.unreadFive || hadFive
+			} else {
+				delete(e.groups, key)
+			}
 		}
 	}
 	e.mu.Unlock()

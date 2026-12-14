@@ -345,6 +345,9 @@ type GroupStatus struct {
 	Label       string         `json:"label"`
 	SourceLabel string         `json:"source_label"`
 	Windows     []WindowStatus `json:"windows"`
+	// Unread is set for a group kept without windows while Magpie cannot
+	// read the account (GroupView unread); see AccountStatus Unread.
+	Unread bool `json:"unread,omitempty"`
 }
 
 // AccountStatus is one credential on the status page.
@@ -366,8 +369,14 @@ type AccountStatus struct {
 	// (providers.UsageWithheld): its groups have no windows, and it is
 	// neither read nor refreshed; the page shows why in place of its
 	// quota.
-	UsageWithheld bool          `json:"usage_withheld,omitempty"`
-	Groups        []GroupStatus `json:"groups"`
+	UsageWithheld bool `json:"usage_withheld,omitempty"`
+	// Unread is set while the account's groups are kept without windows
+	// because Magpie cannot read it (keepUnreadGroups): "sign_in" when
+	// Magpie says it has to be signed in again, otherwise "unreadable".
+	// UnreadReason is Magpie's reason.
+	Unread       string        `json:"unread,omitempty"`
+	UnreadReason string        `json:"unread_reason,omitempty"`
+	Groups       []GroupStatus `json:"groups"`
 	// Plan is the name of the account's plan, empty while it is not known,
 	// and DefaultWeight the weight of the account in the total of several
 	// accounts when account_weights does not set one.
@@ -616,6 +625,7 @@ func (e *Engine) Status() Status {
 			CredentialProblem: e.credProblems[cred.AuthIndex],
 			UsageWithheld:     cred.usageWithheld(),
 		}
+		account.Unread, account.UnreadReason = e.unreadOfLocked(cred.AuthIndex)
 		plan := providers.PlanOf(cred.Provider, e.plans[cred.AuthIndex])
 		account.Plan, account.DefaultWeight = plan.Name, plan.Weight
 		var groups []*GroupView
@@ -631,7 +641,7 @@ func (e *Engine) Status() Status {
 			return groups[i].Key < groups[j].Key
 		})
 		for _, group := range groups {
-			gs := GroupStatus{Key: group.Key, Label: group.Label, SourceLabel: group.SourceLabel}
+			gs := GroupStatus{Key: group.Key, Label: group.Label, SourceLabel: group.SourceLabel, Unread: group.unread}
 			for _, w := range group.Windows {
 				gs.Windows = append(gs.Windows, WindowStatus{
 					ID:            w.ID,

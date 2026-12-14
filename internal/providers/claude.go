@@ -26,6 +26,13 @@ var claude = &Provider{
 	Ignite:  true,
 	Kept:    true,
 	Plan:    claudePlan,
+	// The groups of claudeKept in internal/magpie/kept.go.
+	KeptGroups: []quota.RawGroup{
+		{Key: "claude:main", SourceLabel: "Claude"},
+		{Key: "claude:seven-day-opus", SourceLabel: "Claude"},
+		{Key: "claude:seven-day-sonnet", SourceLabel: "Claude"},
+		{Key: FableGroupKey, SourceLabel: "Fable"},
+	},
 	Ignition: &Ignition{
 		Protocol: "claude",
 		Body: func(model string) map[string]any {

@@ -253,14 +253,19 @@ type quotaWindowDTO struct {
 	Source      string     `json:"source"`
 }
 type quotaAccountDTO struct {
-	Account           string           `json:"account"`
-	Plan              string           `json:"plan"`
-	Weight            float64          `json:"weight"`
-	CredentialInvalid bool             `json:"credential_invalid"`
-	Suspended         bool             `json:"account_suspended"`
-	Error             string           `json:"recent_error,omitempty"`
-	NextIgnition      *modelTime       `json:"next_ignition"`
-	Windows           []quotaWindowDTO `json:"windows"`
+	Account           string     `json:"account"`
+	Plan              string     `json:"plan"`
+	Weight            float64    `json:"weight"`
+	CredentialInvalid bool       `json:"credential_invalid"`
+	Suspended         bool       `json:"account_suspended"`
+	Error             string     `json:"recent_error,omitempty"`
+	NextIgnition      *modelTime `json:"next_ignition"`
+	// Unreadable marks an account Magpie cannot read: it stays in its
+	// quota pool without windows and counts in no total. UnreadableReason
+	// is Magpie's reason.
+	Unreadable       bool             `json:"quota_unreadable,omitempty"`
+	UnreadableReason string           `json:"unreadable_reason,omitempty"`
+	Windows          []quotaWindowDTO `json:"windows"`
 }
 type aggregateDTO struct {
 	Window       string     `json:"window"`
@@ -337,7 +342,9 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 		}
 		hasWindows := false
 		for _, g := range a.Groups {
-			if len(g.Windows) == 0 {
+			// A group kept while Magpie cannot read the account keeps the
+			// account in its pool, without windows.
+			if len(g.Windows) == 0 && !g.Unread {
 				continue
 			}
 			hasWindows = true
@@ -347,12 +354,15 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 			key := a.Provider + "|" + g.SourceLabel
 			group := byGroup[key]
 			if group == nil {
-				group = &quotaGroupDTO{Provider: a.Provider, Group: g.SourceLabel, byWindow: map[string]*aggregateDTO{}}
+				group = &quotaGroupDTO{Provider: a.Provider, Group: g.SourceLabel, Totals: []*aggregateDTO{}, byWindow: map[string]*aggregateDTO{}}
 				byGroup[key] = group
 				groups = append(groups, group)
 			}
 			queryErr := safeQueryError(a)
 			account := quotaAccountDTO{Account: label, Plan: a.Plan, Weight: weight, CredentialInvalid: credentialInvalid(a), Suspended: a.CredentialProblem == failure.ReasonSuspended, Error: queryErr, NextIgnition: describeTime(targets[g.Key].NextDue, s.Now), Windows: []quotaWindowDTO{}}
+			if g.Unread {
+				account.Unreadable, account.UnreadableReason = true, a.UnreadReason
+			}
 			for _, w := range g.Windows {
 				target := targets[g.Key]
 				target.Rolling = startStates[g.Key][1]

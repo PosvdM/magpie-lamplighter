@@ -50,7 +50,7 @@ func claudeHeld(t *testing.T, e *Engine) string {
 // A card whose last reading failed is no reading: the windows of the
 // last good reading stay, are not renewed after their reset, automatic
 // ignition waits, and the account shows why. A card with only an error
-// removes the windows.
+// removes the windows and keeps the group, held.
 func TestUnreadableClaudeCardIsNeitherRenewedNorIgnited(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t.Add(-4*time.Hour), c.t.Add(time.Minute), 10))
@@ -80,14 +80,17 @@ func TestUnreadableClaudeCardIsNeitherRenewedNorIgnited(t *testing.T) {
 		t.Fatalf("ignited %+v", h.executed)
 	}
 
-	// Only an error, no windows: the account keeps no window, so it has
-	// no target.
+	// Only an error, no windows: the account keeps no window, but keeps
+	// its group and its target, held.
 	h.kept = []host.KeptQuota{{Pin: "3", Unreadable: true, Reason: "signed out"}}
 	c.add(time.Minute)
 	e.pollKept(ctx)
 	e.performDue(ctx, cfg)
-	if len(h.executed) != 0 || claudeHeld(t, e) != "none" {
-		t.Fatalf("ignited %+v", h.executed)
+	if len(h.executed) != 0 || claudeHeld(t, e) != heldUnread {
+		t.Fatalf("ignited %+v, held %q", h.executed, claudeHeld(t, e))
+	}
+	if w := statusWindow(e, "3", quota.WindowFiveHour); w.ID != "" {
+		t.Fatalf("a window stayed: %+v", w)
 	}
 
 	// A good reading ends the hold; its window renews after its reset,

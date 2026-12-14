@@ -65,6 +65,32 @@ type TargetView struct {
 	// heldUnread or heldResetUnknown, "" when it does not; NextDue is
 	// then zero. A manual ignition still runs.
 	Held string `json:"held,omitempty"`
+	// Unread is set for a target whose group is kept without windows
+	// while Magpie cannot read the account (GroupView unread):
+	// unreadSignIn when Magpie says the account has to be signed in
+	// again, otherwise unreadFailed. UnreadReason is Magpie's reason.
+	Unread       string `json:"unread,omitempty"`
+	UnreadReason string `json:"unread_reason,omitempty"`
+}
+
+// The values of TargetView Unread, GroupStatus Unread and AccountStatus
+// Unread.
+const (
+	unreadFailed = "unreadable"
+	unreadSignIn = "sign_in"
+)
+
+// unreadOfLocked is the Unread value and reason of the account pin, ""
+// when its groups are not kept unread. The caller holds mu.
+func (e *Engine) unreadOfLocked(pin string) (string, string) {
+	u, ok := e.keptUnread[pin]
+	if !ok {
+		return "", ""
+	}
+	if u.signIn {
+		return unreadSignIn, u.reason
+	}
+	return unreadFailed, u.reason
 }
 
 // The reasons automatic ignition of a target of an account whose quota
@@ -113,6 +139,9 @@ type target struct {
 	source string
 	// held is keptHeldLocked of the group when the target was collected.
 	held string
+	// unread and unreadReason are unreadOfLocked of the account for a
+	// group kept unread.
+	unread, unreadReason string
 	// automatic marks the requests of an automatic ignition, which pass
 	// admit before they are sent.
 	automatic bool
@@ -154,8 +183,10 @@ func groupIgnitable(cfg config.Config, provider, sourceLabel string) bool {
 }
 
 // ignitionTarget reports whether group is an ignition target under cfg: it
-// has a 5-hour window, or is a group of an account whose usage Magpie
-// withholds, and groupIgnitable accepts it. ignition.enabled is checked by
+// has a 5-hour window, is a group of an account whose usage Magpie
+// withholds, or is kept without windows while Magpie cannot read its
+// account and had one (GroupView unreadFive), and groupIgnitable accepts
+// it. ignition.enabled is checked by
 // the callers: a manual ignition ignores it. Automatic and manual
 // ignition, the admission of each automatic request (admit) and the
 // magpie_warmup list of the status all use this rule.
@@ -164,7 +195,7 @@ func ignitionTarget(cfg config.Config, group *GroupView) bool {
 		return false
 	}
 	_, ok := group.fiveHour()
-	return ok || group.withheld
+	return ok || group.withheld || group.unreadFive
 }
 
 // withheldReset is when the 5-hour window of a target of an account whose
@@ -198,6 +229,9 @@ func (e *Engine) collectTargets(cfg config.Config) []target {
 		snapshot := *group
 		snapshot.Windows = append([]WindowView(nil), group.Windows...)
 		t := target{group: snapshot, cred: cred, reset: w.Reset, source: string(w.Source), held: e.keptHeldLocked(group)}
+		if group.unread {
+			t.unread, t.unreadReason = e.unreadOfLocked(group.AuthIndex)
+		}
 		if group.withheld && e.state != nil {
 			t.reset = withheldReset(e.state.Target(group.Key))
 		}
@@ -279,6 +313,8 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 			CircuitReason:       ts.CircuitReason,
 			UsageWithheld:       t.group.withheld,
 			Held:                t.held,
+			Unread:              t.unread,
+			UnreadReason:        t.unreadReason,
 		}
 		if view.UsageWithheld {
 			// No reading tells the window's reset.
