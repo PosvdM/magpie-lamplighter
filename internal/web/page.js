@@ -860,7 +860,7 @@
   // Bars and the chart color quota in five levels: empty at 0% and full at
   // 100%, judged on the raw value, so 99.6% is not full; between them low,
   // medium and high, split by the first two notification thresholds, the
-  // same split as the 🟡 and 🔴 notifications. Cards, chart bands, swatches,
+  // same split as the 🟡 and 🟠 notifications. Cards, chart bands, swatches,
   // tooltips and the legend all use quotaLevel.
   function quotaThresholds() {
     var cfg = status && status.config ? status.config : {};
@@ -1932,7 +1932,7 @@
     if (starts("✅")) return "recovery";
     if (title.indexOf("点火已暂停") >= 0 || title.indexOf("ignition paused") >= 0) return "circuit";
     if (starts("🎫")) return "plan";
-    if (starts("🟡") || starts("🔴")) return "quota";
+    if (starts("🟡") || starts("🟠") || starts("🔴")) return "quota";
     if (starts("⏰")) return "reminder";
     return "";
   }

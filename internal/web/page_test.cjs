@@ -1137,6 +1137,7 @@ test("older notifications are told by their titles", () => {
   assert.equal(kind("⚠️ Gemini ignition paused"), "circuit");
   assert.equal(kind("🎫 GPT · 套餐 plus → free"), "plan");
   assert.equal(kind("🟡 GPT · 5h 45%"), "quota");
+  assert.equal(kind("🟠 GPT · 5h 18%"), "quota");
   assert.equal(kind("🔴 GPT · 5h 5%"), "quota");
   assert.equal(kind("⏰ GPT · 5h 重置提醒"), "reminder");
   // Codex reset signals also start with ✅ but report no reset of an account.

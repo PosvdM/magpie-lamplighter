@@ -86,15 +86,43 @@ func TestCriticalIsTimeSensitive(t *testing.T) {
 	}
 }
 
-func TestLowIsRedButNotTimeSensitive(t *testing.T) {
+func TestLowIsOrangeButNotTimeSensitive(t *testing.T) {
 	sender := &fakeSender{}
 	st := store.NewState()
 	now := time.Now()
 	a := alerts(config.Default(), sender)
 	a.ProcessGroup(context.Background(), st, group(80, 80, now), now)
 	a.ProcessGroup(context.Background(), st, group(18, 80, now), now)
-	if sender.sent[0].Level != LevelActive || !strings.HasPrefix(sender.sent[0].Title, "🔴") {
+	if sender.sent[0].Level != LevelActive || !strings.HasPrefix(sender.sent[0].Title, "🟠 ") {
 		t.Fatalf("got %+v", sender.sent[0])
+	}
+}
+
+// The icon of a notification with several windows follows the worst one:
+// low 5-hour and notice 7-day is orange, critical 5-hour and low 7-day
+// red, and an empty window red.
+func TestIconFollowsTheWorstWindow(t *testing.T) {
+	for _, tc := range []struct {
+		five, seven float64
+		prefix      string
+		level       string
+	}{
+		{45, 80, "🟡 ", LevelActive},
+		{18, 45, "🟠 ", LevelActive},
+		{45, 18, "🟠 ", LevelActive},
+		{8, 18, "🔴 ", LevelTimeSensitive},
+		{18, 8, "🔴 ", LevelTimeSensitive},
+		{0, 80, "🔴 ", LevelTimeSensitive},
+	} {
+		sender := &fakeSender{}
+		st := store.NewState()
+		now := time.Now()
+		a := alerts(config.Default(), sender)
+		a.ProcessGroup(context.Background(), st, group(80, 80, now), now)
+		a.ProcessGroup(context.Background(), st, group(tc.five, tc.seven, now), now)
+		if len(sender.sent) != 1 || !strings.HasPrefix(sender.sent[0].Title, tc.prefix) || sender.sent[0].Level != tc.level {
+			t.Fatalf("5h %v, 7d %v: got %+v", tc.five, tc.seven, sender.sent)
+		}
 	}
 }
 
@@ -542,8 +570,8 @@ func TestThresholdBounceNotifiesOnce(t *testing.T) {
 		for _, v := range []float64{60, 50, 51, 50, 49, 21, 20, 21, 19.99, 20} {
 			a.ProcessGroup(context.Background(), st, group(v, 80, now), now)
 		}
-		if len(sender.sent) != 2 || !strings.HasPrefix(sender.sent[0].Title, "🟡") || !strings.HasPrefix(sender.sent[1].Title, "🔴") {
-			t.Fatalf("recovery=%s: want one yellow and one red alert, got %+v", recovery, sender.sent)
+		if len(sender.sent) != 2 || !strings.HasPrefix(sender.sent[0].Title, "🟡") || !strings.HasPrefix(sender.sent[1].Title, "🟠") {
+			t.Fatalf("recovery=%s: want one yellow and one orange alert, got %+v", recovery, sender.sent)
 		}
 	}
 }
