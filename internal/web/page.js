@@ -270,7 +270,7 @@
       timezone: "时区", timezone_name: "IANA 时区名称", timezone_save: "保存",
       timezone_unsaved: "时区尚未保存，确认输入框中的时区后点“保存”。",
       timezone_hint: "点火时间、通知和页面中的时间按这个时区计算，不依赖服务器的时区（Magpie 的 Docker 镜像为 UTC）。尚未保存时，输入框中预填浏览器的时区。",
-      start_hour: "每日开始（时）", end_hour: "每日结束（时）", end_grace: "结束后宽限（分钟）",
+      start_hour: "每日开始（时）", end_hour: "每日结束（时）",
       grace: "重置后延迟（秒）", failure_retry: "失败重试间隔（秒）", max_transient: "临时错误上限（次）",
       services: "服务", col_service: "服务", col_ignition_model: "点火模型",
       monitor_service: "监控 {0}", ignite_service: "点火 {0}", model_auto: "自动：{0}",
@@ -311,10 +311,10 @@
       blocked_5h: "5 小时额度已用完", blocked_7d: "7 天额度已用完", blocked_other: "{0}额度已用完",
       blocked_until: "{0} 重置后恢复点火", blocked_wait: "额度恢复后恢复点火",
       paused_until: "暂停至 {0}", failures: "失败 {0} 次", rolling: "窗口未开始", normal: "正常",
-      withheld_due: "没有额度读数，上次点火成功 5 小时再加宽限秒数后再点火",
+      withheld_due: "没有额度读数，在上次点火成功 5 小时后的下一格点火",
       held_unread: "等待 Magpie 读到额度", held_unread_note: "Magpie 上次没有读到这个账号的额度，读到之前不自动点火，可以手动点火",
       held_reset_unknown: "重置时间未知", held_reset_unknown_note: "读数没有重置时间，5 小时窗口可能仍在使用。读到重置时间或上次读到的重置时间过去之前不自动点火，可以手动点火",
-      ignition_note: "每天 {0}:00 开始，之后在每次重置后 {1} 秒点火，最晚到 {2}。",
+      ignition_note: "每天在 {0} 点火：5 小时窗口在这一格没在计时就点火，在重置后 {1} 秒、格后 10 分钟内；赶不上就等下一格，不补点。",
       no_targets: "没有启用点火的额度组。",
       ignite_now: "立即点火",
       ignite_confirm: "立即向 {0} 发送一次点火请求？这会开始一个新的 5 小时窗口。",
@@ -466,7 +466,7 @@
       timezone: "Time zone", timezone_name: "IANA time zone name", timezone_save: "Save",
       timezone_unsaved: "The time zone is not saved yet. Check the time zone in the field and click Save.",
       timezone_hint: "Ignition, notifications and this page use this time zone, whatever the server's time zone is (UTC in Magpie's Docker image). Until one is saved, the field shows this browser's time zone.",
-      start_hour: "Daily start (hour)", end_hour: "Daily end (hour)", end_grace: "Grace after end (min)",
+      start_hour: "Daily start (hour)", end_hour: "Daily end (hour)",
       grace: "Delay after reset (s)", failure_retry: "Retry after failure (s)", max_transient: "Transient error limit",
       services: "Services", col_service: "Service", col_ignition_model: "Ignition model",
       monitor_service: "Monitor {0}", ignite_service: "Ignite {0}", model_auto: "Auto: {0}",
@@ -507,10 +507,10 @@
       blocked_5h: "5-hour quota used up", blocked_7d: "7-day quota used up", blocked_other: "{0} quota used up",
       blocked_until: "Ignition resumes after the reset at {0}", blocked_wait: "Ignition resumes when the quota recovers",
       paused_until: "Paused until {0}", failures: "{0} failures", rolling: "Window not started", normal: "Normal",
-      withheld_due: "No quota reading; ignites again 5 hours plus the grace seconds after the last success",
+      withheld_due: "No quota reading; ignited at the first slot 5 hours after the last success",
       held_unread: "Waiting for Magpie to read the quota", held_unread_note: "Magpie could not read this account's quota last time. No automatic ignition until it does; you can still ignite manually.",
       held_reset_unknown: "Reset time unknown", held_reset_unknown_note: "The reading has no reset time, and the 5-hour window may still be in use. No automatic ignition until a reading has one or the last reset read has passed; you can still ignite manually.",
-      ignition_note: "Starts at {0}:00 every day, then ignites {1} seconds after each reset, until {2}.",
+      ignition_note: "Ignites at {0} every day: a 5-hour window not running at a slot is ignited {1} seconds after its reset, within 10 minutes of the slot; a slot missed is not made up for.",
       no_targets: "No quota group has ignition enabled.",
       ignite_now: "Ignite now",
       ignite_confirm: "Send an ignition request to {0} now? This starts a new 5-hour window.",
@@ -1625,6 +1625,17 @@
     return { kind: "success", text: tr("normal") };
   }
 
+  // The hours of the daily ignition slots (ignite.Schedule.daySlots): every
+  // 5 hours from start_hour, the last one not after end_hour, which is on
+  // the next day when it is not after start_hour. A slot at the next
+  // start_hour belongs to the next day.
+  function ignitionSlots(ignition) {
+    var start = ignition.start_hour || 0, end = ignition.end_hour || 0, out = [];
+    if (end <= start) end += 24;
+    for (var hour = start; hour <= end && hour < start + 24; hour += 5) out.push(hour % 24);
+    return out;
+  }
+
   // The ignition card shows only while ignition is on.
   function renderTargets() {
     var body = $("targets");
@@ -1632,8 +1643,7 @@
     var ignition = (status.config && status.config.ignition) || {};
     $("ignition-card").hidden = !ignition.enabled;
     if (!ignition.enabled) return;
-    var endMinutes = (ignition.end_hour || 0) * 60 + (ignition.end_grace_minutes || 0);
-    $("ignition-note").textContent = translate("ignition_note", pad(ignition.start_hour), ignition.grace_seconds, pad(Math.floor(endMinutes / 60) % 24) + ":" + pad(endMinutes % 60));
+    $("ignition-note").textContent = translate("ignition_note", ignitionSlots(ignition).map(function (hour) { return pad(hour) + ":00"; }).join(lang === "zh" ? "、" : ", "), ignition.grace_seconds);
     if (!status.targets.length) {
       body.appendChild(el("tr", {}, [el("td", { colspan: "7", class: "empty", text: translate("no_targets") })]));
       return;
@@ -4954,6 +4964,9 @@
     // text does not parse keeps the value the plugin uses.
     if ((top === "ignition" || top === "reset_reminder_hours") && !base) base = status.config && status.config[top];
     if (base && typeof base === "object") patch[top] = JSON.parse(JSON.stringify(base));
+    // end_grace_minutes is a setting that no longer exists; an older
+    // config.json can still hold it.
+    if (top === "ignition" && patch.ignition) delete patch.ignition.end_grace_minutes;
     Array.prototype.forEach.call($("settings").elements, function (input) {
       if (!input.name || topKey(input.name) !== top) return;
       var value, saved = state(input);

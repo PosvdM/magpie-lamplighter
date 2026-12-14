@@ -52,7 +52,7 @@ func claudeHeld(t *testing.T, e *Engine) string {
 // ignition waits, and the account shows why. A card with only an error
 // removes the windows.
 func TestUnreadableClaudeCardIsNeitherRenewedNorIgnited(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t.Add(-4*time.Hour), c.t.Add(time.Minute), 10))
 	ctx := context.Background()
 	cfg := e.config()
@@ -90,10 +90,12 @@ func TestUnreadableClaudeCardIsNeitherRenewedNorIgnited(t *testing.T) {
 		t.Fatalf("ignited %+v", h.executed)
 	}
 
-	// A good reading ends the hold; its window renews after its reset.
-	h.kept = []host.KeptQuota{claudeCard("3", c.t, c.t.Add(time.Hour), 10)}
+	// A good reading ends the hold; its window renews after its reset,
+	// and is ignited at the 17:00 slot.
+	slot := time.Date(2026, 12, 1, 17, 0, 0, 0, shanghai)
+	h.kept = []host.KeptQuota{claudeCard("3", c.t, slot, 10)}
 	e.pollKept(ctx)
-	c.add(time.Hour + time.Minute)
+	c.t = slot.Add(time.Minute)
 	e.pollKept(ctx)
 	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining != 100 || claudeHeld(t, e) != "" {
 		t.Fatalf("after a good reading: %+v, held %q", w, claudeHeld(t, e))
@@ -108,7 +110,7 @@ func TestUnreadableClaudeCardIsNeitherRenewedNorIgnited(t *testing.T) {
 // unknown, not one that has not started: automatic ignition waits. A full
 // window without a reset has not started.
 func TestClaudeWindowWithoutAResetIsNotIgnited(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, time.Time{}, 60))
 	ctx := context.Background()
 	cfg := e.config()
@@ -131,7 +133,7 @@ func TestClaudeWindowWithoutAResetIsNotIgnited(t *testing.T) {
 
 // Windows and groups that a newer card no longer has are removed.
 func TestClaudeWindowsMissingFromANewCardAreRemoved(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	card := claudeCard("3", c.t, c.t.Add(time.Hour), 40)
 	card.Groups = append(card.Groups, quota.RawGroup{Key: "claude:opus", SourceLabel: "Opus", Windows: []quota.Window{
 		{ID: quota.WindowSevenDay, Label: quota.LabelSevenDay, Remaining: 70, Reset: c.t.Add(48 * time.Hour), Period: quota.SevenDays},
@@ -183,7 +185,7 @@ func (f *flakySender) Send(_ context.Context, msg notify.Message) error {
 // kept reading, also while Magpie's card is the same: a reset reminder
 // comes on time, and a recovery that failed to send is sent again.
 func TestClaudeAlertsDoNotWaitForANewReading(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, _, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(3*time.Hour), 50))
 	sender := &flakySender{}
 	e.alerts.Sender = sender
@@ -228,7 +230,7 @@ func TestClaudeAlertsDoNotWaitForANewReading(t *testing.T) {
 // A card with only an error is refreshed at most once per keptRefreshAge,
 // as one whose last reading failed.
 func TestErrorOnlyClaudeCardBacksOff(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.keptOnly = true
 	h.kept = []host.KeptQuota{{Pin: "3", Unreadable: true, Reason: "signed out"}}
@@ -258,7 +260,7 @@ func TestErrorOnlyClaudeCardBacksOff(t *testing.T) {
 // A loop refreshes one old Claude reading at most, its probes included,
 // and the refresh leaves the round's renewal of an expired Codex sign-in.
 func TestOneClaudeRefreshPerLoop(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.keptOnly = true
 	h.auths = append(h.auths, authEntry{ID: "claude-b.json", AuthIndex: "6", Name: "claude-b.json", Provider: "claude", Email: "you@example.com"})
@@ -354,7 +356,7 @@ func TestViewRefreshAsksMagpieNothing(t *testing.T) {
 // An account whose monitoring is switched off and on again shows its
 // windows from the same kept card.
 func TestClaudeAccountReturnsWithTheSameCard(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, _, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t.Add(-time.Hour), c.t.Add(time.Hour), 40))
 	ctx := context.Background()
 	cfg := e.config()
@@ -385,7 +387,7 @@ func TestClaudeAccountReturnsWithTheSameCard(t *testing.T) {
 // The plan "Max" of an older state.json is the same as Magpie's "max":
 // no plan change, and the alerts keep their baseline.
 func TestOldClaudeMaxPlanIsNoChange(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, _, sender := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(time.Hour), 40))
 	ctx := context.Background()
 	e.state.PlanFor("3").Plan = "claude_max"
@@ -419,7 +421,7 @@ func TestOldClaudeMaxPlanIsNoChange(t *testing.T) {
 // The rate-limit headers of an ignition's response confirm nothing: only
 // a kept card read after the request does.
 func TestClaudeIgnitionIgnoresResponseHeaders(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t.Add(-4*time.Hour), c.t.Add(-time.Minute), 10))
 	ctx := context.Background()
 	e.poll(ctx, e.config(), c.t, "", false)

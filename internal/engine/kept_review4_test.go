@@ -21,7 +21,7 @@ import (
 // round has run: the loop may refresh one of them.
 func twoClaudeEngine(t *testing.T) (*Engine, *fakeHost, *renewHost, *clock) {
 	t.Helper()
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.keptOnly = true
 	h.auths = append(h.auths, authEntry{ID: "claude-b.json", AuthIndex: "6", Name: "claude-b.json", Provider: "claude", Email: "you@example.com"})
@@ -106,7 +106,7 @@ func TestUnsentClaudeRefreshTakesNoTurn(t *testing.T) {
 // keptSendGap from then, also after the clock was set back, and no
 // longer.
 func TestFutureClaudeSendTimeCountsFromTheStart(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.keptOnly = true
 	dir := t.TempDir()
@@ -136,7 +136,7 @@ func TestFutureClaudeSendTimeCountsFromTheStart(t *testing.T) {
 // window was removed before, as by a card with only an error; once that
 // reset has passed, it is.
 func TestFullClaudeWindowOfAnUnknownResetAfterAnErrorCard(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(3*time.Hour), 50))
 	ctx := context.Background()
 	e.poll(ctx, e.config(), c.t, "", false)
@@ -169,7 +169,7 @@ func TestFullClaudeWindowOfAnUnknownResetAfterAnErrorCard(t *testing.T) {
 // the window shown, and does not observe it again: the ignition target's
 // observation, retry time and circuit stay as they were.
 func TestKeptFiveHourWindowIsNotObservedAgain(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(3*time.Hour), 50))
 	ctx := context.Background()
 	e.poll(ctx, e.config(), c.t, "", false)

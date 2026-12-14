@@ -195,8 +195,7 @@ func TestAgyAccountReachesOnlyMagpie(t *testing.T) {
 	cfg.Timezone = "Asia/Shanghai"
 	cfg.Ignition.Enabled = true
 	// The test runs on the real clock: ignition hours from 0:00 to 0:00
-	// the next day cover every time of day, so the ignition below is due
-	// whenever the test runs.
+	// the next day cover every time of day.
 	cfg.Ignition.StartHour, cfg.Ignition.EndHour = 0, 0
 	p := cfg.Provider("antigravity")
 	p.Monitor, p.Ignite = true, true
@@ -224,6 +223,10 @@ func TestAgyAccountReachesOnlyMagpie(t *testing.T) {
 	}
 	// The account was never ignited: ignition confirms the sign-in and
 	// sends the request through the gateway, whose answer is the success.
+	// The engine's clock is put on a slot, at which it is due.
+	slot := time.Now().In(shanghai).Truncate(time.Hour)
+	slot = slot.Add(-time.Duration(slot.Hour()%5) * time.Hour)
+	e.now = func() time.Time { return slot }
 	e.performDue(ctx, e.config())
 	if gateway.sent("POST /v1/chat/completions") != 1 || len(eventsOf(e, "ignite")) != 1 {
 		t.Fatalf("requests %v, events %+v", gateway.requests, e.Status().Events)

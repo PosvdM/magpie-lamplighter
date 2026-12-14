@@ -556,6 +556,24 @@ test("fields skipped by patch construction keep their drafts after confirmation"
   assert.equal(b.settingsDirty, false);
 });
 
+test("saving ignition drops end_grace_minutes that an older config.json still holds", () => {
+  const { ctx, a, edit } = settingsSaveContext();
+  ctx.rawConfig.ignition = { enabled: true, start_hour: 7, end_hour: 22, end_grace_minutes: 30, grace_seconds: 3 };
+  edit(a, "8");
+  const patch = plain(ctx.buildPatch("ignition", ctx.captureIntent(["ignition"])));
+  assert.deepEqual(patch.ignition, { enabled: true, start_hour: 8, end_hour: 22, grace_seconds: 3 });
+  // The saved object is left as it is until the patch is confirmed.
+  assert.equal(ctx.rawConfig.ignition.end_grace_minutes, 30);
+});
+
+test("the ignition note lists the slots of the day", () => {
+  const ctx = context(["ignitionSlots"], {});
+  assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 7, end_hour: 22 })), [7, 12, 17, 22]);
+  assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 7, end_hour: 21 })), [7, 12, 17]);
+  assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 20, end_hour: 2 })), [20, 1]);
+  assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 0, end_hour: 0 })), [0, 5, 10, 15, 20]);
+});
+
 test("recreated account inputs inherit drafts and failures and receive later save results", async () => {
   const { ctx, heading, row, field, name } = accountSaveContext("name");
   ctx.saveAccountField(name, row); await ctx.saveQueue;
@@ -4474,19 +4492,21 @@ test("a target of an account whose usage Magpie withholds shows how it is schedu
     children.filter(Boolean).forEach(child => node.appendChild(child));
     return node;
   };
-  const ctx = context(["targetStatus", "renderTargets"], {
+  const ctx = context(["targetStatus", "renderTargets", "ignitionSlots"], {
     status: { config: { ignition: { enabled: true, start_hour: 7, end_hour: 23 } }, targets: [
       { key: "antigravity:4:gemini", label: "Gemini", usage_withheld: true, next_due: "2026-11-21T12:00:00Z", consecutive_failures: 0 },
       { key: "antigravity:5:gemini", label: "Gemini", next_due: "2026-11-21T10:00:00Z", consecutive_failures: 0 },
     ] },
     $: id => ({ targets: rows, "ignition-card": card, "ignition-note": note })[id],
-    clear: node => { node.textContent = ""; }, el: element, pad: String,
+    clear: node => { node.textContent = ""; }, el: element, pad: String, lang: "zh",
     translate: (key, value) => value === undefined ? key : key + ": " + value,
     groupTitle: (key, label) => label, parseTime: () => null, badge: (kind, text) => element("span", { class: kind, text }),
     maskedNodes: text => [element("span", { text })], fmtDateTime: String, fmtDateTimeDay: String,
     confirmed: (button, message) => { asked.push(message); return false; },
   });
   ctx.renderTargets();
+  // The note lists the slots of the day.
+  assert.equal(note.textContent, "ignition_note: 7:00、12:00、17:00、22:00");
   const buttons = rows.children.map(row => row.children[6].children[0]);
   assert.ok(buttons.every(button => !button.attrs.disabled));
   // Its confirmation does not promise a new 5-hour window.

@@ -352,7 +352,7 @@ func TestClaudeIgnitionConfirmationTakesTheKeptRefresh(t *testing.T) {
 			name = "refresh does not return"
 		}
 		t.Run(name, func(t *testing.T) {
-			c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+			c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 			h := claudeIgnitionHost(c, nil)
 			ignited := false
 			base := h.http

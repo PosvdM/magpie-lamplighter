@@ -28,36 +28,6 @@ func TestWaitsForDailyStart(t *testing.T) {
 	}
 }
 
-func TestUsesResetPlusGrace(t *testing.T) {
-	reset := local(10, 0)
-	due := schedule().DueAt(&store.TargetState{}, reset, local(9, 0))
-	if !due.Equal(reset.Add(3 * time.Second)) {
-		t.Fatalf("due %v", due.In(shanghai))
-	}
-}
-
-func TestResetAfterCutoffWaitsForNextDay(t *testing.T) {
-	due := schedule().DueAt(&store.TargetState{}, local(23, 0), local(20, 0))
-	if !due.Equal(local(7, 0).AddDate(0, 0, 1)) {
-		t.Fatalf("due %v", due.In(shanghai))
-	}
-}
-
-func TestAfterCutoffWaitsForNextDay(t *testing.T) {
-	due := schedule().DueAt(&store.TargetState{}, time.Time{}, local(22, 31))
-	if !due.Equal(local(7, 0).AddDate(0, 0, 1)) {
-		t.Fatalf("due %v", due.In(shanghai))
-	}
-}
-
-func TestExpiredResetIsDueNow(t *testing.T) {
-	now := local(12, 0)
-	due := schedule().DueAt(&store.TargetState{}, local(11, 59), now)
-	if !due.Equal(now) {
-		t.Fatalf("due %v", due.In(shanghai))
-	}
-}
-
 func TestRollingResetIsDetectedFromTwoObservations(t *testing.T) {
 	ts := &store.TargetState{}
 	first := local(9, 0)
@@ -68,8 +38,8 @@ func TestRollingResetIsDetectedFromTwoObservations(t *testing.T) {
 	if !Observe(ts, second.Add(5*time.Hour), second, false) {
 		t.Fatal("reset moving with time must be rolling")
 	}
-	if due := schedule().DueAt(ts, second.Add(5*time.Hour), second); !due.Equal(second) {
-		t.Fatalf("rolling window should be due now, got %v", due.In(shanghai))
+	if due := schedule().DueAt(ts, second.Add(5*time.Hour), second); !due.Equal(local(12, 0)) {
+		t.Fatalf("rolling window should be due at the next slot, got %v", due.In(shanghai))
 	}
 }
 
@@ -263,7 +233,7 @@ func TestInWindow(t *testing.T) {
 		at   time.Time
 		want bool
 	}{
-		{local(6, 59), false}, {local(7, 0), true}, {local(22, 30), true}, {local(22, 31), false},
+		{local(6, 59), false}, {local(7, 0), true}, {local(22, 10), true}, {local(22, 11), false},
 	} {
 		if got := s.InWindow(c.at); got != c.want {
 			t.Errorf("%v: got %v want %v", c.at, got, c.want)
@@ -273,7 +243,7 @@ func TestInWindow(t *testing.T) {
 
 func overnight() Schedule {
 	s := schedule()
-	s.Cfg.StartHour, s.Cfg.EndHour, s.Cfg.EndGraceMinutes = 22, 2, 30
+	s.Cfg.StartHour, s.Cfg.EndHour = 22, 2
 	return s
 }
 
@@ -284,8 +254,8 @@ func TestInWindowAcrossMidnight(t *testing.T) {
 		want bool
 	}{
 		{local(21, 59), false}, {local(22, 0), true}, {local(23, 59), true},
-		{local(0, 0), true}, {local(1, 0), true}, {local(2, 30), true},
-		{local(2, 31), false}, {local(12, 0), false},
+		{local(0, 0), true}, {local(1, 0), true}, {local(2, 10), true},
+		{local(2, 11), false}, {local(12, 0), false},
 	} {
 		if got := s.InWindow(c.at); got != c.want {
 			t.Errorf("%v: got %v want %v", c.at, got, c.want)
@@ -293,92 +263,18 @@ func TestInWindowAcrossMidnight(t *testing.T) {
 	}
 }
 
-func TestInWindowWhenGraceCrossesMidnight(t *testing.T) {
+// The tolerance of a slot at end_hour can carry the hours past midnight.
+func TestInWindowWhenToleranceCrossesMidnight(t *testing.T) {
 	s := schedule()
-	s.Cfg.StartHour, s.Cfg.EndHour, s.Cfg.EndGraceMinutes = 7, 23, 90
+	s.Cfg.StartHour, s.Cfg.EndHour = 7, 0
 	for _, c := range []struct {
 		at   time.Time
 		want bool
 	}{
-		{local(0, 15), true}, {local(0, 30), true}, {local(0, 31), false}, {local(6, 59), false},
+		{local(0, 5), true}, {local(0, 10), true}, {local(0, 11), false}, {local(6, 59), false},
 	} {
 		if got := s.InWindow(c.at); got != c.want {
 			t.Errorf("%v: got %v want %v", c.at, got, c.want)
 		}
-	}
-}
-
-func TestOvernightWindowUsesResetAfterMidnight(t *testing.T) {
-	s := overnight()
-	// After midnight, inside the window that started yesterday.
-	due := s.DueAt(&store.TargetState{}, local(1, 30), local(1, 0))
-	if !due.Equal(local(1, 30).Add(3 * time.Second)) {
-		t.Fatalf("due %v", due.In(shanghai))
-	}
-	// Before midnight, with the reset falling after midnight.
-	due = s.DueAt(&store.TargetState{}, local(1, 0).AddDate(0, 0, 1), local(23, 0))
-	if !due.Equal(local(1, 0).AddDate(0, 0, 1).Add(3 * time.Second)) {
-		t.Fatalf("due %v", due.In(shanghai))
-	}
-}
-
-func TestOvernightWindowWaitsAfterEnd(t *testing.T) {
-	s := overnight()
-	due := s.DueAt(&store.TargetState{}, time.Time{}, local(1, 0))
-	if !due.Equal(local(1, 0)) {
-		t.Fatalf("inside the window: due %v", due.In(shanghai))
-	}
-	due = s.DueAt(&store.TargetState{}, time.Time{}, local(3, 0))
-	if !due.Equal(local(22, 0)) {
-		t.Fatalf("after the window: due %v", due.In(shanghai))
-	}
-	// A reset after the window ends waits for the next start.
-	due = s.DueAt(&store.TargetState{}, local(3, 0), local(1, 0))
-	if !due.Equal(local(22, 0)) {
-		t.Fatalf("reset after the end: due %v", due.In(shanghai))
-	}
-}
-
-// DueAfter, for a target whose window is known only from its own
-// ignitions, waits for reset plus grace_seconds even when it is checked
-// after the reset, and keeps to the daily ignition hours. DueAt for the
-// same reset ignites at once.
-func TestDueAfterKeepsGraceAndCutoff(t *testing.T) {
-	s := schedule()
-	s.Cfg.GraceSeconds = 60
-	at := func(hour, minute, second int) time.Time {
-		return time.Date(2026, 10, 4, hour, minute, second, 0, shanghai)
-	}
-	nextStart := local(7, 0).AddDate(0, 0, 1)
-	for _, c := range []struct {
-		name       string
-		reset, now time.Time
-		want       time.Time
-	}{
-		{"checked after the reset", at(15, 0, 0), at(15, 0, 10), at(15, 1, 0)},
-		{"checked after reset plus grace", at(15, 0, 0), at(15, 2, 0), at(15, 2, 0)},
-		{"checked before the reset", at(15, 0, 0), at(14, 0, 0), at(15, 1, 0)},
-		{"grace ends after the cutoff", at(22, 29, 30), at(22, 29, 50), nextStart},
-		{"checked at the cutoff", at(22, 29, 30), at(22, 30, 0), nextStart},
-		{"reset before the daily start", at(5, 0, 0), at(5, 30, 0), local(7, 0)},
-		{"daily start reached", at(5, 0, 0), local(7, 0), local(7, 0)},
-		{"never ignited", time.Time{}, at(12, 0, 0), at(12, 0, 0)},
-	} {
-		if due := s.DueAfter(&store.TargetState{}, c.reset, c.now); !due.Equal(c.want) {
-			t.Errorf("%s: due %v, want %v", c.name, due.In(shanghai), c.want.In(shanghai))
-		}
-	}
-	// DueAt, used for readings of a 5-hour window, is unchanged.
-	if due := s.DueAt(&store.TargetState{}, at(15, 0, 0), at(15, 0, 10)); !due.Equal(at(15, 0, 10)) {
-		t.Fatalf("DueAt after the reset: %v", due.In(shanghai))
-	}
-	if due := s.DueAt(&store.TargetState{}, at(22, 29, 30), at(22, 30, 0)); !due.Equal(at(22, 30, 0)) {
-		t.Fatalf("DueAt at the cutoff: %v", due.In(shanghai))
-	}
-	// A retry delay later than reset plus grace holds the target.
-	retry := at(15, 10, 0)
-	ts := &store.TargetState{RetryAtEpoch: float64(retry.Unix())}
-	if due := s.DueAfter(ts, at(15, 0, 0), at(15, 0, 10)); !due.Equal(retry) {
-		t.Fatalf("held: due %v", due.In(shanghai))
 	}
 }

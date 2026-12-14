@@ -538,3 +538,28 @@ func TestOpenIgnoresKeysThatNoLongerApply(t *testing.T) {
 		t.Fatalf("after a patch: %+v, %v", cfg, err)
 	}
 }
+
+// end_grace_minutes, a setting of the ignition hours that the slots
+// replaced, still loads from an older config.json and is ignored; a patch
+// of ignition that still carries it is accepted as well.
+func TestOldEndGraceMinutesIsIgnored(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := `{"ignition":{"enabled":true,"start_hour":8,"end_hour":21,"end_grace_minutes":45}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, cfg, err := Open(path)
+	if err != nil || store == nil {
+		t.Fatal(err)
+	}
+	if !cfg.Ignition.Enabled || cfg.Ignition.StartHour != 8 || cfg.Ignition.EndHour != 21 {
+		t.Fatalf("ignition %+v", cfg.Ignition)
+	}
+	if raw, _ := json.Marshal(cfg.Ignition); strings.Contains(string(raw), "end_grace") {
+		t.Fatalf("the effective config still names the setting: %s", raw)
+	}
+	cfg, err = store.Patch(map[string]json.RawMessage{"ignition": json.RawMessage(`{"enabled":true,"start_hour":9,"end_hour":21,"end_grace_minutes":10}`)})
+	if err != nil || cfg.Ignition.StartHour != 9 {
+		t.Fatalf("patch: %+v, %v", cfg.Ignition, err)
+	}
+}

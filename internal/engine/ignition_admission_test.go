@@ -65,7 +65,7 @@ func antigravityTarget(e *Engine) (target, bool) {
 // Unchecking the last Antigravity group stops its ignition: no target, no
 // admission and no magpie_warmup entry.
 func TestUncheckedLastGroupStopsIgnition(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	base := standardHost(c)
 	h := &warmupHost{fakeHost: base, pins: []string{"1", "2", "3", "4"}}
 	e, _ := newTestEngine(t, base, c)
@@ -92,7 +92,7 @@ func TestUncheckedLastGroupStopsIgnition(t *testing.T) {
 // Turning monitoring of a provider off stops its ignition at once, while
 // the account and groups of the last poll are still loaded.
 func TestMonitorOffStopsIgnition(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	base := standardHost(c)
 	h := &warmupHost{fakeHost: base, pins: []string{"1", "2", "3"}}
 	e, _ := newTestEngine(t, base, c)
@@ -125,7 +125,7 @@ func TestMonitorOffDuringARound(t *testing.T) {
 	old := confirmDelays
 	confirmDelays = []time.Duration{time.Millisecond}
 	defer func() { confirmDelays = old }()
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := twoTargetHost(c)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -182,7 +182,7 @@ func (h *admissionHost) CloseModelStream(id string) error {
 // requests going to an admissionHost.
 func newAdmissionEngine(t *testing.T) (*Engine, *admissionHost, *clock, target) {
 	t.Helper()
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	base := claudeIgnitionHost(c, nil)
 	e, _ := newTestEngine(t, base, c)
 	cfg := e.config()
@@ -311,7 +311,7 @@ func TestConfirmationStartsAtTheSentRequest(t *testing.T) {
 	old := confirmDelays
 	confirmDelays = []time.Duration{time.Millisecond}
 	defer func() { confirmDelays = old }()
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()

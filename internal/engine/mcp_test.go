@@ -13,7 +13,7 @@ import (
 )
 
 func TestMCPDTOsAndTools(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	e, _ := newTestEngine(t, standardHost(c), c)
 	if _, err := e.loadCreds(context.Background(), e.config()); err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func TestForecastRatesPaceAndFreshness(t *testing.T) {
 }
 
 func TestQuotaEventsIndependentOfNotifications(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	e, _ := newTestEngine(t, standardHost(c), c)
 	cfg := e.config()
 	if _, err := e.loadCreds(context.Background(), cfg); err != nil {
@@ -185,7 +185,7 @@ func TestQuotaEventsIndependentOfNotifications(t *testing.T) {
 }
 
 func TestActivePoolDisappearanceAndPassiveTombstone(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	e, sender := newTestEngine(t, standardHost(c), c)
 	cfg := e.config()
 	if _, err := e.loadCreds(context.Background(), cfg); err != nil {

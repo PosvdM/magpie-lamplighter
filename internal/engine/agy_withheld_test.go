@@ -79,7 +79,7 @@ func agyStatus(t *testing.T, e *Engine) AccountStatus {
 // refresh_quotas. The account shows its plan and groups, without windows,
 // an error or a notification.
 func TestAgyUsageIsNeitherReadNorRefreshed(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.auths[4].Plan = "Google AI Pro"
 	h.kept = []host.KeptQuota{agyCard(c.t, 40)}
@@ -165,7 +165,7 @@ func TestAgyUsageIsNeitherReadNorRefreshed(t *testing.T) {
 // the gateway answered is a success, recorded at once, with no
 // confirmation and no refresh.
 func TestAgyIgnitionIsDueFiveHoursAfterItsLastSuccess(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	ctx := context.Background()
 	cfg := e.config()
@@ -226,7 +226,7 @@ func TestAgyIgnitionIsDueFiveHoursAfterItsLastSuccess(t *testing.T) {
 // Google's 403 that disables the account still ends ignition of an agy-cli
 // account until its sign-in changes.
 func TestAgySuspensionIsStillFound(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) { return host.ModelResponse{}, tosError }
 	ctx := context.Background()
@@ -249,7 +249,7 @@ func TestAgySuspensionIsStillFound(t *testing.T) {
 // Magpie's readings left: a rolling placeholder would ignite it every
 // round.
 func TestAgyForgetsTheWindowOfOldReadings(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) { return host.ModelResponse{StatusCode: 200}, nil }
 	e, _ := newTestEngine(t, h, c)
@@ -274,7 +274,7 @@ func TestAgyForgetsTheWindowOfOldReadings(t *testing.T) {
 // readings Magpie gave before it stopped and of accounts no longer
 // loaded, so the chart has no rows of them. Their ignition events stay.
 func TestHistoryLeavesOutAgySamples(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	monitorAgy(e)
@@ -317,7 +317,7 @@ func TestHistoryLeavesOutAgySamples(t *testing.T) {
 // 100%: it lists it without windows, with the reason and its next
 // ignition.
 func TestListQuotasSaysWhyAgyHasNoFigures(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	monitorAgy(e)
@@ -356,11 +356,11 @@ func TestListQuotasSaysWhyAgyHasNoFigures(t *testing.T) {
 	}
 }
 
-// An agy-cli target waits for 5 hours plus grace_seconds after its last
-// success even when the engine checks only after the 5 hours, and is not
-// ignited at the end of the daily hours when its grace ends after them.
-func TestAgyIgnitionKeepsGraceAndCutoff(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+// An agy-cli target is ignited at the first slot 5 hours plus
+// grace_seconds after its last success, and waits for the next day when
+// that falls past the tolerance of the last slot.
+func TestAgyIgnitionFollowsTheSlots(t *testing.T) {
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
 	cfg := e.config()
 	cfg.Ignition.GraceSeconds = 60
@@ -385,29 +385,34 @@ func TestAgyIgnitionKeepsGraceAndCutoff(t *testing.T) {
 		return time.Date(2026, 11, 29, hour, minute, second, 0, shanghai)
 	}
 	// Checked 10 seconds after the 5 hours, within the grace.
-	c.t = at(15, 0, 10)
+	c.t = at(17, 0, 10)
 	e.performDue(ctx, cfg)
 	if len(h.executed) != 1 {
 		t.Fatalf("ignited within the grace: %d requests", len(h.executed))
 	}
-	if due := nextDue(); !due.Equal(at(15, 1, 0)) {
+	if due := nextDue(); !due.Equal(at(17, 1, 0)) {
 		t.Fatalf("next due %v", due.In(shanghai))
 	}
-	c.t = at(15, 1, 0)
+	c.t = at(17, 1, 0)
 	e.performDue(ctx, cfg)
 	if len(h.executed) != 2 {
 		t.Fatalf("after the grace: %d requests", len(h.executed))
 	}
-	// A success at 17:29:30 ends its window at 22:29:30, and the grace at
-	// 22:30:30, after the daily hours end at 22:30.
+	// A manual success at 17:29:30 ends its window at 22:29:30, past the
+	// tolerance of the 22:00 slot.
 	e.state.Target(agyGemini).LastSuccessEpoch = float64(at(17, 29, 30).Unix())
-	c.t = at(22, 30, 0)
+	c.t = at(22, 0, 0)
 	e.performDue(ctx, cfg)
 	if len(h.executed) != 2 {
-		t.Fatalf("ignited at the end of the daily hours: %d requests", len(h.executed))
+		t.Fatalf("ignited while the window runs: %d requests", len(h.executed))
 	}
 	if due := nextDue(); !due.Equal(time.Date(2026, 11, 30, 7, 0, 0, 0, shanghai)) {
 		t.Fatalf("next due %v", due.In(shanghai))
+	}
+	c.t = at(22, 30, 0)
+	e.performDue(ctx, cfg)
+	if len(h.executed) != 2 {
+		t.Fatalf("ignited after the slot: %d requests", len(h.executed))
 	}
 }
 
@@ -459,7 +464,7 @@ func TestManualRefreshOutOfTimeLeavesAgyWithoutError(t *testing.T) {
 // scanned: however many old ones there are, they do not fill the bucket
 // limit of a long MCP history query, which still returns the others.
 func TestLongHistoryIsNotFilledByAgySamples(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	monitorAgy(e)
@@ -510,7 +515,7 @@ func TestLongHistoryIsNotFilledByAgySamples(t *testing.T) {
 // refresh: called before the first round, it still lists the agy-cli
 // account, and an account switched off meanwhile is not listed.
 func TestRefreshQuotasSkipsAgyByTheAccountsAfterTheRefresh(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 29, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	monitorAgy(e)

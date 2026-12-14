@@ -1,0 +1,237 @@
+package ignite
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/PosvdM/magpie-lamplighter/internal/host"
+	"github.com/PosvdM/magpie-lamplighter/internal/store"
+)
+
+var (
+	errTransient = errors.New("connection reset")
+	errHard      = &host.Error{Code: "host_call_failed", Message: "upstream rejected", Status: 429}
+)
+
+// at is a time on the test day in UTC+8.
+func at(hour, minute, second int) time.Time {
+	return time.Date(2026, 10, 4, hour, minute, second, 0, shanghai)
+}
+
+func nextDay(t time.Time) time.Time { return t.AddDate(0, 0, 1) }
+
+func TestDefaultSlots(t *testing.T) {
+	got := schedule().Slots(local(12, 0))
+	want := []time.Time{local(7, 0), local(12, 0), local(17, 0), local(22, 0)}
+	if len(got) != len(want) {
+		t.Fatalf("slots %v", got)
+	}
+	for i := range want {
+		if !got[i].Equal(want[i]) {
+			t.Fatalf("slot %d: %v, want %v", i, got[i].In(shanghai), want[i].In(shanghai))
+		}
+	}
+	// The last slot is not after end_hour.
+	s := schedule()
+	s.Cfg.EndHour = 21
+	if got := s.Slots(local(12, 0)); len(got) != 3 || !got[2].Equal(local(17, 0)) {
+		t.Fatalf("slots ending at 21:00: %v", got)
+	}
+}
+
+func TestSlotDueAt(t *testing.T) {
+	s := schedule() // 07, 12, 17, 22; grace 3 s; until 22:30
+	for _, c := range []struct {
+		name       string
+		reset, now time.Time
+		want       time.Time
+	}{
+		// A chain: the window of the 07:00 ignition ends on the next slot.
+		{"reset on the slot", at(12, 0, 0), at(9, 0, 0), at(12, 0, 3)},
+		{"reset grace seconds after the slot", at(12, 0, 3), at(9, 0, 0), at(12, 0, 6)},
+		{"reset reported a few minutes late", at(12, 0, 0), at(12, 4, 0), at(12, 4, 0)},
+		{"reset unknown, reported a few minutes late", time.Time{}, at(12, 4, 0), at(12, 4, 0)},
+		// Unknown or passed resets wait for the next slot.
+		{"reset unknown before the first slot", time.Time{}, at(5, 0, 0), at(7, 0, 0)},
+		{"reset unknown between slots", time.Time{}, at(13, 0, 0), at(17, 0, 0)},
+		{"reset passed between slots", at(9, 30, 0), at(13, 0, 0), at(17, 0, 0)},
+		{"reset unknown just past the tolerance", time.Time{}, at(12, 10, 1), at(17, 0, 0)},
+		{"reset unknown at the end of the tolerance", time.Time{}, at(12, 10, 0), at(12, 10, 0)},
+		// A reset off the slots waits for the next slot it does not run past.
+		{"reset between slots", at(13, 30, 0), at(9, 0, 0), at(17, 0, 0)},
+		{"reset within the tolerance of a slot", at(12, 6, 0), at(9, 0, 0), at(12, 6, 3)},
+		{"reset grace beyond the tolerance", at(12, 9, 58), at(9, 0, 0), at(17, 0, 0)},
+		// The end of the daily hours.
+		{"reset on the last slot", at(22, 0, 0), at(20, 0, 0), at(22, 0, 3)},
+		{"reset after the last slot", at(22, 20, 0), at(20, 0, 0), nextDay(at(7, 0, 0))},
+		{"reset after the end", at(23, 0, 0), at(20, 0, 0), nextDay(at(7, 0, 0))},
+		{"after the end", time.Time{}, at(22, 31, 0), nextDay(at(7, 0, 0))},
+		// Across midnight: a window started at 22:00 runs past the end.
+		{"after midnight", at(3, 0, 3), at(1, 0, 0), at(7, 0, 0)},
+		{"reset after the next start", nextDay(at(7, 30, 0)), at(23, 0, 0), nextDay(at(12, 0, 0))},
+	} {
+		if due := s.DueAt(&store.TargetState{}, c.reset, c.now); !due.Equal(c.want) {
+			t.Errorf("%s: due %v, want %v", c.name, due.In(shanghai), c.want.In(shanghai))
+		}
+	}
+}
+
+// A slot at end_hour keeps its tolerance, and the daily hours with it.
+func TestLastSlotKeepsItsTolerance(t *testing.T) {
+	s := schedule()
+	if due := s.DueAt(&store.TargetState{}, time.Time{}, at(22, 9, 0)); !due.Equal(at(22, 9, 0)) {
+		t.Fatalf("within the tolerance: %v", due.In(shanghai))
+	}
+	if !s.InWindow(at(22, 9, 0)) {
+		t.Fatal("the hours must cover the tolerance of the last slot")
+	}
+	if due := s.DueAt(&store.TargetState{}, at(22, 8, 0), at(20, 0, 0)); !due.Equal(at(22, 8, 3)) {
+		t.Fatalf("reset within the tolerance: %v", due.In(shanghai))
+	}
+	if due := s.DueAt(&store.TargetState{}, at(22, 10, 0), at(20, 0, 0)); !due.Equal(nextDay(at(7, 0, 0))) {
+		t.Fatalf("reset past the tolerance: %v", due.In(shanghai))
+	}
+}
+
+// Slots of a window that crosses midnight continue after midnight.
+func TestOvernightSlots(t *testing.T) {
+	s := schedule()
+	s.Cfg.StartHour, s.Cfg.EndHour = 20, 2
+	slots := s.Slots(local(12, 0))
+	if len(slots) != 2 || !slots[0].Equal(local(20, 0)) || !slots[1].Equal(nextDay(local(1, 0))) {
+		t.Fatalf("slots %v", slots)
+	}
+	// After midnight, inside the window that started yesterday.
+	if due := s.DueAt(&store.TargetState{}, at(1, 0, 0), at(0, 30, 0)); !due.Equal(at(1, 0, 3)) {
+		t.Fatalf("after midnight: %v", due.In(shanghai))
+	}
+	if due := s.DueAt(&store.TargetState{}, time.Time{}, at(1, 30, 0)); !due.Equal(at(20, 0, 0)) {
+		t.Fatalf("after the last slot: %v", due.In(shanghai))
+	}
+}
+
+// With end_hour equal to start_hour, the slot at end_hour ends one window
+// and starts the next; it counts once.
+func TestSlotSharedByTwoWindows(t *testing.T) {
+	s := schedule()
+	s.Cfg.StartHour, s.Cfg.EndHour = 0, 0
+	if due := s.DueAt(&store.TargetState{}, time.Time{}, at(21, 0, 0)); !due.Equal(nextDay(at(0, 0, 0))) {
+		t.Fatalf("due %v", due.In(shanghai))
+	}
+}
+
+// A failed ignition is retried within the tolerance of its slot; a retry
+// later than that waits for the next slot.
+func TestRetryWithinTheSlot(t *testing.T) {
+	s := schedule()
+	retry := at(12, 5, 0)
+	ts := &store.TargetState{RetryAtEpoch: epoch(retry)}
+	if due := s.DueAt(ts, time.Time{}, at(12, 0, 30)); !due.Equal(retry) {
+		t.Fatalf("retry within the tolerance: %v", due.In(shanghai))
+	}
+	ts.RetryAtEpoch = epoch(at(12, 15, 0))
+	if due := s.DueAt(ts, time.Time{}, at(12, 0, 30)); !due.Equal(at(17, 0, 0)) {
+		t.Fatalf("retry past the tolerance: %v", due.In(shanghai))
+	}
+	// The default retry after a first transient failure, 5 minutes, stays
+	// within the slot; the second, 15 minutes later, does not.
+	ts = &store.TargetState{}
+	s.RecordFailure(ts, at(12, 0, 3), errTransient)
+	if due := s.DueAt(ts, time.Time{}, at(12, 0, 4)); !due.Equal(at(12, 5, 3)) {
+		t.Fatalf("first retry: %v", due.In(shanghai))
+	}
+	s.RecordFailure(ts, at(12, 5, 3), errTransient)
+	if due := s.DueAt(ts, time.Time{}, at(12, 5, 4)); !due.Equal(at(17, 0, 0)) {
+		t.Fatalf("second retry: %v", due.In(shanghai))
+	}
+	// A paused target waits for the next start_hour, the first slot.
+	ts = &store.TargetState{}
+	outcome := s.RecordFailure(ts, at(12, 0, 3), errHard)
+	if !outcome.CircuitOpened {
+		t.Fatal("hard failure must pause")
+	}
+	if due := s.DueAt(ts, time.Time{}, at(12, 0, 4)); !due.Equal(nextDay(at(7, 0, 0))) {
+		t.Fatalf("paused: %v", due.In(shanghai))
+	}
+}
+
+// The hold after a success delays the ignition within the slot.
+func TestHoldAfterSuccessWithinTheSlot(t *testing.T) {
+	s := schedule()
+	ts := &store.TargetState{}
+	RecordSuccess(ts, "m", at(12, 0, 10))
+	if due := s.DueAt(ts, time.Time{}, at(12, 0, 20)); !due.Equal(at(12, 1, 10)) {
+		t.Fatalf("held: %v", due.In(shanghai))
+	}
+}
+
+// A rolling placeholder is a window that has not started: it is ignited
+// at the next slot, whatever reset it shows.
+func TestRollingPlaceholderWaitsForTheSlot(t *testing.T) {
+	s := schedule()
+	ts := &store.TargetState{RollingReset: true}
+	for _, c := range []struct{ now, want time.Time }{
+		{at(13, 0, 0), at(17, 0, 0)},
+		{at(17, 2, 0), at(17, 2, 0)},
+		{at(5, 0, 0), at(7, 0, 0)},
+	} {
+		if due := s.DueAt(ts, c.now.Add(5*time.Hour), c.now); !due.Equal(c.want) {
+			t.Errorf("at %v: due %v, want %v", c.now.In(shanghai), due.In(shanghai), c.want.In(shanghai))
+		}
+	}
+}
+
+// DueAfter, for a target whose window is known only from its last success
+// (Antigravity), follows the same slots; it ignores a rolling mark.
+func TestDueAfterFollowsTheSlots(t *testing.T) {
+	s := schedule()
+	for _, c := range []struct {
+		name       string
+		reset, now time.Time
+		want       time.Time
+	}{
+		{"never ignited, between slots", time.Time{}, at(13, 0, 0), at(17, 0, 0)},
+		{"never ignited, within a slot", time.Time{}, at(17, 3, 0), at(17, 3, 0)},
+		{"success at a slot", at(12, 0, 5), at(9, 0, 0), at(12, 0, 8)},
+		{"success off the slots", at(15, 0, 0), at(14, 0, 0), at(17, 0, 0)},
+		{"checked long after the reset", at(12, 0, 5), at(14, 0, 0), at(17, 0, 0)},
+		{"manual success before the start", at(10, 0, 0), at(5, 0, 0), at(12, 0, 0)},
+	} {
+		if due := s.DueAfter(&store.TargetState{RollingReset: true}, c.reset, c.now); !due.Equal(c.want) {
+			t.Errorf("%s: due %v, want %v", c.name, due.In(shanghai), c.want.In(shanghai))
+		}
+	}
+}
+
+// A slot that passed is not made up for: after a restart, or once Magpie
+// reads the account again, the next ignition is at the next slot.
+func TestPassedSlotIsNotMadeUp(t *testing.T) {
+	s := schedule()
+	ts := &store.TargetState{LastSuccessEpoch: epoch(at(7, 0, 5))}
+	// The window of the 07:00 ignition ended at 12:00:05; Lamplighter was
+	// stopped until 15:25.
+	if due := s.DueAt(ts, at(12, 0, 5), at(15, 25, 3)); !due.Equal(at(17, 0, 0)) {
+		t.Fatalf("restart: %v", due.In(shanghai))
+	}
+	// Without a reading of the window.
+	if due := s.DueAt(ts, time.Time{}, at(15, 25, 3)); !due.Equal(at(17, 0, 0)) {
+		t.Fatalf("no reading: %v", due.In(shanghai))
+	}
+}
+
+// The slots keep their local hours across a daylight saving change.
+func TestSlotsKeepLocalHoursAcrossDST(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip("no time zone database")
+	}
+	s := Schedule{Cfg: schedule().Cfg, Loc: loc}
+	// 2026-03-08: clocks go forward at 02:00.
+	slots := s.Slots(time.Date(2026, 3, 8, 12, 0, 0, 0, loc))
+	for i, hour := range []int{7, 12, 17, 22} {
+		if got := slots[i].In(loc); got.Hour() != hour || got.Minute() != 0 {
+			t.Fatalf("slot %d: %v", i, got)
+		}
+	}
+}

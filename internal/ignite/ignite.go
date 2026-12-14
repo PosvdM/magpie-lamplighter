@@ -2,8 +2,9 @@
 // the failure protection state.
 //
 // A 5-hour window starts with the first request after a reset. Lamplighter
-// sends a minimal request at reset plus a grace period, inside a daily time
-// window, so that the next window starts right away.
+// sends a minimal request at fixed slots of the day, every 5 hours from
+// start_hour, to every target whose window is not running then, so that
+// the windows of all accounts start at the same times of day.
 package ignite
 
 import (
@@ -38,30 +39,120 @@ type Schedule struct {
 	Loc *time.Location
 }
 
-// window returns the ignition window that starts on the local date of day.
-// An end_hour not after start_hour, or end_grace_minutes, can carry the end
-// into the next day.
+// The ignition slots of a day are SlotInterval apart from start_hour, the
+// last one not after end_hour. A target is ignited within SlotTolerance of
+// a slot or waits for the next one: the tolerance covers a reset that
+// falls a little after the slot, such as the grace seconds an earlier
+// ignition added, and a reset Magpie reports a few minutes late.
+const (
+	SlotInterval  = 5 * time.Hour
+	SlotTolerance = 10 * time.Minute
+)
+
+// window returns the ignition window that starts on the local date of day,
+// from start_hour to end_hour. An end_hour not after start_hour carries
+// the end into the next day.
 func (s Schedule) window(day time.Time) (start, end time.Time) {
 	start = time.Date(day.Year(), day.Month(), day.Day(), s.Cfg.StartHour, 0, 0, 0, s.Loc)
 	end = time.Date(day.Year(), day.Month(), day.Day(), s.Cfg.EndHour, 0, 0, 0, s.Loc)
 	if !end.After(start) {
 		end = time.Date(day.Year(), day.Month(), day.Day()+1, s.Cfg.EndHour, 0, 0, 0, s.Loc)
 	}
-	return start, end.Add(time.Duration(s.Cfg.EndGraceMinutes) * time.Minute)
+	return start, end
 }
 
-// bounds returns the window that covers now: the one that started yesterday
-// while it is still running, otherwise today's.
+// bounds returns the daily ignition hours that cover now: from start_hour
+// to end_hour plus SlotTolerance, so that a slot at end_hour keeps its
+// tolerance. The hours that started yesterday cover now while they still
+// run, otherwise today's do.
 func (s Schedule) bounds(now time.Time) (localNow, start, end time.Time) {
 	localNow = now.In(s.Loc)
 	start, end = s.window(localNow)
 	if localNow.Before(start) {
 		yesterday := time.Date(localNow.Year(), localNow.Month(), localNow.Day()-1, 12, 0, 0, 0, s.Loc)
-		if prevStart, prevEnd := s.window(yesterday); !localNow.After(prevEnd) {
+		if prevStart, prevEnd := s.window(yesterday); !localNow.After(prevEnd.Add(SlotTolerance)) {
 			start, end = prevStart, prevEnd
 		}
 	}
-	return localNow, start, end
+	return localNow, start, end.Add(SlotTolerance)
+}
+
+// slot is one ignition slot: at is its time and close the end of its
+// tolerance.
+type slot struct {
+	at, close time.Time
+}
+
+// daySlots returns the slots of the ignition window that starts on the
+// local date of day, in order. Each slot is a wall-clock hour, so a
+// daylight saving change keeps the slots at the same local times.
+func (s Schedule) daySlots(day time.Time) []slot {
+	start, end := s.window(day)
+	var out []slot
+	step := int(SlotInterval / time.Hour)
+	for hour := s.Cfg.StartHour; ; hour += step {
+		at := time.Date(start.Year(), start.Month(), start.Day(), hour, 0, 0, 0, s.Loc)
+		if at.After(end) || (len(out) > 0 && !at.After(out[len(out)-1].at)) {
+			break
+		}
+		out = append(out, slot{at: at, close: at.Add(SlotTolerance)})
+	}
+	return out
+}
+
+// Slots returns the ignition slots of the window that starts on the local
+// date of day, in UTC.
+func (s Schedule) Slots(day time.Time) []time.Time {
+	var out []time.Time
+	for _, sl := range s.daySlots(day.In(s.Loc)) {
+		out = append(out, sl.at.UTC())
+	}
+	return out
+}
+
+// slotDue returns the time of the first slot whose tolerance has not ended
+// at now and in which the target can be ignited: max(slot, notBefore),
+// not after the end of the slot's tolerance, and not before now. notBefore
+// is reset plus grace_seconds and the end of a hold, zero when neither
+// holds the target back. A slot that passed without an ignition, as while
+// Lamplighter was stopped or Magpie could not read the account, is not
+// made up for.
+func (s Schedule) slotDue(notBefore, now time.Time) time.Time {
+	from := now
+	if early := notBefore.Add(-SlotTolerance); early.After(from) {
+		from = early
+	}
+	localFrom := from.In(s.Loc)
+	var last time.Time
+	// The window of the previous day can still run at from; three later
+	// days always hold a slot that fits, as every day has one at
+	// start_hour.
+	for offset := -1; offset <= 3; offset++ {
+		day := time.Date(localFrom.Year(), localFrom.Month(), localFrom.Day()+offset, 12, 0, 0, 0, s.Loc)
+		for _, sl := range s.daySlots(day) {
+			// A slot at end_hour equal to start_hour ends one window and
+			// starts the next.
+			if !sl.at.After(last) {
+				continue
+			}
+			last = sl.at
+			if sl.close.Before(from) {
+				continue
+			}
+			due := sl.at
+			if notBefore.After(due) {
+				due = notBefore
+			}
+			if due.After(sl.close) {
+				continue
+			}
+			if due.Before(now) {
+				due = now
+			}
+			return due.UTC()
+		}
+	}
+	return s.NextDailyStart(from)
 }
 
 // NextDailyStart returns the next start_hour after now.
@@ -87,7 +178,9 @@ func epoch(t time.Time) float64 {
 }
 
 // InWindow reports whether now lies within the daily ignition hours, from
-// start_hour to end_hour plus end_grace_minutes.
+// start_hour to end_hour plus SlotTolerance. An automatic ignition starts
+// only within the tolerance of a slot (DueAt); the hours bound the
+// requests of a round that runs on, with candidate models and retries.
 func (s Schedule) InWindow(now time.Time) bool {
 	localNow, start, end := s.bounds(now)
 	return !localNow.Before(start) && !localNow.After(end)
@@ -109,61 +202,31 @@ func (s Schedule) HeldUntil(ts *store.TargetState, now time.Time) time.Time {
 }
 
 // DueAt returns when the target should be ignited next. reset is the current
-// 5-hour reset time, or zero when unknown.
+// 5-hour reset time, or zero when unknown. The target is due at the first
+// slot at which its window is not running: max(slot, reset +
+// grace_seconds, end of a hold), within SlotTolerance of the slot (see
+// slotDue). A rolling placeholder (Observe) is a window that has not
+// started, whatever reset it shows.
 func (s Schedule) DueAt(ts *store.TargetState, reset, now time.Time) time.Time {
-	localNow, start, end := s.bounds(now)
-	if localNow.Before(start) {
-		return start.UTC()
-	}
-	if localNow.After(end) {
-		return s.NextDailyStart(now)
-	}
-	hold := s.HeldUntil(ts, now)
 	if ts.RollingReset {
-		if !hold.IsZero() {
-			return hold
-		}
-		return now
+		reset = time.Time{}
 	}
-	if !reset.IsZero() && reset.After(now) {
-		target := reset.Add(time.Duration(s.Cfg.GraceSeconds) * time.Second)
-		if !target.Before(start) && !target.After(end) {
-			return target.UTC()
-		}
-		return s.NextDailyStart(now)
-	}
-	if !hold.IsZero() {
-		return hold
-	}
-	return now
+	return s.DueAfter(ts, reset, now)
 }
 
-// DueAfter returns when a target whose window is known only from its own
-// ignitions should be ignited next: reset is when that window ends, zero
-// when there is none, which DueAt handles. The target is due at reset
-// plus grace_seconds even when the engine checks only after that time,
-// not earlier than the end of a hold (HeldUntil), and within the daily
-// ignition hours: a due time past the end of the hours moves to the next
-// start_hour.
+// DueAfter returns when a target whose window ends at reset should be
+// ignited next, zero reset when unknown or when there is no window. It is
+// DueAt without the rolling placeholder, for a target whose window is
+// known only from its own ignitions.
 func (s Schedule) DueAfter(ts *store.TargetState, reset, now time.Time) time.Time {
-	if reset.IsZero() {
-		return s.DueAt(ts, reset, now)
+	var notBefore time.Time
+	if !reset.IsZero() {
+		notBefore = reset.Add(time.Duration(s.Cfg.GraceSeconds) * time.Second)
 	}
-	due := reset.Add(time.Duration(s.Cfg.GraceSeconds) * time.Second)
-	if hold := s.HeldUntil(ts, now); hold.After(due) {
-		due = hold
+	if hold := s.HeldUntil(ts, now); hold.After(notBefore) {
+		notBefore = hold
 	}
-	if due.Before(now) {
-		due = now
-	}
-	localDue, start, end := s.bounds(due)
-	if localDue.Before(start) {
-		return start.UTC()
-	}
-	if localDue.After(end) {
-		return s.NextDailyStart(due)
-	}
-	return due.UTC()
+	return s.slotDue(notBefore, now)
 }
 
 // Observe records one 5-hour reset observation and returns whether the

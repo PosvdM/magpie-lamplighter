@@ -143,7 +143,7 @@ func TestUnsentClaudeRefreshLeavesNoTryOnDisk(t *testing.T) {
 // same card, once that reset has passed: the window removed before, as by
 // a card with only an error, comes back without a newer reading.
 func TestSameClaudeCardRegainsItsFiveHourWindowAfterTheOldReset(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(3*time.Hour), 50))
 	ctx := context.Background()
 	e.poll(ctx, e.config(), c.t, "", false)

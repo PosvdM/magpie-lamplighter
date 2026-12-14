@@ -50,7 +50,7 @@ func statusWindow(e *Engine, pin, id string) WindowStatus {
 // No Claude request reaches a vendor, and no Claude credential is read:
 // the fake host fails every Credential of the Claude account.
 func TestClaudeReadsOnlyMagpie(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.credErrs = map[string]error{"3": errors.New("the Claude credential was read")}
 	e, _ := newTestEngine(t, h, c)
@@ -80,7 +80,7 @@ func TestClaudeReadsOnlyMagpie(t *testing.T) {
 // before it is full, with no reset, from the reset on: in the status, the
 // history and ignition. The reading time stays Magpie's.
 func TestClaudeWindowRenewsAfterItsReset(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.keptOnly = true
 	read := c.t.Add(-time.Hour)
@@ -135,7 +135,7 @@ func TestClaudeWindowRenewsAfterItsReset(t *testing.T) {
 // The renewed window lets ignition start the new cycle of an idle account
 // whose kept reading Magpie no longer updates.
 func TestRenewedClaudeWindowIsIgnited(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	h.keptOnly = true
 	read := c.t.Add(-4 * time.Hour)
@@ -160,7 +160,7 @@ func TestRenewedClaudeWindowIsIgnited(t *testing.T) {
 // new reading back off, and a card whose last reading failed waits
 // keptRefreshAge.
 func TestOldClaudeReadingIsRefreshed(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.keptOnly = true
 	h.auths = append(h.auths, authEntry{ID: "claude-b.json", AuthIndex: "6", Name: "claude-b.json", Provider: "claude", Email: "you@example.com"})
@@ -266,7 +266,7 @@ func TestClaudeIgnitionIsConfirmedFromTheKeptCard(t *testing.T) {
 	old := confirmDelays
 	confirmDelays = []time.Duration{time.Millisecond, time.Millisecond}
 	defer func() { confirmDelays = old }()
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	ignited := false
 	base := h.http
@@ -313,7 +313,7 @@ func TestClaudeCredentialProblemsWithoutACredential(t *testing.T) {
 		resumes bool
 	}{{"rejected", authErr, true}, {"suspended", tosError, false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+			c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 			h := claudeIgnitionHost(c, nil)
 			fail := true
 			success := h.execute
@@ -365,7 +365,7 @@ func TestClaudeCredentialProblemsWithoutACredential(t *testing.T) {
 // refreshed within the last ten minutes says so, and still shows Magpie's
 // last reading.
 func TestManualClaudeRefreshTooSoon(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.keptOnly = true
 	h.kept = []host.KeptQuota{claudeCard("3", c.t.Add(-time.Hour), c.t.Add(time.Hour), 40)}

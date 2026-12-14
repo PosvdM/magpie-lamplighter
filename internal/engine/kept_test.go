@@ -51,7 +51,7 @@ func claudeWindow(e *Engine) WindowStatus {
 }
 
 func TestKeptQuotasArePassiveData(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -77,7 +77,7 @@ func TestKeptQuotasArePassiveData(t *testing.T) {
 }
 
 func TestExpiredTokenFallsBackToTheKeptQuota(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -138,7 +138,7 @@ func (h *renewHost) RefreshQuota(ctx context.Context, pin string) error {
 
 func newRenewEngine(t *testing.T) (*Engine, *fakeHost, *renewHost, *clock) {
 	t.Helper()
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	e.poll(context.Background(), e.config(), c.t, "", false)
@@ -164,7 +164,7 @@ func manualRefresh(e *Engine, pin string) error {
 // placeholder's reset is to move as far as the readings did within 2%, at
 // most 10 seconds.
 func TestKeptReadingOfClaudeIsObservedAsBefore(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 21, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()

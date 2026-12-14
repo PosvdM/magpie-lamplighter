@@ -220,7 +220,7 @@ func standardHost(c *clock) *fakeHost {
 }
 
 func TestPollBuildsAccountsWithSuffixes(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	e.poll(context.Background(), e.config(), c.t, "", false)
@@ -248,7 +248,7 @@ func TestPollBuildsAccountsWithSuffixes(t *testing.T) {
 }
 
 func TestNotesNameAccounts(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	h.auths = []authEntry{
@@ -285,7 +285,7 @@ func TestNotesNameAccounts(t *testing.T) {
 }
 
 func TestStatusOrdersGroupsLikeThePage(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	e.poll(context.Background(), e.config(), c.t, "", false)
@@ -300,7 +300,7 @@ func TestStatusOrdersGroupsLikeThePage(t *testing.T) {
 }
 
 func TestPassiveDataSkipsActiveQueryNearTheSlot(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -402,7 +402,7 @@ func claudeIgnitionHost(c *clock, failFirst error) *fakeHost {
 }
 
 func TestIgnitionIsConfirmedFromResponseHeaders(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -441,7 +441,7 @@ func TestIgnitionIsConfirmedFromResponseHeaders(t *testing.T) {
 }
 
 func TestIgnitionTriesNextModelWhenCredentialRejectsOne(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, &host.Error{Code: "gateway_http_error", Message: `{"type":"error","error":{"type":"invalid_request_error","message":"X-Magpie-Account: a@example.com's plan doesn't list claude-haiku-4-5-20251001"}}`, Status: 400})
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -459,7 +459,7 @@ func TestIgnitionTriesNextModelWhenCredentialRejectsOne(t *testing.T) {
 }
 
 func TestIgnitionUsesNewestModelOverLastSuccessfulOne(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -478,7 +478,7 @@ func TestIgnitionUsesNewestModelOverLastSuccessfulOne(t *testing.T) {
 }
 
 func TestIgnitionFallsBackWhenProviderRefusesNewestModel(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	refused := &host.Error{Code: "model_execution_failed", Message: `{"type":"error","error":{"type":"not_found_error","message":"model: claude-haiku-4-5-20251001"}}`, Status: 404}
 	h := claudeIgnitionHost(c, refused)
 	e, _ := newTestEngine(t, h, c)
@@ -521,7 +521,7 @@ func TestIgnitionFallsBackWhenProviderRefusesNewestModel(t *testing.T) {
 }
 
 func TestIgnitionFallsBackOnlyOnceForRefusedModels(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{StatusCode: 400}, nil
@@ -551,7 +551,7 @@ func TestIgnitionFallsBackOnlyOnceForRefusedModels(t *testing.T) {
 }
 
 func TestStatusShowsNextAutomaticModels(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -581,7 +581,7 @@ func TestStatusReportsNewerRelease(t *testing.T) {
 	release.LatestURL = server.URL
 	t.Cleanup(func() { release.LatestURL = old })
 
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	e, _ := newTestEngine(t, standardHost(c), c)
 	e.version = "0.4.0"
 	ctx := context.Background()
@@ -625,7 +625,7 @@ func TestCheckReleaseOnOpen(t *testing.T) {
 	release.LatestURL = server.URL
 	t.Cleanup(func() { release.LatestURL = old })
 
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	e, _ := newTestEngine(t, standardHost(c), c)
 	e.version = "0.4.0"
 	e.running = false
@@ -679,7 +679,7 @@ func TestCheckReleaseOnOpen(t *testing.T) {
 }
 
 func TestModelListIsReadAfterStart(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	reads := 0
@@ -710,7 +710,7 @@ func TestModelListIsReadAfterStart(t *testing.T) {
 }
 
 func TestHardIgnitionFailurePausesAndNotifiesOnce(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{}, &host.Error{Code: "host_call_failed", Message: "conflict", Status: 409}
@@ -738,7 +738,7 @@ func TestHardIgnitionFailurePausesAndNotifiesOnce(t *testing.T) {
 }
 
 func TestHistoryRecordsActiveAndPassiveSamples(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -774,7 +774,7 @@ func TestHistoryRecordsActiveAndPassiveSamples(t *testing.T) {
 }
 
 func TestHistoryFiltersWindowKindAndBucketsLongSpans(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -887,7 +887,7 @@ func TestHistoryBucketKeepsAbout800Points(t *testing.T) {
 }
 
 func TestLanguageReportedByThePageIsUsedForNotifications(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{}, &host.Error{Code: "host_call_failed", Message: "conflict", Status: 409}
@@ -996,7 +996,7 @@ func TestQueriesAroundResetRunOncePerReset(t *testing.T) {
 }
 
 func TestPassiveRelativeResetCountsFromTheRequest(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, _ := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -1023,7 +1023,7 @@ func TestPassiveRelativeResetCountsFromTheRequest(t *testing.T) {
 }
 
 func TestOlderPassiveReadingDoesNotRepeatAlert(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	e, sender := newTestEngine(t, h, c)
 	ctx := context.Background()
@@ -1068,7 +1068,7 @@ func TestOlderPassiveReadingDoesNotRepeatAlert(t *testing.T) {
 }
 
 func TestStatusListsProvidersForTheSettings(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	e, _ := newTestEngine(t, standardHost(c), c)
 	status := e.Status()
 	var ids []string
@@ -1091,7 +1091,7 @@ func TestStatusListsProvidersForTheSettings(t *testing.T) {
 }
 
 func TestPassiveDataDoesNotAddWindowsTheUsageAPIOmits(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	base := h.http
 	// A ChatGPT Pro account: the usage API reports only a weekly window.
@@ -1140,7 +1140,7 @@ func TestPassiveDataDoesNotAddWindowsTheUsageAPIOmits(t *testing.T) {
 }
 
 func TestPlansComeFromTheUsageResponseAndMagpie(t *testing.T) {
-	c := &clock{t: time.Date(2026, 10, 20, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 10, 20, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	usage := h.http
 	claudePlan := ""

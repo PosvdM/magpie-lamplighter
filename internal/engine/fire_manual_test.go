@@ -52,7 +52,7 @@ func TestManualFailurePreservesAutomaticSchedule(t *testing.T) {
 	for name, failure := range failures {
 		for _, seeded := range []bool{false, true} {
 			t.Run(name+"/seeded="+map[bool]string{false: "false", true: "true"}[seeded], func(t *testing.T) {
-				c := &clock{t: time.Date(2026, 10, 4, 10, 0, 0, 0, shanghai)}
+				c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
 				h := claudeIgnitionHost(c, nil)
 				h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 					return host.ModelResponse{}, failure

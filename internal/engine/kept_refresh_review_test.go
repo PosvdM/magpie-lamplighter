@@ -381,7 +381,8 @@ func TestKeptRefreshLetsProbesAndIgnitionRun(t *testing.T) {
 	was := startupDelay
 	startupDelay = 0
 	t.Cleanup(func() { startupDelay = was })
-	start := time.Date(2026, 12, 1, 10, 0, 1, 0, shanghai)
+	start := time.Date(2026, 12, 1, 11, 58, 1, 0, shanghai)
+	// The reset is on the 12:00 slot.
 	reset := start.Add(2 * time.Minute)
 	c := &syncClock{t: start}
 	h := standardHost(&clock{t: start})

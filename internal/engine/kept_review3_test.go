@@ -98,7 +98,7 @@ func TestClaudeRefreshOutOfTimeAfterTheSaveIsNotSent(t *testing.T) {
 // so that the gap is never shorter than keptSendGap; a save that takes
 // longer than keptSaveLimit sends nothing.
 func TestClaudeSendTimeIsTakenAfterTheSave(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 500_000_000, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 500_000_000, shanghai)}
 	e, _, _ := newKeptClaudeEngine(t, c)
 	// Each reading of the clock takes 3 seconds, as a slow save would.
 	step := 3 * time.Second
@@ -147,7 +147,7 @@ func TestClaudeSendGapIsNeverShort(t *testing.T) {
 // A scheduled round refreshes no Claude account itself: the loop starts
 // a refresh of one at the end of its pass (startKeptRefresh).
 func TestScheduledRoundLeavesTheClaudeRefreshToTheEndOfThePass(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.keptOnly = true
 	h.kept = []host.KeptQuota{claudeCard("3", c.t.Add(-keptRefreshAge-time.Minute), c.t.Add(time.Hour), 40)}
@@ -173,7 +173,7 @@ func TestScheduledRoundLeavesTheClaudeRefreshToTheEndOfThePass(t *testing.T) {
 // account listed later whose reading turns out fresh takes no turn from
 // one listed before it, as right after a restart.
 func TestClaudeTurnIsNotLostToALaterAccount(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.keptOnly = true
 	// Account 6 is listed first, and Magpie has no card of it; account
@@ -196,7 +196,7 @@ func TestClaudeTurnIsNotLostToALaterAccount(t *testing.T) {
 // same order: the account whose last scheduled refresh was tried longest
 // ago goes first, whichever account the probe is for.
 func TestClaudeProbeTakesTheTurnInOrder(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	h.keptOnly = true
 	h.auths = append(h.auths, authEntry{ID: "claude-b.json", AuthIndex: "6", Name: "claude-b.json", Provider: "claude", Email: "you@example.com"})
@@ -236,7 +236,7 @@ func (h *slowKeptHost) KeptQuotas(ctx context.Context) ([]host.KeptQuota, error)
 // account's active query may be skipped for its passive data is told when
 // its turn comes, as it always was.
 func TestScheduledRoundKeepsTheOrderOfTheList(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	h := standardHost(c)
 	i := slices.IndexFunc(h.auths, func(a authEntry) bool { return a.AuthIndex == "3" })
 	claude := h.auths[i]
@@ -293,7 +293,7 @@ func TestManualRefreshSendsNoticesBeforeTheClaudeRefresh(t *testing.T) {
 // ignited. Its reset renews it. Without a window shown, as after a card
 // with only an error, see TestFullClaudeWindowOfAnUnknownResetAfterAnErrorCard.
 func TestFullClaudeWindowOfAnUnknownResetIsNoReset(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	e, h, sender := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(3*time.Hour), 50))
 	ctx := context.Background()
 	cfg := e.config()

@@ -295,7 +295,7 @@ func TestShortQueryRejectionIsNoProblem(t *testing.T) {
 }
 
 func TestRateLimitedIgnitionNotifiesWithPauseEnd(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 16, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 16, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{}, &host.Error{Code: "host_call_failed", Status: 429,
@@ -327,7 +327,7 @@ func TestRateLimitedIgnitionNotifiesWithPauseEnd(t *testing.T) {
 }
 
 func TestCircuitNotificationShowsOneSentence(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 16, 10, 0, 0, 0, shanghai)}
+	c := &clock{t: time.Date(2026, 11, 16, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
 	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
 		return host.ModelResponse{}, &host.Error{Code: "host_call_failed", Status: 403,
