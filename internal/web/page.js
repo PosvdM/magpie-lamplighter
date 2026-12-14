@@ -3271,8 +3271,18 @@
     var step = span <= 3600 ? 600 : span <= 3 * 3600 ? 1800 : span <= 6 * 3600 ? 3600 : span <= 12 * 3600 ? 2 * 3600 : span <= 2 * 86400 ? 4 * 3600 : span <= 8 * 86400 ? 86400 : span <= 15 * 86400 ? 2 * 86400 : 5 * 86400;
     for (var i = 0; i < TICK_STEPS.length && (TICK_STEPS[i] < step || g.plotW * TICK_STEPS[i] / span < TICK_LABEL_W); i++) {}
     if (i < TICK_STEPS.length) step = TICK_STEPS[i];
-    var offset = offsetSeconds(), list = [];
-    for (var t = Math.ceil((g.from + offset) / step) * step - offset; t <= g.to; t += step) list.push(t);
+    // The ticks fall on the local clock (wall seconds): every day's
+    // midnight, or the same clock times, also across a daylight saving
+    // change, which makes a day 23 or 25 hours long. A time the change
+    // skips has no tick; a repeated one, one.
+    var list = [], wallOf = function (t) { return t + offsetSeconds(unixDate(t)); };
+    for (var wall = Math.ceil(wallOf(g.from) / step) * step; ; wall += step) {
+      var guess = wall - offsetSeconds(unixDate(wall - offsetSeconds(unixDate(g.from))));
+      var t = wall - offsetSeconds(unixDate(guess));
+      if (t > g.to) break;
+      if (t < g.from || wallOf(t) !== wall || (list.length && t <= list[list.length - 1])) continue;
+      list.push(t);
+    }
     return { list: list, label: function (t) { return span <= 2 * 86400 ? fmtClock(unixDate(t)) : fmtDay(unixDate(t)); } };
   }
 

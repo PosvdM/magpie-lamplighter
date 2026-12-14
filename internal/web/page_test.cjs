@@ -4877,3 +4877,18 @@ test("a group that loses its windows drops the cached histories", () => {
   // The renders load the chart again with the cache dropped.
   assert.match(source.match(/var dropped = noteBareGroups\(\);\n\s*if \(\(renderWindowButtons\(\) \|\| dropped\) && \(history \|\| historyLoading\)\) loadHistory\(dropped\);/)[0], /loadHistory\(dropped\)/);
 });
+
+test("the day ticks of the chart follow the local calendar across a daylight saving change", () => {
+  const ctx = context(["chartTicks", "offsetSeconds", "zoneSet", "unixDate", "fmtDay", "fmtClock", "shifted", "pad"], { status: { timezone: "America/New_York", utc_offset_seconds: -4 * 3600 } });
+  vm.runInContext("var CHAR_W = 6.6;" + pageVar("TICK_STEPS") + pageVar("TICK_LABEL_W"), ctx);
+  // A 4-day chart up to 2026-03-10 12:00 EDT; the clocks moved on 03/08.
+  const to = Date.UTC(2026, 2, 10, 16) / 1000;
+  const g = { from: to - 4 * 86400, to, plotW: 900 };
+  const ticks = ctx.chartTicks(g);
+  assert.deepEqual(plain(ticks.list.map(ticks.label)), ["03/07", "03/08", "03/09", "03/10"]);
+  assert.deepEqual(plain(ticks.list.map((t) => ctx.fmtClock(ctx.unixDate(t)))), ["00:00", "00:00", "00:00", "00:00"]);
+  // Hour ticks across the change: 02:00 does not exist that night.
+  const night = { from: Date.UTC(2026, 2, 8, 5) / 1000, to: Date.UTC(2026, 2, 8, 9) / 1000, plotW: 900 };
+  const hours = ctx.chartTicks(night);
+  assert.deepEqual(plain(hours.list.map(hours.label)), ["00:00", "01:00", "03:00", "04:00", "05:00"]);
+});
