@@ -328,7 +328,7 @@ func TestConfirmationStartsAtTheSentRequest(t *testing.T) {
 			// reading with a new window arrives.
 			c.add(time.Minute)
 			k := claudeCard("3", c.t, c.t.Add(5*time.Hour), 98)
-			e.takeKept(ctx, k)
+			e.takeKept(ctx, k, true)
 			c.add(time.Minute)
 			return host.ModelResponse{}, pinUnservedErr
 		}

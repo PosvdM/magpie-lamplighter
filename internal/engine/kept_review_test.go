@@ -398,7 +398,7 @@ func TestOldClaudeMaxPlanIsNoChange(t *testing.T) {
 	card := claudeCard("3", c.t.Add(time.Minute), c.t.Add(time.Hour), 40)
 	card.Plan = "max"
 	c.add(time.Minute)
-	e.takeKept(ctx, card)
+	e.takeKept(ctx, card, true)
 	if p := e.state.PlanFor("3"); p.Plan != "max" || p.Notice != nil {
 		t.Fatalf("plan %+v", p)
 	}

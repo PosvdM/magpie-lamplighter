@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -135,8 +136,8 @@ func TestUnreadAccountKeepsItsGroup(t *testing.T) {
 }
 
 // Started while Magpie cannot read the account, Lamplighter makes its
-// groups: the main group always, the others when state.json has them, and
-// from the card's groups when the card still has an earlier reading.
+// groups: the main group always, the others when state.json has them,
+// whatever groups the card's earlier reading holds.
 func TestUnreadAccountGroupsAfterARestart(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
 	dir := t.TempDir()
@@ -181,7 +182,7 @@ func TestUnreadAccountGroupsAfterARestart(t *testing.T) {
 		t.Fatalf("groups %s", got)
 	}
 
-	// A card with an earlier reading and an error gives its groups,
+	// A card with an earlier reading and an error: the same groups,
 	// without its windows.
 	old := claudeCard("3", c.t.Add(-time.Hour), c.t.Add(time.Hour), 40)
 	old.Unreadable, old.Reason = true, "Claude Code's /usage is temporarily unavailable"
@@ -287,5 +288,175 @@ func TestSignInRequiredIsACredentialProblem(t *testing.T) {
 	}
 	if st := e.state.Credentials["3"]; st != nil && st.Reason != "" {
 		t.Fatalf("credential state %+v", st)
+	}
+}
+
+// The groups an unread account gets after a restart follow the rule
+// whatever the card's earlier reading holds: the main group and its
+// ignition target even when the card has only the Opus window; no group
+// the card has that state.json never had; and the groups state.json has
+// that the card lacks.
+func TestRestartGroupsIgnoreTheCardsReading(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
+	ctx := context.Background()
+	opus := func(at time.Time) quota.RawGroup {
+		return quota.RawGroup{Key: "claude:seven-day-opus", SourceLabel: "Claude", Windows: []quota.Window{
+			{ID: "seven-day-opus", Label: "7 Day Opus", Remaining: 60, Reset: at.Add(48 * time.Hour), Period: quota.SevenDays}}}
+	}
+	keys := func(e *Engine) string {
+		var out []string
+		for _, g := range statusAccount(t, e, "3").Groups {
+			if !g.Unread || len(g.Windows) != 0 {
+				t.Fatalf("group %+v", g)
+			}
+			out = append(out, strings.TrimPrefix(g.Key, "claude:3:"))
+		}
+		sort.Strings(out)
+		return strings.Join(out, ",")
+	}
+
+	// A card with only the Opus window, on a new data directory.
+	onlyOpus := host.KeptQuota{Pin: "3", ReadAt: c.t.Add(-time.Hour), Unreadable: true, Reason: "Claude Code's /usage failed",
+		Groups: []quota.RawGroup{opus(c.t)}}
+	e, _, _ := keptClaudeEngineIn(t, c, t.TempDir(), onlyOpus)
+	e.poll(ctx, e.config(), c.t, "", false)
+	if got := keys(e); got != "claude:main" {
+		t.Fatalf("groups %s", got)
+	}
+	if _, ok := statusTarget(e, claudeMain); !ok {
+		t.Fatal("no ignition target")
+	}
+
+	// state.json has the main and Sonnet groups; the card has the main
+	// and Opus groups.
+	dir := t.TempDir()
+	good := claudeCard("3", c.t, c.t.Add(5*time.Hour), 40)
+	good.Groups = append(good.Groups, quota.RawGroup{Key: "claude:seven-day-sonnet", SourceLabel: "Claude", Windows: []quota.Window{
+		{ID: "seven-day-sonnet", Label: "7 Day Sonnet", Remaining: 80, Reset: c.t.Add(48 * time.Hour), Period: quota.SevenDays}}})
+	e, _, _ = keptClaudeEngineIn(t, c, dir, good)
+	e.poll(ctx, e.config(), c.t, "", false)
+	e.saveState()
+	card := claudeCard("3", c.t.Add(-time.Hour), c.t.Add(4*time.Hour), 40)
+	card.Groups = append(card.Groups, opus(c.t))
+	card.Unreadable, card.Reason = true, "Claude Code's /usage failed"
+	e, _, _ = keptClaudeEngineIn(t, c, dir, card)
+	e.poll(ctx, e.config(), c.t, "", false)
+	if got := keys(e); got != "claude:main,claude:seven-day-sonnet" {
+		t.Fatalf("groups %s", got)
+	}
+}
+
+// A card that says the account has to be signed in again, with an earlier
+// reading, is handled as one with only the error, running or after a
+// restart: the windows go, the groups stay unread with the sign-in, and
+// nothing of the account counts in list_quotas' totals.
+func TestSignInCardWithWindowsDropsThem(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
+	ctx := context.Background()
+	dir := t.TempDir()
+	e, h, sender := keptClaudeEngineIn(t, c, dir, claudeCard("3", c.t, c.t.Add(5*time.Hour), 40))
+	e.poll(ctx, e.config(), c.t, "", false)
+	e.saveState()
+
+	lapsed := claudeCard("3", c.t, c.t.Add(5*time.Hour), 40)
+	lapsed.Unreadable, lapsed.SignInRequired = true, true
+	lapsed.Reason = signInLapsed().Reason
+	h.kept = []host.KeptQuota{lapsed}
+	c.add(time.Minute)
+	e.pollKept(ctx)
+	check := func(e *Engine) {
+		t.Helper()
+		a := statusAccount(t, e, "3")
+		if a.Unread != unreadSignIn || a.CredentialProblem != failure.ReasonAuth {
+			t.Fatalf("account %+v", a)
+		}
+		for _, g := range a.Groups {
+			if !g.Unread || len(g.Windows) != 0 {
+				t.Fatalf("group %+v", g)
+			}
+		}
+		if target, ok := statusTarget(e, claudeMain); !ok || target.Unread != unreadSignIn {
+			t.Fatalf("target %+v", target)
+		}
+		e.running, e.lastPoll = true, c.t
+		out, err := NewMCPBackend(e).CallTool(ctx, "list_quotas", map[string]string{"provider": "claude"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(out)
+		if !strings.Contains(string(raw), `"totals":[]`) || strings.Contains(string(raw), `"remaining"`) {
+			t.Fatalf("list %s", raw)
+		}
+	}
+	check(e)
+	if len(messagesOf(sender, notify.KindCredential)) != 1 {
+		t.Fatalf("notifications %+v", sender.sent)
+	}
+	e.saveState()
+	e2, _, _ := keptClaudeEngineIn(t, c, dir, lapsed)
+	e2.poll(ctx, e2.config(), c.t, "", false)
+	check(e2)
+}
+
+// A sign-in Magpie reads again ends the problem at the next reading of
+// Magpie's kept quotas, as a full poll does: credential_restored with its
+// notification, and a later lapse is a new problem, reported again.
+func TestKeptReadingEndsTheSignInProblem(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
+	e, h, sender := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(5*time.Hour), 40))
+	ctx := context.Background()
+	e.poll(ctx, e.config(), c.t, "", false)
+	h.kept = []host.KeptQuota{signInLapsed()}
+	c.add(time.Minute)
+	e.pollKept(ctx)
+
+	c.add(time.Minute)
+	h.kept = []host.KeptQuota{claudeCard("3", c.t, c.t.Add(4*time.Hour), 90)}
+	e.pollKept(ctx)
+	if a := statusAccount(t, e, "3"); a.CredentialProblem != "" {
+		t.Fatalf("account %+v", a)
+	}
+	if len(eventsOf(e, "credential_restored")) != 1 || len(messagesOf(sender, notify.KindCredentialOK)) != 1 {
+		t.Fatalf("restored events %+v, notifications %+v", eventsOf(e, "credential_restored"), sender.sent)
+	}
+
+	c.add(time.Minute)
+	h.kept = []host.KeptQuota{signInLapsed()}
+	e.pollKept(ctx)
+	if len(eventsOf(e, "credential_invalid")) != 2 || len(messagesOf(sender, notify.KindCredential)) != 2 {
+		t.Fatalf("the second lapse: events %+v, notifications %+v", eventsOf(e, "credential_invalid"), sender.sent)
+	}
+}
+
+// The confirmation of a manual ignition reads Magpie's card untracked: a
+// card that says the account has to be signed in again changes no
+// credential state there, sends nothing and does not pause automatic
+// ignition. The next tracked reading reports it.
+func TestManualConfirmationLeavesTheCredential(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
+	e, h, sender := newKeptClaudeEngine(t, c, claudeCard("3", c.t, c.t.Add(-time.Minute), 100))
+	ctx := context.Background()
+	cfg := e.config()
+	e.poll(ctx, cfg, c.t, "", false)
+	h.execute = func(host.ModelRequest) (host.ModelResponse, error) {
+		h.kept = []host.KeptQuota{signInLapsed()}
+		return host.ModelResponse{StatusCode: 200}, nil
+	}
+	_ = e.igniteTarget(ctx, cfg, claudeTarget(t, e), true)
+	if len(h.executed) != 1 {
+		t.Fatalf("executed %+v", h.executed)
+	}
+	if len(eventsOf(e, "credential_invalid")) != 0 || len(messagesOf(sender, notify.KindCredential)) != 0 {
+		t.Fatalf("events %+v, notifications %+v", eventsOf(e, "credential_invalid"), sender.sent)
+	}
+	if st := e.state.Credentials["3"]; st != nil && st.Reason != "" {
+		t.Fatalf("credential state %+v", st)
+	}
+	if e.credentialBlocked("3") {
+		t.Fatal("automatic ignition paused")
+	}
+	e.pollKept(ctx)
+	if len(eventsOf(e, "credential_invalid")) != 1 {
+		t.Fatal("the tracked reading did not report the problem")
 	}
 }
