@@ -43,13 +43,19 @@ type Record struct {
 type History struct {
 	Dir string
 	mu  sync.Mutex
+	// write writes the lines of Append to a file; nil is file.Write. Tests
+	// set it to break a write off.
+	write func(file *os.File, lines []byte) (int, error)
 }
 
 func (h *History) fileFor(t time.Time) string {
 	return filepath.Join(h.Dir, t.UTC().Format("2006-01-02")+".jsonl")
 }
 
-// Append writes records to the file of their day.
+// Append writes records to the file of their day. A file that does not
+// end a line, as a write that failed or was cut off leaves it, gets a
+// line break first, so that the records are lines of their own and the
+// scan skips only the broken one.
 func (h *History) Append(records ...Record) error {
 	if len(records) == 0 {
 		return nil
@@ -65,29 +71,85 @@ func (h *History) Append(records ...Record) error {
 		byFile[path] = append(byFile[path], record)
 	}
 	for path, items := range byFile {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o644)
 		if err != nil {
 			return err
 		}
-		writer := bufio.NewWriter(file)
+		if err := endLine(file); err != nil {
+			file.Close()
+			return err
+		}
+		var lines []byte
 		for _, item := range items {
 			raw, err := json.Marshal(item)
 			if err != nil {
 				continue
 			}
-			writer.Write(raw)
-			writer.WriteByte('\n')
+			lines = append(append(lines, raw...), '\n')
 		}
-		flushErr := writer.Flush()
+		write := h.write
+		if write == nil {
+			write = (*os.File).Write
+		}
+		_, writeErr := write(file, lines)
 		closeErr := file.Close()
-		if flushErr != nil {
-			return flushErr
+		if writeErr != nil {
+			return writeErr
 		}
 		if closeErr != nil {
 			return closeErr
 		}
 	}
 	return nil
+}
+
+// endLine writes a line break at the end of file when it does not end a
+// line.
+func endLine(file *os.File) error {
+	info, err := file.Stat()
+	if err != nil || info.Size() == 0 {
+		return err
+	}
+	last := make([]byte, 1)
+	if _, err := file.ReadAt(last, info.Size()-1); err != nil {
+		return err
+	}
+	if last[0] == '\n' {
+		return nil
+	}
+	_, err = file.Write([]byte{'\n'})
+	return err
+}
+
+// MergeRepeatedSamples leaves out of records, sorted oldest first, each
+// sample of a group merge accepts with the same time (to the second),
+// remaining, reset and source as the sample before it of the same window.
+// Such a sample tells nothing new: the samples of an account Magpie reads
+// only when asked are timed by Magpie's reading, and a restart may write
+// the same reading again. Other samples and events are kept as they are,
+// and records is returned itself when nothing is left out.
+func MergeRepeatedSamples(records []Record, merge func(group string) bool) []Record {
+	last := map[string]Record{}
+	var out []Record
+	for i, r := range records {
+		if r.Kind == "s" && merge(r.Group) {
+			key := r.Group + "|" + r.Window
+			if prev, ok := last[key]; ok && prev.Time == r.Time && prev.Remaining == r.Remaining && prev.Reset == r.Reset && prev.Source == r.Source {
+				if out == nil {
+					out = append(make([]Record, 0, len(records)-1), records[:i]...)
+				}
+				continue
+			}
+			last[key] = r
+		}
+		if out != nil {
+			out = append(out, r)
+		}
+	}
+	if out == nil {
+		return records
+	}
+	return out
 }
 
 // Query returns the records between from and to, oldest first.

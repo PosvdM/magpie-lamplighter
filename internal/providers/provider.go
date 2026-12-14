@@ -3,11 +3,11 @@
 // headers carry quota, and how to ignite its 5-hour window.
 //
 // Active reads of Codex call the vendor usage endpoint with the account's
-// own token. Claude has no Fetch: its quota comes only from Magpie (Kept),
-// and Lamplighter reads no Claude credential. Antigravity has no Fetch
-// either: Magpie does not read its usage (UsageWithheld), and Lamplighter
-// sends Google no request, so it is only ignited. Headers parses the
-// rate-limit headers of a Codex ignition response.
+// own token. Claude and Antigravity have no Fetch: their quota comes only
+// from Magpie (Kept), Lamplighter reads no Claude credential and sends
+// Google no request. Magpie reads an Antigravity account only when asked
+// (ReadWhenAsked). Headers parses the rate-limit headers of a Codex
+// ignition response.
 package providers
 
 import (
@@ -42,8 +42,19 @@ type Provider struct {
 	// quota (GET /v1/magpie/quotas?kept=1) and the refreshes Magpie runs
 	// (POST /v1/magpie/quotas/refresh). Lamplighter reads no credential of
 	// its accounts and sends its vendor no request. Claude is one: Magpie
-	// reads Claude only through Claude Code.
+	// reads Claude only through Claude Code. Antigravity is another.
 	Kept bool
+	// ReadWhenAsked marks a Kept provider whose accounts Magpie reads only
+	// when asked (Magpie's UsageReadWhenAsked in
+	// internal/provider/agy_asked.go): Antigravity's agy-cli, read through
+	// agy's own /usage, which sends Google a request. Lamplighter asks for
+	// such a reading only when the user refreshes the one account on the
+	// page: never on a schedule, for a refresh of all accounts or through
+	// MCP. Its accounts have the provider's Groups whether or not Magpie
+	// has read them, and are ignited by the reset of their 5-hour window
+	// when a reading tells it, otherwise by their last successful
+	// ignition.
+	ReadWhenAsked bool
 	// Headers reads quota windows from the response headers of a model
 	// request. It is nil when the provider sends no quota in its headers.
 	Headers func(header http.Header, now time.Time) []quota.RawGroup
@@ -54,10 +65,11 @@ type Provider struct {
 	Plan func(raw string) Plan
 	// Ignition is nil when the provider cannot be ignited.
 	Ignition *Ignition
-	// Groups are the quota groups of an account whose usage Magpie
-	// withholds (UsageWithheld), by key without the provider and account
-	// prefix and by SourceLabel, without windows: no reading gives the
-	// account its groups, and ignition needs them as targets.
+	// Groups are the quota groups of every account of a provider read only
+	// when asked (ReadWhenAsked), or whose usage Magpie withholds
+	// (UsageWithheld), by key without the provider and account prefix and
+	// by SourceLabel, without windows: ignition needs them as targets also
+	// when no reading gives the account its groups.
 	Groups []quota.RawGroup
 }
 
@@ -160,15 +172,12 @@ func GroupRank(sourceLabel string) int {
 	return len(groupOrder)
 }
 
-// usageWithheld are the Magpie providers whose usage Magpie does not read
-// from v0.1.5042 on (usageWithheld in Magpie's
-// internal/provider/plugin_usage.go): Antigravity's agy-cli, agy-tui and
-// the withdrawn antigravity plugin. Reading it runs agy's /usage, which
-// developers said puts the account at risk. GET /v1/magpie/quotas?kept=1
-// lists no card of their accounts, POST /v1/magpie/quotas/refresh answers
-// none, and GET /v1/magpie/accounts carries no mark of it, so the ids are
-// listed here.
-var usageWithheld = map[string]bool{"agy-cli": true, "agy-tui": true, "antigravity": true}
+// usageWithheld are the Magpie providers whose usage Magpie never reads:
+// the withdrawn antigravity plugin. GET /v1/magpie/accounts carries no
+// mark of it, so the ids are listed here. Magpie reads Antigravity's
+// agy-cli and agy-tui only when asked (Provider ReadWhenAsked); their
+// cards are in GET /v1/magpie/quotas?kept=1.
+var usageWithheld = map[string]bool{"antigravity": true}
 
 // UsageWithheld reports whether Magpie reads no usage of the accounts of
 // its provider hostProvider (usageWithheld). Lamplighter then neither

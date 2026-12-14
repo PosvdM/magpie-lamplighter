@@ -1,0 +1,13 @@
+{"object":"list","data":[
+ {"provider":"agy-cli","name":"Antigravity (local agy CLI)","kind":"subscription","plan":"Google AI Pro","user":"c@example.com",
+  "windows":[
+   {"name":"Gemini · 7 days","used":50.113925,"remaining":49.886075,"resetsAt":"2026-12-18T11:56:58Z","pool":"Gemini","holdsWhy":"none","aside":true},
+   {"name":"Gemini · 5 hours","used":0,"remaining":100,"notReadSince":"2026-12-13T16:18:14Z","pool":"Gemini","holdsWhy":"low","aside":true},
+   {"name":"Claude & GPT · 7 days","used":22.69091,"remaining":77.30909,"resetsAt":"2026-12-19T09:21:43Z","pool":"Claude & GPT","holdsWhy":"none","aside":true},
+   {"name":"Claude & GPT · 5 hours","used":0,"remaining":100,"pool":"Claude & GPT","holdsWhy":"low","aside":true}],
+  "asOf":"2026-12-13T14:17:05.07115862Z",
+  "readError":"agy's sign-in is due to be renewed. Refresh this account's usage in magpie to have agy renew it and read the quota (`magpie quota refresh agy-cli` does too; magpie v0.1.5492 or later); a chat on this account renews it as well. magpie doesn't renew it in a read it makes by itself: a renewal that fails can open a Google sign-in in the browser. The plugin's \"Renew sign-in for background reads\" switch lets those reads renew it too.",
+  "readAt":"2026-12-13T14:17:05.07107014Z","lastServedAt":"2026-12-13T15:20:09.032462388Z","pin":"agy-cli/ffeeddccbbaa9988"},
+ {"provider":"agy-cli","name":"Antigravity (local agy CLI)","kind":"subscription","plan":"Google AI Pro","user":"d@example.com","windows":[],
+  "error":"not read yet: magpie reads allowances only when you ask (for agy-cli, refresh the account)",
+  "lastServedAt":"2026-12-05T11:33:48.854688493Z","pin":"agy-cli/0011223344556677"}]}
