@@ -1711,8 +1711,11 @@
     }
     var circuit = parseTime(t.circuit_until);
     if (circuit) return { kind: "failure", text: tr("paused_until", fmtDateTime(circuit)), title: t.circuit_reason };
-    if (t.consecutive_failures > 0) return { kind: "warning", text: tr("failures", t.consecutive_failures), title: t.last_error };
+    // Ignition waits for Magpie to read the account (no card, or a failed
+    // reading with the windows kept): that, not the failures before it,
+    // is why it does not ignite.
     if (t.held === "unread") return { kind: "muted", text: tr("held_unread"), title: tr("held_unread_note") };
+    if (t.consecutive_failures > 0) return { kind: "warning", text: tr("failures", t.consecutive_failures), title: t.last_error };
     if (t.rolling) return { kind: "muted", text: tr("rolling") };
     if (t.usage_withheld) return { kind: "success", text: tr("normal"), title: tr("withheld_due") };
     return { kind: "success", text: tr("normal") };

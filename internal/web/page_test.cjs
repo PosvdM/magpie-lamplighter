@@ -4761,6 +4761,16 @@ test("a target paused while Magpie cannot read the account says so over earlier 
   assert.equal(ctx.targetStatus({ consecutive_failures: 1, last_error: "HTTP 500" }).text, "failures");
 });
 
+test("a target that waits for Magpie to read its account says so over earlier failures", () => {
+  const ctx = context(["targetStatus"], { translate: (key) => key, parseTime: (v) => (v ? new Date(v) : null), fmtDateTime: String });
+  // Magpie has no card of the account, which failed twice before: the
+  // engine holds its ignition (held: unread) without an unread mark.
+  assert.deepEqual(plain(ctx.targetStatus({ held: "unread", consecutive_failures: 2, last_error: "HTTP 500" })),
+    { kind: "muted", text: "held_unread", title: "held_unread_note" });
+  // An open circuit still shows with its end.
+  assert.equal(ctx.targetStatus({ held: "unread", consecutive_failures: 3, circuit_until: "2026-12-01T12:00:00Z" }).kind, "failure");
+});
+
 test("an agy-cli account Magpie reads only when asked shows its reading, says when it has none, and its refresh says what it costs", () => {
   const cards = saveNode("DIV"), refreshAll = saveNode("BUTTON");
   const element = (tag, attrs = {}, children = []) => {
