@@ -3336,7 +3336,7 @@ test("a saved window that only the history still has is restored once its histor
     const requested = [], timeouts = [];
     const { ctx, pressed } = pageStateContext({ filters: true }, {
       status: { accounts: [{ groups: [{ windows: [{ kind: other }] }] }] },
-      historyCache: {}, historyPending: {}, historySeq: 0, API: "api", pendingOrder: null, LOAD_TIMEOUT: 15000,
+      historyCache: {}, historyPending: {}, historySeq: 0, historyGen: 0, API: "api", pendingOrder: null, LOAD_TIMEOUT: 15000,
       $: (id) => id === "settings" ? { elements: { remember_chart_filters: { checked: true }, remember_chart_expanded: { checked: false } } }
         : { querySelectorAll: () => [] },
       api: async (method, p, body, timeout) => {
@@ -4861,7 +4861,7 @@ test("an account row has a refresh button for an account Magpie reads only when 
 });
 
 test("a group that loses its windows drops the cached histories", () => {
-  const ctx = context(["bareGroups", "noteBareGroups", "hiddenGroups", "groupHidden"], { rawConfig: {}, historyCache: {}, lastBare: null });
+  const ctx = context(["bareGroups", "noteBareGroups", "hiddenGroups", "groupHidden"], { rawConfig: {}, historyCache: {}, historyPending: {}, historyGen: 0, lastBare: null });
   const claude = (unread) => ({ provider: "claude", groups: [{ key: "claude:3:claude:main", source_label: "Claude", unread, windows: unread ? [] : [{ kind: "5h" }, { kind: "7d" }] }] });
   ctx.status = { config: {}, accounts: [claude(false)] };
   assert.equal(ctx.noteBareGroups(), false);
@@ -4894,4 +4894,29 @@ test("the day ticks of the chart follow the local calendar across a daylight sav
   const night = { from: Date.UTC(2026, 2, 8, 5) / 1000, to: Date.UTC(2026, 2, 8, 9) / 1000, plotW: 900 };
   const hours = ctx.chartTicks(night);
   assert.deepEqual(plain(hours.list.map(hours.label)), ["00:00", "01:00", "03:00", "04:00", "05:00"]);
+});
+
+test("a history request sent before the cache is dropped stays out of it", async () => {
+  const calls = [];
+  const api = (method, url) => new Promise((resolve) => calls.push({ url, resolve }));
+  const ctx = context(["fetchHistory", "historyKey", "bareGroups", "noteBareGroups", "hiddenGroups", "groupHidden"], {
+    rawConfig: {}, historyCache: {}, historyPending: {}, historySeq: 0, historyGen: 0, lastBare: null, API: "/api", api,
+  });
+  const claude = (unread) => ({ provider: "claude", groups: [{ key: "claude:3:claude:main", source_label: "Claude", unread, windows: unread ? [] : [{ kind: "5h" }, { kind: "7d" }] }] });
+  ctx.status = { config: {}, accounts: [claude(false)] };
+  ctx.noteBareGroups();
+  // The 5h prefetch goes out while the account can be read.
+  const old = ctx.fetchHistory("5h", "12h");
+  // Magpie can no longer read the account: the cache is dropped.
+  ctx.status = { config: {}, accounts: [claude(true)] };
+  assert.equal(ctx.noteBareGroups(), true);
+  // Switching to 5h does not join the old request.
+  const fresh = ctx.fetchHistory("5h", "12h");
+  assert.equal(calls.length, 2);
+  calls[0].resolve({ series: [] });
+  await old;
+  assert.deepEqual(Object.keys(ctx.historyCache), []);
+  calls[1].resolve({ series: [{ group: "claude:3:claude:main" }] });
+  assert.equal((await fresh).series.length, 1);
+  assert.equal(ctx.historyCache["5h|12h"].data.series.length, 1);
 });

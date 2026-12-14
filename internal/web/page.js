@@ -2738,13 +2738,18 @@
   // Notes the groups without windows of the status (bareGroups) and
   // returns true when one has lost its windows since the last status: the
   // cached histories, as one prefetched while the group could be read,
-  // lack the series the history gives such a group, and are dropped.
+  // lack the series the history gives such a group, and are dropped. So
+  // are the requests under way, sent before: a new generation
+  // (historyGen) keeps their responses out of the cache, and no later
+  // request joins them.
   var lastBare = null;
   function noteBareGroups() {
     var bare = bareGroups(), lost = lastBare !== null && Object.keys(bare).some(function (key) { return !lastBare[key]; });
     lastBare = bare;
     if (!lost) return false;
     historyCache = {};
+    historyPending = {};
+    historyGen++;
     return true;
   }
 
@@ -4680,6 +4685,7 @@
   var historyCache = {};
   var historyPending = {};
   var historySeq = 0;
+  var historyGen = 0;
   var historyTicket = 0;
   var historyRange = "";
   var historyLoading = "";
@@ -4689,14 +4695,17 @@
 
   // Requests a history, or joins the request for it that is under way unless
   // fresh is set; timeout is that of api. The cache keeps the response of
-  // the latest request, and the promise resolves to it.
+  // the latest request, and the promise resolves to it. A request sent
+  // before the cache was dropped (noteBareGroups) resolves to its own
+  // response and leaves the cache as it is.
   function fetchHistory(kind, name, fresh, timeout) {
     var key = historyKey(kind, name);
     if (historyPending[key] && !fresh) return historyPending[key].promise;
-    var seq = ++historySeq;
+    var seq = ++historySeq, gen = historyGen;
     var entry = { seq: seq };
     var done = function () { if (historyPending[key] === entry) delete historyPending[key]; };
     entry.promise = api("GET", API + "/history?range=" + name + "&window=" + kind, undefined, timeout).then(function (data) {
+      if (gen !== historyGen) return data;
       var cached = historyCache[key];
       if (!cached || cached.seq < seq) historyCache[key] = { seq: seq, data: data };
       done();
