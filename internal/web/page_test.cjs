@@ -293,7 +293,17 @@ test("all settings resolve to section headings or their own advanced legends", (
     }
   }
   const html = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
-  assert.match(html, /<form id="settings">\s*<section[^>]+>\s*<h2[^>]+id="account-order-state"/);
+  // The sections in their order: 时区, 账号, 服务, 自动点火, 通知渠道,
+  // 提醒规则, 高级.
+  const form = html.slice(html.indexOf('<form id="settings">'));
+  const sections = [...form.matchAll(/<section class="card settings-section">\s*<h2[^>]*><span data-i18n="(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(sections, ["timezone", "account_settings", "services", "ignition", "notify_channels", "alert_rules", "advanced"]);
+  assert.match(html, /<section[^>]+>\s*<h2[^>]+id="account-order-state"><span data-i18n="account_settings">/);
+  // The ignition delays sit in the section's collapsed advanced part, so
+  // they save to its heading like the hours.
+  const ignition = form.slice(form.indexOf('data-i18n="ignition">'), form.indexOf('data-i18n="notify_channels"'));
+  assert.match(ignition, /<details class="advanced">\s*<summary data-i18n="ignition_advanced">[^]*name="ignition\.grace_seconds"[^]*name="ignition\.failure_retry_seconds"[^]*name="ignition\.max_transient_failures"[^]*<\/details>/);
+  assert.doesNotMatch(ignition, /<fieldset/);
   assert.doesNotMatch(html, /data-save-in/);
 });
 
@@ -488,7 +498,7 @@ function settingsSaveContext(radio = false) {
     patchConfig: async patch => { Object.assign(ctx.rawConfig, patch); return "token"; },
     loadConfig: async () => {},
     showApplied: () => new Promise(resolve => applied.push(resolve)),
-    fillSettings: keys => refilled.push(plain(keys)), renderIgnitionOff: () => {},
+    fillSettings: keys => refilled.push(plain(keys)), renderIgnitionOff: () => {}, renderIgnitionSlots: () => {},
   });
   const edit = (input, value) => { input.value = value; input.settingsDirty = true; ctx.noteEdit(input); };
   return { ctx, a, b, applied, refilled, edit };
@@ -572,6 +582,55 @@ test("the ignition note lists the slots of the day", () => {
   assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 7, end_hour: 21 })), [7, 12, 17]);
   assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 20, end_hour: 2 })), [20, 1]);
   assert.deepEqual(plain(ctx.ignitionSlots({ start_hour: 0, end_hour: 0 })), [0, 5, 10, 15, 20]);
+});
+
+// The ignition times under the hours follow the fields as typed, with the
+// slots of the engine (ignitionSlots) and the time zone set, else the
+// server's by its offset.
+test("the ignition times follow the hours typed, in the time zone in effect", () => {
+  const I18N = { zh: { ignition_slots: "点火时刻：{0}（{1}）", server_zone: "服务器时区 {0}" },
+    en: { ignition_slots: "Ignition times: {0} ({1})", server_zone: "server time zone {0}" } };
+  const form = { "ignition.start_hour": { value: "7" }, "ignition.end_hour": { value: "22" } };
+  const node = { textContent: "" };
+  const ctx = context(["ignitionSlots", "slotHour", "ignitionSlotsText", "renderIgnitionSlots", "zoneSet", "utcText", "pad"], {
+    status: { timezone: "Asia/Singapore", utc_offset_seconds: 28800, config: { ignition: { start_hour: 7, end_hour: 22 } } },
+    $: (id) => id === "settings" ? { elements: form } : id === "ignition-slots" ? node : null,
+    lang: "zh",
+  });
+  ctx.translate = (key, ...args) => I18N[ctx.lang][key].replace(/\{(\d)\}/g, (_, i) => args[i]);
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：07:00 · 12:00 · 17:00 · 22:00（Asia/Singapore）");
+  form["ignition.start_hour"].value = "8";
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：08:00 · 13:00 · 18:00（Asia/Singapore）");
+  form["ignition.end_hour"].value = "2";
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：08:00 · 13:00 · 18:00 · 23:00（Asia/Singapore）");
+  // An hour the plugin would keep in 0-23, and an empty or broken field,
+  // which takes the hour in effect.
+  form["ignition.start_hour"].value = "30";
+  form["ignition.end_hour"].value = "";
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：23:00 · 04:00 · 09:00 · 14:00 · 19:00（Asia/Singapore）");
+  form["ignition.start_hour"].value = "7.5";
+  form["ignition.end_hour"].value = "-3";
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：07:00 · 12:00 · 17:00 · 22:00（Asia/Singapore）");
+  // Without a time zone set: the server's, by its offset as tz_note_unset
+  // names it.
+  ctx.status = { timezone: "Local", utc_offset_seconds: 0, config: { ignition: { start_hour: 7, end_hour: 22 } } };
+  form["ignition.start_hour"].value = "7";
+  form["ignition.end_hour"].value = "22";
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "点火时刻：07:00 · 12:00 · 17:00 · 22:00（服务器时区 UTC+0）");
+  ctx.lang = "en";
+  ctx.status.utc_offset_seconds = -5 * 3600;
+  ctx.renderIgnitionSlots();
+  assert.equal(node.textContent, "Ignition times: 07:00 · 12:00 · 17:00 · 22:00 (server time zone UTC-5)");
+  // The preview takes the hours from the same function as the ignition
+  // card, the rules of ignite.Schedule.daySlots.
+  assert.match(source, /function ignitionSlotsText\(ignition, st\) \{\n    var times = ignitionSlots\(ignition\)/);
+  assert.match(source, /e\.target\.name === "ignition\.start_hour" \|\| e\.target\.name === "ignition\.end_hour"\) renderIgnitionSlots\(\);/);
 });
 
 test("recreated account inputs inherit drafts and failures and receive later save results", async () => {
@@ -1822,7 +1881,7 @@ test("the ignition switch shows the saved config and assumes no default", () => 
       assert.match(dictionary, new RegExp("\\b" + name + ": \""), language + " " + name);
     }
   }
-  assert.match(source, /ignition_enable_hint: "开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。"/);
+  assert.match(source, /ignition_enable_hint: "开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。错过的点火时刻不补点，等下一个时刻。"/);
 });
 
 test("no text refers to CPA settings the Magpie plugin does not have", () => {
@@ -2150,8 +2209,9 @@ test("a change of the displayed time zone redraws the chart from the loaded hist
   const ctx = context(["zoneSet", "zoneKey", "renderZoneChange"], {
     status: { timezone: "Local", utc_offset_seconds: 0 }, history: { series: [] }, shownZone: null,
     chartPointer: false, chartBehind: false, chartCard: { contains: () => false }, document: { activeElement: null },
-    renderChart: () => drawn++, timezoneText: () => "note", $: () => ({}),
+    renderChart: () => drawn++, timezoneText: () => "note", $: () => ({}), renderIgnitionSlots: () => slots++,
   });
+  let slots = 0;
   ctx.renderZoneChange();
   assert.equal(drawn, 0);
   // The same status again: nothing to redraw.
@@ -3866,7 +3926,7 @@ test("the public MCP address is a setting that accepts only http and https addre
   const sent = [];
   const save = stateContext(["saveField", "captureIntent", "buildPatch", "inputTop", "topKey", "setPath", "getPath", "noteEdit", "rereadConfig"], {
     rawConfig: {}, status: { config: {} }, saveQueue: Promise.resolve(), THRESHOLDS: [],
-    $: () => ({ elements: [input] }), renderIgnitionOff: () => {}, autofilled: () => false,
+    $: () => ({ elements: [input] }), renderIgnitionOff: () => {}, renderIgnitionSlots: () => {}, autofilled: () => false,
     patchConfig: async (patch) => { sent.push(plain(patch)); return ""; },
     showApplied: async (say) => { say("saved", "save_saved"); return true; }, refillSaved: () => {}, loadConfig: async () => {},
   });
@@ -3898,7 +3958,7 @@ test("a saved public address stays in the field while the config is read again",
     saveSerial: 0, translate: (k) => k, saveText: (t) => t, saveItemLabel: (i) => i.name, el: (tag, attrs) => saveNode(tag.toUpperCase(), attrs),
     clear: (n) => { n.textContent = ""; }, maskedNodes: (t) => [{ textContent: t }],
     $: (id) => ({ settings: { elements: [input] }, "timezone-note": {} })[id], document: { activeElement: null, querySelectorAll: () => [] },
-    PAGE_STATE_KEYS: [], renderIgnitionOff: () => {}, autofilled: () => false, providersWithGroups: () => [], renderTimezone: () => {},
+    PAGE_STATE_KEYS: [], renderIgnitionOff: () => {}, renderIgnitionSlots: () => {}, autofilled: () => false, providersWithGroups: () => [], renderTimezone: () => {},
     timezoneText: () => "", renderMcp: () => {},
     // The plugin answers with the saved config, trimmed; the GET after the
     // save answers only when the test says so.
@@ -3958,7 +4018,7 @@ test("the chart switches are not refilled after the first restore", () => {
     effectiveConfig: () => ({ remember_chart_filters: false, mask_accounts_note: true }), status: {}, rawConfig: {},
     document: { activeElement: null, querySelectorAll: () => [] }, providersWithGroups: () => [],
     $: (id) => id === "settings" ? { elements: [filters, other] } : {}, saveControls: () => [],
-    renderTimezone: () => {}, timezoneText: () => "", renderIgnitionOff: () => {}, renderMcp: () => {}, renderAllShownGroups: () => {},
+    renderTimezone: () => {}, timezoneText: () => "", renderIgnitionOff: () => {}, renderIgnitionSlots: () => {}, renderMcp: () => {}, renderAllShownGroups: () => {},
   });
   // Signed in again with a config whose switch is off: the switch keeps the
   // state this page restored and saves.
@@ -4373,7 +4433,7 @@ test("the shown groups save as hidden_groups, keeping hidden groups the page doe
     saveHost: () => ({}), claimState: () => () => true,
     patchConfig: async (patch) => { writes.push(plain(patch)); Object.assign(ctx.rawConfig, patch); return "token"; },
     loadConfig: async () => {}, showApplied: async () => true,
-    fillSettings: (keys) => refilled.push(plain(keys)), renderIgnitionOff: () => {},
+    fillSettings: (keys) => refilled.push(plain(keys)), renderIgnitionOff: () => {}, renderIgnitionSlots: () => {},
   });
   vm.runInContext(pageVar("PUBLIC_URL_TRIM"), ctx);
   assert.equal(ctx.inputTop(inputs[1]), "hidden_groups");
@@ -4402,7 +4462,7 @@ function shownSaveContext(inputs, rawConfig) {
     saveHost: () => ({}), claimState: () => () => true,
     patchConfig: async (patch) => { writes.push(plain(patch)); Object.assign(ctx.rawConfig, patch); return "token"; },
     loadConfig: async () => {}, showApplied: async () => true,
-    fillSettings: () => {}, renderIgnitionOff: () => {},
+    fillSettings: () => {}, renderIgnitionOff: () => {}, renderIgnitionSlots: () => {},
   });
   vm.runInContext(pageVar("PUBLIC_URL_TRIM"), ctx);
   return { ctx, writes };
@@ -4449,7 +4509,7 @@ test("an edit waiting to be saved survives its checkbox going and coming back, a
     $: () => ({ elements: list.inputs }), THRESHOLDS: [], saveQueue: Promise.resolve(), rawConfig: {},
     saveHost: () => ({}), claimState: () => () => true,
     patchConfig: async (patch) => { writes.push(plain(patch)); Object.assign(ctx.rawConfig, patch); return "token"; },
-    loadConfig: async () => {}, showApplied: async () => true, fillSettings: () => {}, renderIgnitionOff: () => {},
+    loadConfig: async () => {}, showApplied: async () => true, fillSettings: () => {}, renderIgnitionOff: () => {}, renderIgnitionSlots: () => {},
   });
   vm.runInContext(pageVar("PUBLIC_URL_TRIM"), ctx);
   const input = (id) => list.inputs.find((i) => i.getAttribute("data-shown-group") === id);
@@ -4499,7 +4559,7 @@ test("a failed edit of a shown group that a later save applies leaves the headin
       return "token";
     },
     showApplied: async (say) => { say("saved", "applied"); return true; },
-    loadConfig: async () => {}, fillSettings: () => {}, renderIgnitionOff: () => {},
+    loadConfig: async () => {}, fillSettings: () => {}, renderIgnitionOff: () => {}, renderIgnitionSlots: () => {},
   });
   vm.runInContext(pageVar("PUBLIC_URL_TRIM"), ctx);
   const state = () => heading.children[0].getAttribute("data-state");

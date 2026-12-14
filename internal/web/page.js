@@ -266,11 +266,13 @@
       passive_skip: "被动数据跳过窗口（秒）", passive_skip_max: "最多连续跳过（分钟）",
       passive_skip_hint: "整点前这段时间内已有被动数据的 Codex 账号跳过本轮主动查询；设为 0 则每轮都主动查询。Claude 的额度只从 Magpie 读取，读数超过 6 小时没有更新时请 Magpie 重新读取。",
       ignition_enabled: "启用自动点火",
-      ignition_enable_hint: "开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。",
+      ignition_enable_hint: "开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。错过的点火时刻不补点，等下一个时刻。",
       timezone: "时区", timezone_name: "IANA 时区名称", timezone_save: "保存",
       timezone_unsaved: "时区尚未保存，确认输入框中的时区后点“保存”。",
-      timezone_hint: "点火时间、通知和页面中的时间按这个时区计算，不依赖服务器的时区（Magpie 的 Docker 镜像为 UTC）。尚未保存时，输入框中预填浏览器的时区。",
-      start_hour: "每日开始（时）", end_hour: "每日结束（时）",
+      timezone_hint: "点火、通知和页面中的时间按这个时区计算，与服务器的时区（Magpie 的 Docker 镜像为 UTC）无关。尚未保存时预填浏览器的时区。",
+      start_hour: "第一次点火（时）", end_hour: "最后一次点火不晚于（时）",
+      ignition_slots: "点火时刻：{0}（{1}）", server_zone: "服务器时区 {0}",
+      ignition_advanced: "高级：重置后延迟、失败重试间隔和临时错误上限",
       grace: "重置后延迟（秒）", failure_retry: "失败重试间隔（秒）", max_transient: "临时错误上限（次）",
       services: "服务", col_service: "服务", col_ignition_model: "点火模型",
       monitor_service: "监控 {0}", ignite_service: "点火 {0}", model_auto: "自动：{0}",
@@ -283,7 +285,7 @@
       remember_chart_expanded: "记住展开的分组",
       remember_chart_expanded_hint: "“额度变化”中展开的多账号分组存在服务器上，各设备共用，5 小时和 7 天额度共用一套；关闭后每次打开页面分组都是收起的。",
       state_save_failed: "未能保存这项选择：{0}",
-      save_hint: "修改后自动保存到 Lamplighter 的 config.json 并立即应用。文本和数字在离开输入框或按回车时保存，保存结果显示在区块标题旁，高级设置按分组显示。",
+      save_hint: "修改后自动保存并立即生效，文本和数字在离开输入框或按回车时保存。",
       language_note: "通知语言跟随最近一次打开此页面时的页面语言，当前为{0}。",
       lang_zh: "中文", lang_en: "English",
       due: "已到", minutes: "{0} 分钟", hours_minutes: "{0} 小时 {1} 分", days: "{0} 天",
@@ -303,10 +305,10 @@
       usage_withheld: "Magpie 不读取 Antigravity 的额度",
       usage_withheld_note: "Magpie 从 v0.1.5042 起不提供 Antigravity 的额度，Lamplighter 不显示也不刷新它，仍为它点火。",
       account_settings: "账号", rename: "名称",
-      rename_hint: "名称保存在 Lamplighter 的设置中，不修改 Magpie 的账号名称。留空则显示 Magpie 中的账号名称或按邮箱区分账号。",
-      account_order_hint: "拖动手柄调整顺序，额度卡片和图表默认顺序随之调整。拖动时按 Esc 可取消。",
+      rename_hint: "名称只保存在 Lamplighter 中，不修改 Magpie 的账号名称；留空则显示 Magpie 中的名称或按邮箱区分。",
+      account_order_hint: "拖动手柄调整额度卡片和图表的默认顺序，拖动时按 Esc 可取消。",
       account_name_aria: "{0} 的名称", account_weight_aria: "{0} 的权重", weight_default: "套餐默认值 {0}",
-      weight: "权重", weight_hint: "同一服务有多个账号时，可设置各账号的权重，合计按权重平均剩余额度。权重须大于 0，可带小数；留空使用输入框中提示的套餐默认值。",
+      weight: "权重", weight_hint: "同一服务有多个账号时，合计按权重平均剩余额度。权重须大于 0，可带小数；留空使用输入框中提示的套餐默认值。",
       plan: "套餐：{0}", weight_invalid: "权重必须是大于 0 的数字",
       blocked_5h: "5 小时额度已用完", blocked_7d: "7 天额度已用完", blocked_other: "{0}额度已用完",
       blocked_until: "{0} 重置后恢复点火", blocked_wait: "额度恢复后恢复点火",
@@ -469,11 +471,13 @@
       passive_skip: "Passive data window (s)", passive_skip_max: "Longest skip (min)",
       passive_skip_hint: "Codex accounts with passive data within this time before a slot skip that active query; 0 queries every time. Claude quota is read only from Magpie, which is asked to read an account again when its reading is 6 hours old.",
       ignition_enabled: "Enable ignition",
-      ignition_enable_hint: "Before turning it on, set the time zone and turn off warm-up in Magpie, so that windows are not ignited twice.",
+      ignition_enable_hint: "Before turning it on, set the time zone and turn off warm-up in Magpie, so that windows are not ignited twice. A missed ignition time is not made up for; ignition waits for the next one.",
       timezone: "Time zone", timezone_name: "IANA time zone name", timezone_save: "Save",
       timezone_unsaved: "The time zone is not saved yet. Check the time zone in the field and click Save.",
-      timezone_hint: "Ignition, notifications and this page use this time zone, whatever the server's time zone is (UTC in Magpie's Docker image). Until one is saved, the field shows this browser's time zone.",
-      start_hour: "Daily start (hour)", end_hour: "Daily end (hour)",
+      timezone_hint: "Ignition, notifications and this page use this time zone, not the server's (UTC in Magpie's Docker image). Until one is saved, the field shows this browser's.",
+      start_hour: "First ignition (hour)", end_hour: "Last ignition no later than (hour)",
+      ignition_slots: "Ignition times: {0} ({1})", server_zone: "server time zone {0}",
+      ignition_advanced: "Advanced: delay after reset, retry after failure and transient error limit",
       grace: "Delay after reset (s)", failure_retry: "Retry after failure (s)", max_transient: "Transient error limit",
       services: "Services", col_service: "Service", col_ignition_model: "Ignition model",
       monitor_service: "Monitor {0}", ignite_service: "Ignite {0}", model_auto: "Auto: {0}",
@@ -486,7 +490,7 @@
       remember_chart_expanded: "Remember expanded groups",
       remember_chart_expanded_hint: "The multi-account groups expanded in the quota history are kept on the server and shared by every device, one set for the 5-hour and 7-day quotas. When off, the page opens with the groups collapsed.",
       state_save_failed: "This choice was not saved: {0}",
-      save_hint: "Changes save to Lamplighter's config.json automatically and apply at once. Text and numbers save when you leave the field or press Enter. Save results appear beside section headings or advanced group legends.",
+      save_hint: "Changes save automatically and apply at once; text and numbers save when you leave the field or press Enter.",
       language_note: "Notifications use the language of this page from the last time it was opened, now {0}.",
       lang_zh: "中文", lang_en: "English",
       due: "due", minutes: "{0} min", hours_minutes: "{0} h {1} min", days: "{0} days",
@@ -506,10 +510,10 @@
       usage_withheld: "Magpie doesn't read Antigravity quota",
       usage_withheld_note: "Since v0.1.5042, Magpie provides no Antigravity quota. Lamplighter neither shows nor refreshes it, and still ignites the account.",
       account_settings: "Accounts", rename: "Name",
-      rename_hint: "Names are saved in the Lamplighter settings and do not change the account names in Magpie. Leave the name empty to show the Magpie account name or distinguish accounts by email.",
-      account_order_hint: "Drag a handle to set the default order of quota cards and charts. Press Esc during a drag to cancel.",
+      rename_hint: "Names are kept in Lamplighter and do not change the account names in Magpie. Leave a name empty to show Magpie's name or tell accounts apart by email.",
+      account_order_hint: "Drag a handle to set the default order of quota cards and charts; press Esc during a drag to cancel.",
       account_name_aria: "Name of {0}", account_weight_aria: "Weight of {0}", weight_default: "Plan default: {0}",
-      weight: "Weight", weight_hint: "For services with several accounts, the total averages their remaining quota by weight. Weights must be above 0; decimals are allowed. Leave a field empty to use the plan default shown in it.",
+      weight: "Weight", weight_hint: "For services with several accounts, the total averages their remaining quota by weight. Weights must be above 0 and may have decimals; an empty field uses the plan default shown in it.",
       plan: "Plan: {0}", weight_invalid: "The weight must be a number above 0",
       blocked_5h: "5-hour quota used up", blocked_7d: "7-day quota used up", blocked_other: "{0} quota used up",
       blocked_until: "Ignition resumes after the reset at {0}", blocked_wait: "Ignition resumes when the quota recovers",
@@ -655,6 +659,7 @@
     if (status) {
       renderStatus();
       $("timezone-note").textContent = timezoneText();
+      renderIgnitionSlots();
       reportLanguage();
     }
     if (status && history) renderChart();
@@ -1666,6 +1671,33 @@
     return out;
   }
 
+  // An hour of the ignition hours as the form has it: an integer of the
+  // field, kept in 0-23 like config.Parse does, else fallback, the hour in
+  // effect.
+  function slotHour(input, fallback) {
+    var value = input && String(input.value).trim() !== "" ? Number(input.value) : NaN;
+    if (!Number.isInteger(value)) value = Math.floor(Number(fallback)) || 0;
+    return Math.min(23, Math.max(0, value));
+  }
+
+  // "Ignition times: 07:00 · 12:00 · 17:00 · 22:00 (Asia/Singapore)": the
+  // slots of ignition (ignitionSlots), in the time zone set, else the
+  // server's, named as in tz_note_unset.
+  function ignitionSlotsText(ignition, st) {
+    var times = ignitionSlots(ignition).map(function (hour) { return pad(hour) + ":00"; }).join(" · ");
+    return translate("ignition_slots", times, zoneSet(st) ? st.timezone : translate("server_zone", utcText(st)));
+  }
+
+  // The ignition times under the hours of the settings, following the
+  // fields as they are typed.
+  function renderIgnitionSlots() {
+    var form = $("settings").elements, ignition = (status && status.config && status.config.ignition) || {};
+    $("ignition-slots").textContent = ignitionSlotsText({
+      start_hour: slotHour(form["ignition.start_hour"], ignition.start_hour),
+      end_hour: slotHour(form["ignition.end_hour"], ignition.end_hour)
+    }, status);
+  }
+
   // The ignition card shows only while ignition is on.
   function renderTargets() {
     var body = $("targets");
@@ -2258,6 +2290,7 @@
     shownZone = zone;
     if (!changed) return;
     $("timezone-note").textContent = timezoneText();
+    renderIgnitionSlots();
     if (!history) return;
     if (chartPointer || chartCard.contains(document.activeElement)) chartBehind = true;
     else renderChart();
@@ -4911,6 +4944,7 @@
     renderTimezone();
     $("timezone-note").textContent = timezoneText();
     renderIgnitionOff();
+    renderIgnitionSlots();
     renderMcp();
   }
 
@@ -5310,7 +5344,7 @@
       any = true;
     });
     if (any) fillSettings(keys);
-    if (keys.ignition) renderIgnitionOff();
+    if (keys.ignition) { renderIgnitionOff(); renderIgnitionSlots(); }
   }
 
   function saveField(event) {
@@ -6026,6 +6060,7 @@
     if (host) editSaveState(host, e.target);
     // The client configs follow the addresses as they are typed.
     if (e.target.name === "public_listen" || e.target.name === "mcp_public_url") renderMcp();
+    if (e.target.name === "ignition.start_hour" || e.target.name === "ignition.end_hour") renderIgnitionSlots();
   });
   timezoneOptions().forEach(function (name) { $("timezone-options").appendChild(el("option", { value: name })); });
   // Saves the time zone the field shows, such as the browser's one filled in.
