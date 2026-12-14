@@ -52,6 +52,20 @@ const (
 	SlotTolerance = 10 * time.Minute
 )
 
+// SendMargin is the last part of a slot's tolerance that the schedule
+// leaves to the model list and the request itself: a request is planned
+// SendMargin before the end of the tolerance at the latest (sendBy), so a
+// timer that wakes a little late or a slow model list still gets it out
+// within the tolerance.
+const SendMargin = time.Minute
+
+// newWindowShift is how far a reset has to move past the last fixed reset
+// seen (KnownResetEpoch) to be a new window, which clears the failure
+// state (Observe). A new window starts after the old one reset, so its
+// reset comes about 5 hours later; the same window's reset only jitters
+// by seconds.
+const newWindowShift = 10 * time.Minute
+
 // windowLength is the length of the 5-hour window a successful ignition
 // started.
 const windowLength = 5 * time.Hour
@@ -68,10 +82,11 @@ func (s Schedule) endHour() int {
 	return s.Cfg.EndHour
 }
 
-// slot is one ignition slot: at is its time and close the end of its
-// tolerance.
+// slot is one ignition slot: at is its time, close the end of its
+// tolerance and sendBy the latest time a request is planned at
+// (SendMargin before close).
 type slot struct {
-	at, close time.Time
+	at, close, sendBy time.Time
 }
 
 // SlotHours returns the hours of the slots of a day, counted from the
@@ -107,7 +122,7 @@ func (s Schedule) daySlots(day time.Time) []slot {
 		if len(out) > 0 && !at.After(out[len(out)-1].at) {
 			continue
 		}
-		out = append(out, slot{at: at, close: at.Add(SlotTolerance)})
+		out = append(out, slot{at: at, close: at.Add(SlotTolerance), sendBy: at.Add(SlotTolerance - SendMargin)})
 	}
 	return out
 }
@@ -126,28 +141,77 @@ func (s Schedule) Slots(day time.Time) []time.Time {
 // slot whose tolerance has not ended at now and that has no success of the
 // target yet (LastSuccessEpoch at or after the slot), however its window
 // stands. A slot that passed without an ignition, as while Lamplighter was
-// stopped or Magpie could not read the account, is not made up for.
+// stopped or Magpie could not read the account, is not made up for. The
+// zero time means unknown: no slot found, which the search (up to three
+// days after the end of a hold) rules out for any valid setting.
 //
 // Within the slot the request waits for the latest of the slot, 5 hours
 // after the last success and reset, the reset of the 5-hour window when
-// known (zero otherwise), each only when it falls within the tolerance of
-// the slot, plus grace_seconds, and goes out at the end of the tolerance at
-// the latest: so the window an ignition at the previous slot started,
-// which resets a few seconds after this slot, is ignited after its reset,
-// while a reset that is wrong, old, a placeholder or far ahead at most
-// delays the request within the tolerance and never skips the slot. A
-// hold (HeldUntil: the post-success hold, a retry or an open circuit)
-// that ends after the tolerance skips the slot.
+// known (zero otherwise), the latter two only when they plus grace_seconds
+// fall by sendBy (SendMargin before the end of the tolerance), plus
+// grace_seconds: so the window an ignition at the previous slot started,
+// which resets a few seconds after this slot, is ignited after its reset.
+// A later one is left out, not clamped to the end: a reset that is wrong,
+// old, a placeholder or far ahead never delays the request past the slot
+// plus grace_seconds, nor skips the slot. A hold (HeldUntil: the
+// post-success hold, a retry or an open circuit) that ends after sendBy
+// skips the slot.
+//
+// A time once planned within a slot (PlanSlotEpoch, PlanDueEpoch, which
+// Plan records) is kept or moved later, never earlier: a reading that
+// drops the reset the plan waited for, as the full window that replaces a
+// passed reset or Codex's placeholder after it, does not pull the request
+// before that reset plus grace_seconds.
 func (s Schedule) Due(ts *store.TargetState, reset, now time.Time) time.Time {
+	due, _ := s.due(ts, reset, now)
+	return due
+}
+
+// Plan is Due that records the time planned within its slot in ts, when
+// it is still to come, and reports whether ts changed. The engine's loop,
+// which owns state.json, calls it.
+func (s Schedule) Plan(ts *store.TargetState, reset, now time.Time) (time.Time, bool) {
+	due, at := s.due(ts, reset, now)
+	if due.IsZero() || !due.After(now) {
+		return due, false
+	}
+	slotEpoch, dueEpoch := float64(at.Unix()), epoch(due)
+	if ts.PlanSlotEpoch == slotEpoch && math.Abs(ts.PlanDueEpoch-dueEpoch) < 1e-3 {
+		return due, false
+	}
+	ts.PlanSlotEpoch, ts.PlanDueEpoch = slotEpoch, dueEpoch
+	return due, true
+}
+
+// ClearPlan drops the time planned within a slot, as for a target no
+// longer loaded. It reports whether ts changed.
+func ClearPlan(ts *store.TargetState) bool {
+	if ts.PlanSlotEpoch == 0 && ts.PlanDueEpoch == 0 {
+		return false
+	}
+	ts.PlanSlotEpoch, ts.PlanDueEpoch = 0, 0
+	return true
+}
+
+// due is Due with the slot it falls in.
+func (s Schedule) due(ts *store.TargetState, reset, now time.Time) (time.Time, time.Time) {
 	last := epochTime(ts.LastSuccessEpoch)
 	hold := s.HeldUntil(ts, now)
 	grace := time.Duration(s.Cfg.GraceSeconds) * time.Second
 	local := now.In(s.Loc)
+	// The hours that started yesterday can still run at now; three days
+	// after the end of the hold always hold a slot that fits, as every day
+	// has one at start_hour but for a daylight saving change that skips it.
+	days := 3
+	if !hold.IsZero() {
+		days += int(hold.Sub(now) / (24 * time.Hour))
+	}
+	var lastEnd time.Time
+	if !last.IsZero() {
+		lastEnd = last.Add(windowLength)
+	}
 	var prev time.Time
-	// The hours that started yesterday can still run at now; three later
-	// days always hold a slot that fits, as every day has one at
-	// start_hour.
-	for offset := -1; offset <= 3; offset++ {
+	for offset := -1; offset <= days; offset++ {
 		day := time.Date(local.Year(), local.Month(), local.Day()+offset, 12, 0, 0, 0, s.Loc)
 		for _, sl := range s.daySlots(day) {
 			// A slot at end_hour equal to start_hour ends one day's hours
@@ -160,21 +224,22 @@ func (s Schedule) Due(ts *store.TargetState, reset, now time.Time) time.Time {
 				continue
 			}
 			due := sl.at
-			var lastEnd time.Time
-			if !last.IsZero() {
-				lastEnd = last.Add(windowLength)
-			}
 			for _, t := range []time.Time{lastEnd, reset} {
-				if !t.IsZero() && t.After(due) && !t.After(sl.close) {
+				if !t.IsZero() && t.After(due) && !t.Add(grace).After(sl.sendBy) {
 					due = t
 				}
 			}
 			due = due.Add(grace)
-			if due.After(sl.close) {
-				due = sl.close
+			if due.After(sl.sendBy) {
+				due = sl.sendBy
+			}
+			if ts.PlanSlotEpoch == float64(sl.at.Unix()) {
+				if plan := epochTime(ts.PlanDueEpoch); plan.After(due) && !plan.After(sl.sendBy) {
+					due = plan
+				}
 			}
 			if hold.After(due) {
-				if hold.After(sl.close) {
+				if hold.After(sl.sendBy) {
 					continue
 				}
 				due = hold
@@ -182,10 +247,10 @@ func (s Schedule) Due(ts *store.TargetState, reset, now time.Time) time.Time {
 			if due.Before(now) {
 				due = now
 			}
-			return due.UTC()
+			return due.UTC(), sl.at
 		}
 	}
-	return s.NextDailyStart(now)
+	return time.Time{}, time.Time{}
 }
 
 // NextDailyStart returns the next start_hour after now.
@@ -244,8 +309,14 @@ func (s Schedule) HeldUntil(ts *store.TargetState, now time.Time) time.Time {
 }
 
 // Observe records one 5-hour reset observation and returns whether the
-// window is a rolling placeholder. A fixed future reset clears the failure
-// state, because it shows that the window is running.
+// window is a rolling placeholder. A fixed future reset is kept in
+// KnownResetEpoch; one more than newWindowShift after the reset known
+// before is a new window, which clears the failure state: the account
+// took a request since. The same reset, a jitter of it, a reading without
+// a reset or a placeholder in between leave a retry and an open circuit
+// as they are, as does the first fixed reset seen without one known (as
+// with a state.json from before the field): the window may well be the
+// one the failure met.
 func Observe(ts *store.TargetState, reset, now time.Time, passive bool) bool {
 	rolling := false
 	var resetEpoch *float64
@@ -273,7 +344,10 @@ func Observe(ts *store.TargetState, reset, now time.Time, passive bool) bool {
 	}
 	ts.RollingReset = rolling
 	if !rolling && !reset.IsZero() && reset.After(now) {
-		ClearFailures(ts)
+		if known := epochTime(ts.KnownResetEpoch); !known.IsZero() && reset.Sub(known) > newWindowShift {
+			ClearFailures(ts)
+		}
+		ts.KnownResetEpoch = epoch(reset)
 	}
 	ts.ResetObservation = &store.Observation{SeenEpoch: epoch(now), ResetEpoch: resetEpoch}
 	return rolling

@@ -371,6 +371,12 @@ func providerKeyRank(name string) int {
 	return 0
 }
 
+// MaxGraceSeconds bounds ignition.grace_seconds: an ignition is planned
+// at a slot plus grace_seconds, and must go out within the slot's
+// tolerance of 10 minutes less the minute left for the request
+// (ignite.SendMargin).
+const MaxGraceSeconds = 300
+
 func clamp(value, minimum, maximum int) int {
 	if value < minimum {
 		return minimum
@@ -444,7 +450,10 @@ func (c *Config) normalize() {
 	c.PassiveSkipMaxMinutes = clamp(c.PassiveSkipMaxMinutes, 0, 0)
 	c.Ignition.StartHour = clamp(c.Ignition.StartHour, 0, 23)
 	c.Ignition.EndHour = clamp(c.Ignition.EndHour, 0, 23)
-	c.Ignition.GraceSeconds = clamp(c.Ignition.GraceSeconds, 0, 0)
+	if c.Ignition.GraceSeconds > MaxGraceSeconds {
+		log.Printf("lamplighter: ignition.grace_seconds %d is above %d, using %d", c.Ignition.GraceSeconds, MaxGraceSeconds, MaxGraceSeconds)
+	}
+	c.Ignition.GraceSeconds = clamp(c.Ignition.GraceSeconds, 0, MaxGraceSeconds)
 	c.Ignition.FailureRetrySeconds = clamp(c.Ignition.FailureRetrySeconds, 60, 0)
 	c.Ignition.MaxTransientFailures = clamp(c.Ignition.MaxTransientFailures, 1, 10)
 	c.Ignition.FailureBackoffMultiplier = clamp(c.Ignition.FailureBackoffMultiplier, 1, 10)

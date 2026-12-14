@@ -206,6 +206,14 @@ type TargetState struct {
 	CircuitOpenUntilEpoch     float64      `json:"circuit_open_until_epoch,omitempty"`
 	CircuitReason             string       `json:"circuit_reason,omitempty"`
 	CircuitNotifiedUntilEpoch float64      `json:"circuit_notified_until_epoch,omitempty"`
+	// KnownResetEpoch is the last fixed future reset of the 5-hour window
+	// observed (ignite.Observe): a reset well after it is a new window.
+	KnownResetEpoch float64 `json:"known_reset_epoch,omitempty"`
+	// PlanSlotEpoch and PlanDueEpoch are the slot an automatic ignition is
+	// planned in and the time planned (ignite.Schedule.Plan), which a
+	// later reading may move later within the slot but not earlier.
+	PlanSlotEpoch float64 `json:"plan_slot_epoch,omitempty"`
+	PlanDueEpoch  float64 `json:"plan_due_epoch,omitempty"`
 }
 
 // SentEvent is the last notification sent for one scheduled reset.

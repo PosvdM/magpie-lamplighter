@@ -273,27 +273,55 @@ func (e *Engine) collectTargets(cfg config.Config) []target {
 	defer e.mu.Unlock()
 	var out []target
 	for _, group := range e.groups {
-		cred := e.creds[group.AuthIndex]
-		if cred == nil || !ignitionTarget(cfg, group) {
-			continue
+		if t, ok := e.targetLocked(cfg, group); ok {
+			out = append(out, t)
 		}
-		w, _ := group.fiveHour()
-		snapshot := *group
-		snapshot.Windows = append([]WindowView(nil), group.Windows...)
-		t := target{group: snapshot, cred: cred, reset: w.Reset, source: string(w.Source), held: e.keptHeldLocked(group)}
-		if group.unread {
-			t.unread, t.unreadReason = e.unreadOfLocked(group.AuthIndex)
-		}
-		out = append(out, t)
 	}
 	sortTargets(out)
 	return out
 }
 
-// dueAt returns when t should be ignited next (ignite.Schedule.Due): at
-// every slot, whether its window runs or not.
-func (t target) dueAt(schedule ignite.Schedule, ts *store.TargetState, now time.Time) time.Time {
-	return schedule.Due(ts, t.reset, now)
+// targetLocked returns group as an ignition target, a snapshot of it as
+// it stands, or false when it is none. The caller holds mu.
+func (e *Engine) targetLocked(cfg config.Config, group *GroupView) (target, bool) {
+	cred := e.creds[group.AuthIndex]
+	if cred == nil || !ignitionTarget(cfg, group) {
+		return target{}, false
+	}
+	w, _ := group.fiveHour()
+	snapshot := *group
+	snapshot.Windows = append([]WindowView(nil), group.Windows...)
+	t := target{group: snapshot, cred: cred, reset: w.Reset, source: string(w.Source), held: e.keptHeldLocked(group)}
+	if group.unread {
+		t.unread, t.unreadReason = e.unreadOfLocked(group.AuthIndex)
+	}
+	return t, true
+}
+
+// liveTarget returns the target of the group key as it stands now: an
+// ignition round takes each target afresh right before igniting it, as
+// the confirmation of an earlier one (waitWithUsage) may have applied a
+// new reading of it meanwhile.
+func (e *Engine) liveTarget(cfg config.Config, key string) (target, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	group := e.groups[key]
+	if group == nil {
+		return target{}, false
+	}
+	return e.targetLocked(cfg, group)
+}
+
+// dueAt returns when t should be ignited next (ignite.Schedule.Plan): at
+// every slot, whether its window runs or not, never earlier within a slot
+// than once planned. Zero means unknown. It runs on the loop, which owns
+// e.state, and marks state.json for saving when the plan changed.
+func (e *Engine) dueAt(schedule ignite.Schedule, t target, ts *store.TargetState, now time.Time) time.Time {
+	due, changed := schedule.Plan(ts, t.reset, now)
+	if changed {
+		e.dirty = true
+	}
+	return due
 }
 
 func sortTargets(targets []target) {
@@ -315,13 +343,16 @@ func (e *Engine) nextDue(cfg config.Config) time.Time {
 		if e.credentialBlocked(t.cred.AuthIndex) || t.held != "" {
 			continue
 		}
-		due := t.dueAt(schedule, e.state.Target(t.group.Key), now)
+		due := e.dueAt(schedule, t, e.state.Target(t.group.Key), now)
 		if w, blocked := exhaustedWindow(t.group, now); blocked {
 			// Wake at the reset; the next poll shows whether the quota is back.
 			if w.Reset.IsZero() {
 				continue
 			}
 			due = w.Reset
+		}
+		if due.IsZero() {
+			continue
 		}
 		if next.IsZero() || due.Before(next) {
 			next = due
@@ -338,6 +369,7 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 	schedule := e.schedule(cfg)
 	now := e.now()
 	targets := e.collectTargets(cfg)
+	e.clearUnloadedPlans()
 	views := make([]TargetView, 0, len(targets))
 	for _, t := range targets {
 		ts := e.state.Target(t.group.Key)
@@ -380,7 +412,7 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 			view.BlockedWindow = quota.ShortLabel(w.Label)
 			view.BlockedUntil = w.Reset
 		} else if cfg.Ignition.Enabled && !e.credentialBlocked(t.cred.AuthIndex) && t.held == "" {
-			view.NextDue = t.dueAt(schedule, ts, now)
+			view.NextDue = e.dueAt(schedule, t, ts, now)
 		}
 		views = append(views, view)
 	}
@@ -396,13 +428,52 @@ func epochTime(epoch float64) time.Time {
 	return time.Unix(0, int64(epoch*1e9)).UTC()
 }
 
-// performDue ignites every target whose due time has come.
+// clearUnloadedPlans drops the plans (ignite.ClearPlan) and the known
+// resets of the targets in state.json whose quota group is no longer
+// loaded, as an account Magpie no longer lists: should they come back,
+// they start afresh. Nothing is dropped while no group is loaded, as
+// before the first reading.
+func (e *Engine) clearUnloadedPlans() {
+	e.mu.Lock()
+	loaded := make(map[string]bool, len(e.groups))
+	for key := range e.groups {
+		loaded[key] = true
+	}
+	e.mu.Unlock()
+	if len(loaded) == 0 {
+		return
+	}
+	for key, ts := range e.state.Scheduler {
+		if loaded[key] || ts == nil {
+			continue
+		}
+		changed := ignite.ClearPlan(ts)
+		if ts.KnownResetEpoch != 0 {
+			ts.KnownResetEpoch = 0
+			changed = true
+		}
+		if changed {
+			e.dirty = true
+		}
+	}
+}
+
+// performDue ignites every target whose due time has come. Each target is
+// taken afresh right before it (liveTarget): the confirmation of an
+// earlier target waits with waitWithUsage, which may apply a new reading
+// of a later one, such as a used-up 7-day window, a new reset or a card
+// Magpie cannot read. state.json is saved after each ignition, so that a
+// success within the slot survives a crash of the round.
 func (e *Engine) performDue(ctx context.Context, cfg config.Config) bool {
 	schedule := e.schedule(cfg)
 	attempted := false
-	for _, t := range e.collectTargets(cfg) {
+	for _, collected := range e.collectTargets(cfg) {
 		if ctx.Err() != nil {
 			break
+		}
+		t, ok := e.liveTarget(cfg, collected.group.Key)
+		if !ok || t.held != "" {
+			continue
 		}
 		now := e.now()
 		// A used-up window, such as the 7-day quota, rejects every request
@@ -415,14 +486,17 @@ func (e *Engine) performDue(ctx context.Context, cfg config.Config) bool {
 		if e.credentialBlocked(t.cred.AuthIndex) {
 			continue
 		}
-		due := t.dueAt(schedule, e.state.Target(t.group.Key), now)
-		if due.After(now.Add(250 * time.Millisecond)) {
+		// Not before the time planned: a request a little early could land
+		// in the window that resets then.
+		due := e.dueAt(schedule, t, e.state.Target(t.group.Key), now)
+		if due.IsZero() || due.After(now) {
 			continue
 		}
 		if !e.mayIgnite(t) {
 			continue
 		}
 		e.igniteTarget(ctx, cfg, t, false)
+		e.saveState()
 		attempted = true
 	}
 	return attempted
@@ -463,7 +537,11 @@ func (e *Engine) mayIgniteLocked(t target) bool {
 		return false
 	}
 	group := e.groups[t.group.Key]
-	return e.creds[t.cred.AuthIndex] != nil && group != nil && ignitionTarget(cfg, group) && e.keptHeldLocked(group) == ""
+	if group == nil || e.creds[t.cred.AuthIndex] == nil || !ignitionTarget(cfg, group) || e.keptHeldLocked(group) != "" {
+		return false
+	}
+	_, exhausted := exhaustedWindow(*group, e.now())
+	return !exhausted
 }
 
 // admission is the automatic ignition request being opened. Configure
@@ -748,7 +826,12 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 			// A retry runs within the tolerance of a slot like any automatic
 			// ignition: one that would come after it waits for the next
 			// slot, which the event names instead (retry_at).
-			if next := t.dueAt(schedule, ts, now); next.After(now.Add(outcome.RetryIn + time.Second)) {
+			switch next := e.dueAt(schedule, t, ts, now); {
+			case next.IsZero():
+				// No slot found for the retry (ignite.Schedule.Due).
+				retry = "重试时间未知"
+				params["retry_unknown"] = "1"
+			case next.After(now.Add(outcome.RetryIn + time.Second)):
 				retry = "下一个点火时刻 " + next.In(cfg.Location()).Format("01/02 15:04") + " 重试"
 				params["retry_at"] = eventTime(next)
 			}

@@ -563,3 +563,20 @@ func TestOldEndGraceMinutesIsIgnored(t *testing.T) {
 		t.Fatalf("patch: %+v, %v", cfg.Ignition, err)
 	}
 }
+
+// grace_seconds is at most MaxGraceSeconds: an ignition planned at a
+// slot plus grace_seconds must go out within the slot's tolerance.
+func TestGraceSecondsIsBounded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	if err := os.WriteFile(path, []byte(`{"ignition":{"grace_seconds":900}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, cfg, err := Open(path)
+	if err != nil || cfg.Ignition.GraceSeconds != MaxGraceSeconds {
+		t.Fatalf("grace %d, %v", cfg.Ignition.GraceSeconds, err)
+	}
+	cfg, err = store.Patch(map[string]json.RawMessage{"ignition": json.RawMessage(`{"grace_seconds":120}`)})
+	if err != nil || cfg.Ignition.GraceSeconds != 120 {
+		t.Fatalf("patch: %d, %v", cfg.Ignition.GraceSeconds, err)
+	}
+}

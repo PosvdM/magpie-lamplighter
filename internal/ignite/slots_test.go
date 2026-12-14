@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PosvdM/magpie-lamplighter/internal/config"
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
@@ -57,8 +58,11 @@ func TestDueAtEverySlot(t *testing.T) {
 		{"reset on the slot", at(12, 0, 0), at(9, 0, 0), at(12, 0, 3)},
 		{"reset grace seconds after the slot", at(12, 0, 3), at(9, 0, 0), at(12, 0, 6)},
 		{"reset within the tolerance", at(12, 6, 0), at(9, 0, 0), at(12, 6, 3)},
-		{"reset grace beyond the tolerance", at(12, 9, 58), at(9, 0, 0), at(12, 10, 0)},
-		{"reset at the end of the tolerance", at(12, 10, 0), at(9, 0, 0), at(12, 10, 0)},
+		// A reset whose request would go out after sendBy, a minute before
+		// the end of the tolerance, is left out, not clamped to the end.
+		{"reset plus grace on sendBy", at(12, 8, 57), at(9, 0, 0), at(12, 9, 0)},
+		{"reset plus grace past sendBy", at(12, 8, 58), at(9, 0, 0), at(12, 0, 3)},
+		{"reset at the end of the tolerance", at(12, 10, 0), at(9, 0, 0), at(12, 0, 3)},
 		// Resets outside the tolerance are ignored.
 		{"reset passed before the slot", at(11, 0, 0), at(9, 0, 0), at(12, 0, 3)},
 		{"old reset", at(3, 0, 0), at(9, 0, 0), at(12, 0, 3)},
@@ -403,5 +407,106 @@ func TestHalfHourSkipHasNoSlot(t *testing.T) {
 	// The next day keeps 02:00.
 	if next := s.Slots(day.AddDate(0, 0, 1)); len(next) != 5 || next[0].In(loc).Hour() != 2 || next[0].In(loc).Minute() != 0 {
 		t.Fatalf("next day %v", next)
+	}
+}
+
+// A request is planned by sendBy, a minute before the end of the
+// tolerance (SendMargin), never at its very end: the end of the window of
+// a success at 07:09:59 plus grace_seconds falls after sendBy, so the
+// request goes out at the slot plus grace_seconds. The largest
+// grace_seconds allowed still fits; a reset plus it past sendBy is left
+// out.
+func TestRequestIsPlannedBySendBy(t *testing.T) {
+	s := schedule()
+	ts := &store.TargetState{LastSuccessEpoch: epoch(at(7, 9, 59))}
+	if due := s.Due(ts, time.Time{}, at(9, 0, 0)); !due.Equal(at(12, 0, 3)) {
+		t.Fatalf("success at 07:09:59: due %v, want 12:00:03", due.In(shanghai))
+	}
+	s.Cfg.GraceSeconds = config.MaxGraceSeconds
+	for _, c := range []struct {
+		name  string
+		reset time.Time
+		want  time.Time
+	}{
+		{"no reset", time.Time{}, at(12, 5, 0)},
+		{"reset plus grace on sendBy", at(12, 4, 0), at(12, 9, 0)},
+		{"reset plus grace past sendBy", at(12, 4, 1), at(12, 5, 0)},
+	} {
+		if due := s.Due(&store.TargetState{}, c.reset, at(9, 0, 0)); !due.Equal(c.want) {
+			t.Errorf("grace %d s, %s: due %v, want %v", s.Cfg.GraceSeconds, c.name, due.In(shanghai), c.want.In(shanghai))
+		}
+	}
+	// A retry that ends after sendBy skips the slot.
+	ts = &store.TargetState{RetryAtEpoch: epoch(at(12, 9, 30))}
+	if due := s.Due(ts, time.Time{}, at(12, 5, 0)); !due.Equal(at(17, 5, 0)) {
+		t.Fatalf("retry past sendBy: due %v", due.In(shanghai))
+	}
+}
+
+// The time planned within a slot (Plan) is kept or moved later, never
+// earlier: once the reset at 12:05 is gone from the reading, as the full
+// window that replaces it or Codex's placeholder after it, the request
+// still waits for 12:05 plus grace_seconds. The plan holds only for its
+// slot.
+func TestPlanIsNotMovedEarlier(t *testing.T) {
+	s := schedule()
+	s.Cfg.GraceSeconds = 60
+	ts := &store.TargetState{}
+	reset := at(12, 5, 0)
+	if due, changed := s.Plan(ts, reset, at(12, 0, 0)); !due.Equal(at(12, 6, 0)) || !changed {
+		t.Fatalf("plan %v, changed %v", due.In(shanghai), changed)
+	}
+	if _, changed := s.Plan(ts, reset, at(12, 1, 0)); changed {
+		t.Fatal("the same plan changed the state")
+	}
+	for _, c := range []struct {
+		name  string
+		reset time.Time
+	}{
+		{"reset dropped", time.Time{}},
+		{"placeholder after the reset", at(17, 5, 10)},
+		{"earlier reset", at(12, 2, 0)},
+	} {
+		if due := s.Due(ts, c.reset, at(12, 5, 10)); !due.Equal(at(12, 6, 0)) {
+			t.Errorf("%s: due %v, want 12:06", c.name, due.In(shanghai))
+		}
+	}
+	// A later reset moves it later.
+	if due, changed := s.Plan(ts, at(12, 7, 0), at(12, 5, 10)); !due.Equal(at(12, 8, 0)) || !changed {
+		t.Fatalf("later reset: %v, changed %v", due.In(shanghai), changed)
+	}
+	if due := s.Due(ts, time.Time{}, at(12, 6, 30)); !due.Equal(at(12, 8, 0)) {
+		t.Fatalf("after the later reset: %v", due.In(shanghai))
+	}
+	// The next slot does not follow the plan of this one.
+	ts.LastSuccessEpoch = epoch(at(12, 8, 1))
+	if due := s.Due(ts, time.Time{}, at(12, 8, 2)); !due.Equal(at(17, 1, 0)) {
+		t.Fatalf("next slot: %v", due.In(shanghai))
+	}
+	if !ClearPlan(ts) || ts.PlanSlotEpoch != 0 || ts.PlanDueEpoch != 0 || ClearPlan(ts) {
+		t.Fatalf("clear: %+v", ts)
+	}
+}
+
+// The search for a slot covers the longest hold: the eighth transient
+// failure allowed by max_transient_failures 10 waits 656100 seconds, over
+// 7 days; the request is due at the first slot after it, not at the next
+// day's start_hour.
+func TestDueCoversALongHold(t *testing.T) {
+	s := schedule()
+	s.Cfg.MaxTransientFailures = 10
+	ts := &store.TargetState{}
+	now := at(12, 0, 3)
+	var outcome FailureOutcome
+	for i := 0; i < 8; i++ {
+		outcome = s.RecordFailure(ts, now, errTransient)
+	}
+	if outcome.CircuitOpened || outcome.RetryIn != 656100*time.Second {
+		t.Fatalf("eighth failure %+v", outcome)
+	}
+	// 12:00:03 plus 7 days 14:15 is 02:15:03 eight days later.
+	want := at(7, 0, 3).AddDate(0, 0, 8)
+	if due := s.Due(ts, time.Time{}, now); !due.Equal(want) {
+		t.Fatalf("due %v, want %v", due.In(shanghai), want.In(shanghai))
 	}
 }

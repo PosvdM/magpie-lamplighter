@@ -226,3 +226,56 @@ func TestPinHeld(t *testing.T) {
 		}
 	}
 }
+
+// Only a new window clears the failure state: a reset more than
+// newWindowShift after the last fixed reset seen. A running Codex window
+// that resets at 15:00 and the 429 at 12:00:03 that paused the target
+// stay paused while the readings show 15:00, a jitter of it, or 15:00
+// again after a reading without a reset; so does the first reset seen
+// with none known, as with a state.json from before KnownResetEpoch.
+func TestOnlyANewWindowClearsFailures(t *testing.T) {
+	reset := local(15, 0)
+	paused := func(known float64) *store.TargetState {
+		ts := &store.TargetState{KnownResetEpoch: known}
+		if o := schedule().RecordFailure(ts, local(12, 0).Add(3*time.Second), errHard429()); !o.CircuitOpened {
+			t.Fatal("429 must pause")
+		}
+		return ts
+	}
+	for _, c := range []struct {
+		name  string
+		known float64
+		seen  []time.Time
+		clear bool
+	}{
+		{"same reset", epoch(reset), []time.Time{reset}, false},
+		{"jitter", epoch(reset), []time.Time{reset.Add(4 * time.Second)}, false},
+		{"reading without a reset in between", epoch(reset), []time.Time{{}, reset}, false},
+		{"none known", 0, []time.Time{reset}, false},
+		{"none known, then the same", 0, []time.Time{reset, reset}, false},
+		{"new window", epoch(reset), []time.Time{reset.Add(5 * time.Hour)}, true},
+		{"none known, then a new window", 0, []time.Time{reset, local(20, 30)}, true},
+	} {
+		ts := paused(c.known)
+		now := local(12, 5)
+		for _, r := range c.seen {
+			Observe(ts, r, now, false)
+			now = now.Add(5 * time.Minute)
+		}
+		cleared := ts.CircuitOpenUntilEpoch == 0 && ts.RetryAtEpoch == 0 && ts.ConsecutiveFailures == 0
+		if cleared != c.clear {
+			t.Errorf("%s: cleared %v, want %v: %+v", c.name, cleared, c.clear, ts)
+		}
+	}
+	// A transient retry is not ended early either.
+	ts := &store.TargetState{KnownResetEpoch: epoch(reset)}
+	schedule().RecordFailure(ts, local(12, 0), errors.New("connection reset"))
+	Observe(ts, reset, local(12, 1), false)
+	if ts.RetryAtEpoch == 0 || ts.ConsecutiveFailures != 1 {
+		t.Fatalf("retry cleared: %+v", ts)
+	}
+}
+
+func errHard429() error {
+	return &host.Error{Code: "host_call_failed", Message: "upstream rejected", Status: 429}
+}
