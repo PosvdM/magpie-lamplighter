@@ -132,7 +132,7 @@ Lamplighter 不向 Google 发任何请求：Antigravity 的额度只经网关从
 
 - macOS 和 Windows 上它在系统钥匙串中，Lamplighter 不读钥匙串（读取可能弹出授权框），返回 `errAgyKeyring`。
 - Linux（如 Magpie 的 Docker 镜像）上它在 `~/.gemini` 中，按上文“登录文件”读取。agy 改登了其他账号时返回 `errAgyOtherAccount`；任一边缺少邮箱时返回 `errAgyUnproven`。读这个文件不经过插件状态目录，状态目录出错不影响它。
-- 插件在 Antigravity app 的网关开启时让 agy 改用状态目录下的 `agy-own`（`gatewayFreeDir`）。这个目录把 `~/.gemini` 的每一项链接过来，只有 `config/config.json` 不同，agy 读的仍是 `~/.gemini` 的登录文件，所以 Lamplighter 只读 `~/.gemini`。
+- 插件在 Antigravity app 的网关开启时让 agy 改用状态目录下的 `agy-own`（`gatewayFreeDir`）。这个目录把 `~/.gemini` 的每一项链接过来，只有 `config/config.json` 不同，agy 读的仍是 `~/.gemini` 的登录文件，所以 Lamplighter 只读 `~/.gemini`。`agy-own` 中已有同名的真实目录或文件时，插件保留它、不换成链接（`linkOne`），例如 `~/.gemini/antigravity-cli` 还不存在时 agy 已在 `agy-own` 中运行过；这时 agy 读的是 `agy-own` 里的登录文件，Lamplighter 不处理这种情况。
 
 Lamplighter 不按插件为 agy 自己的账号保留的登录（状态目录的 `accounts/own<...>`，插件的 `keptHome`、`keptFor`）核对。插件按内存中缓存的 agy 登录（`storedSignInNow`）决定用保留的登录还是 agy 当前的登录运行这个账号，Lamplighter 看不到这个缓存：agy 在 Magpie 之外改登其他账号后，插件可能仍按缓存用 agy 当前的登录发出请求，按保留的登录核对就会给另一个账号点火。
 

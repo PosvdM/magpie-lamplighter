@@ -43,7 +43,10 @@ const agyCLI = "agy-cli"
 // state folder (gatewayFreeDir in gateway-free.mjs, when Antigravity's app
 // has its gateway on), which links every entry of ~/.gemini but
 // config/config.json: agy reads the same token file there, and
-// Lamplighter reads it in ~/.gemini.
+// Lamplighter reads it in ~/.gemini. The plugin keeps a real folder or
+// file already in agy-own instead of linking it (linkOne), such as
+// antigravity-cli made there by agy before ~/.gemini had one; agy then
+// reads that copy, which Lamplighter does not handle.
 //
 // The gateway sends an agy-cli account's requests through agy, with
 // whichever Google account agy is signed in to. Before ignition, the
