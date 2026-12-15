@@ -71,7 +71,7 @@ npm 包 `magpie-lamplighter` 是 Go 程序在 Magpie 中的外壳，源码在 `n
 | `OpenModelStream` / `ReadModelStream` / `CloseModelStream` | 向网关发送点火请求（`openai-response` 为 `POST /v1/responses`，`claude` 为 `POST /v1/messages`，`openai` 为 `POST /v1/chat/completions`），带 `X-Magpie-Account`。`OpenModelStream` 的 context 只在响应头到达前取消请求；之后请求已到达厂商，只由 `CloseModelStream` 结束，调用方负责关闭每个打开的流。非 2xx 的错误正文在 10 秒内读完（`errorBodyWait`），不受 context 取消影响，状态码照常返回 |
 | `Log` | 标准错误输出，由插件宿主转交 Magpie 的日志 |
 
-Magpie 的文件和响应格式没有公开承诺。格式与预期不符时，实现返回包装 `host.ErrFormat` 的错误，不猜测字段。以下格式按 Magpie aceb854f 核对，agy-cli 的额度卡按 Magpie 8e0b490 的源码和实际返回的数据核对；agy-cli 账号的登录文件按 agy-cli 插件 0.1.151 核对，插件的状态目录按 0.1.262 核对，见“凭证”。
+Magpie 的文件和响应格式没有公开承诺。格式与预期不符时，实现返回包装 `host.ErrFormat` 的错误，不猜测字段。以下格式按 Magpie aceb854f 核对，agy-cli 的额度卡按 Magpie 8e0b490 的源码和实际返回的数据核对；agy-cli 账号的登录文件按 agy-cli 插件 0.1.151 和 0.1.262 核对，见“凭证”中的“agy-cli 账号的登录文件”。
 
 ### 网关请求
 
@@ -92,7 +92,7 @@ Magpie 用 pin 中的 id 指认账号：Codex 账号是 `logins.json` 中该条�
 | 服务 | 凭证来源 |
 | --- | --- |
 | Codex（`codex`） | `logins.json` 中 `agent` 为 `codex` 的条目的 `auth`，即 Codex 的 `auth.json`：`tokens.access_token`、`refresh_token`、`account_id`（没有时取 `id_token` 中的 `chatgpt_account_id`）。access token 的 JWT `exp` 已过时设 `Expired`。只有 refresh token 时（Magpie 从 refresh token 导入的登录）返回 `Expired`；`tokens` 缺失或两个 token 都没有时属于格式错误 |
-| Antigravity（`agy-cli`） | 只用于核对身份（`ConfirmIdentity`，代码在 `internal/magpie/agy.go`），`Credential` 不返回它。agy-cli 插件（`@magpie-community/opencode-agy-cli-auth`）的账号在 `logins.json` 中 `agent` 为 `plugin:agy-cli`，条目的 `home` 是该账号在 `plugin-auth.json` 中的键（如 `agy-cli`、`agy-cli#k3x9a2`）。键下的条目由 Magpie 的 `host.js` 按插件 `signedInAs` 的结果保存（按插件 0.1.151 核对），只接受两种：`{"type": "api", "key": "agy:<home>", "metadata": {"agyHome": "<home>", "email"}}` 是有自己目录的账号，agy 的登录文件为插件状态目录下的 `accounts/<home>/.gemini/antigravity-cli/antigravity-oauth-token`。状态目录名为 `agy-bridge`，所在的目录由插件和 Lamplighter 各自确定：插件用 `XDG_STATE_HOME`，没有设置时用 `~/.local/state`（`account.mjs` 的 `accountsDir`），设置为相对路径时原样使用；Lamplighter 只接受绝对路径的 `XDG_STATE_HOME`，没有设置或不是绝对路径时都用 `~/.local/state`，因为相对路径取决于插件进程的工作目录，Lamplighter 无从得知；所以 `XDG_STATE_HOME` 是相对路径时两者找的位置不同，Lamplighter 可能找不到登录文件。插件 0.1.258 之前目录名为 `magpie-agy-bridge`，插件进程第一次用到状态目录时把旧目录改名为新目录，改名失败（如 Windows 上旧版插件留下的 agy 仍占用其中的文件）时继续用旧目录。Lamplighter 和插件 `account.mjs` 的 `stateDir` 一样按目录选择（`agyStateFolder`）：`agy-bridge` 存在时只读它；不存在时读 `magpie-agy-bridge`；两个都不存在时返回“找不到 agy 的凭证文件”（包装 `fs.ErrNotExist`）。两个目录都在时不读旧目录，因为插件只用新目录，旧目录中可能留有过期的登录；新目录中的文件读取或解析失败时同样直接报错。判断目录是否存在时遇到其他错误，也直接返回错误。`{"type": "api", "key": "agy", "metadata": {"email"}}` 是 agy 自己登录的第一个账号，macOS 和 Windows 上凭证在系统钥匙串中，Lamplighter 不读钥匙串（读取可能弹出授权框），返回 `errAgyKeyring`，Linux（如 Magpie 的 Docker 镜像）上读 `~/.gemini/antigravity-cli/antigravity-oauth-token`（插件的 `account.mjs`）。默认文件存放的是 agy 当前登录的账号，所以其他条目（`type` 不是 `api`、缺少 `agyHome` 但 `key` 不是 `agy`、`agyHome` 与 `key` 不符、`logins.json` 条目没有 `home`）都属于格式错误，不读默认文件。登录文件的内容是 `{"token": {"access_token", "token_type", "refresh_token", "expiry", "expires_in"}, "auth_method", "id_token_email"}`，也可能带 go-keyring 的 `go-keyring-base64:` 或 `go-keyring-encoded:` 前缀；`expiry` 必须是 RFC 3339 时间，缺失或无法解析时属于格式错误，错误中不带字段的值。两个 token 都为空时表示 agy 没有登录这个账号。`id_token_email` 是 agy 登录的 Google 账号（插件 `signin.mjs` 的 `emailOf` 读的也是它），与条目的 `metadata.email`（没有时取 `logins.json` 中是邮箱的账号名）不区分大小写比较，不一致时返回 `errAgyOtherAccount`，错误中的邮箱只留用户名末两位。agy 在本机改登其他 Google 账号后，默认文件会换成新账号的登录，所以 agy 自己的账号必须两边都有邮箱且一致，缺少任一邮箱时返回 `errAgyUnproven`；有自己目录的账号，目录中只有该账号的登录，只在两边邮箱都有且不一致时拒绝。`errAgyKeyring`、`errAgyOtherAccount` 和 `errAgyUnproven` 都包装 `host.ErrIdentity`，不属于格式错误：这时无法确认网关会用哪个 Google 账号发送这个账号的请求，引擎不点火，见“凭证问题”。`metadata.email` 只在 Magpie 登录时由插件写入（`signedInAs`），在 agy 中重新登录不会补上；插件的“使用 Google 登录”在 agy 已登录时直接保存 agy 当前的账号，仍是 agy 自己的账号。所以错误提示让用户在 Magpie 中用“添加另一个 Google 账号”重新添加，这样添加的账号有自己的目录 |
+| Antigravity（`agy-cli`） | 只用于核对身份（`ConfirmIdentity`，代码在 `internal/magpie/agy.go`），`Credential` 不返回它。读取 agy 的登录文件，确认网关为这个账号运行的 agy 登录的是这个 Google 账号，见下文“agy-cli 账号的登录文件” |
 
 Claude 账号没有凭证：`Credential` 不读取它的任何文件，直接返回错误，额度和套餐只来自额度记录和 Magpie 的刷新（见“额度记录”的“Claude 的读取”）。
 
@@ -103,6 +103,40 @@ Lamplighter 不向 Anthropic 发任何请求：Claude 的额度和套餐只经�
 Lamplighter 不向 Google 发任何请求：Antigravity 的额度只经网关从 Magpie 的额度记录和刷新读取，套餐只从 Magpie 的账号列表读取，点火请求经网关由 agy-cli 插件发出。agy 的登录文件只在 `internal/magpie/agy.go` 中读取，其中的 token 只用来算指纹（refresh token，没有时用 access token），不交给任何发请求的代码，也不写进日志、事件和接口。以下检查守住这一点：`no_google_test.go` 要求非测试源码中不出现 `testdata/google-words.txt` 列出的 Google 主机名、接口名和 OAuth 客户端，agy 登录相关的文件名只出现在 `agy.go` 中；`internal/engine/agy_egress_test.go` 的 `TestAgyAccountReachesOnlyMagpie` 用真实的 `magpie.Host` 和引擎的 `egress`，把 `http.DefaultTransport` 换成只允许连接假 Magpie 网关的实现，跑一遍身份核对、定时查询（含读指纹）、读取额度记录、手动刷新和点火，确认没有发往别处的连接，并且只有手动刷新这个账号时请 Magpie 读取了一次。网关客户端（`gatewayClient`）有自己的 transport，测试经 `magpie.WatchGatewayDials` 接管它的连接，同样只允许连接假网关，并确认它确实连接过；`internal/magpie` 的 `TestGatewayClientFollowsNoRedirect` 确认网关对账号列表、额度记录、刷新和点火请求返回 302 或 307 指向别的地址时，请求以这个状态码出错，那个地址没有被连接；`scripts/check-dist.mjs` 在打包前检查六个平台的程序中没有这些名字。
 
 `Fingerprint` 是 refresh token 的 SHA-256 前 8 字节，没有 refresh token 时用 access token，见“凭证问题”。`ProxyURL` 的取法见“网络出口”。
+
+#### agy-cli 账号的登录文件
+
+规则按 agy-cli 插件（`@magpie-community/opencode-agy-cli-auth`）核对：条目格式按 0.1.151，状态目录、登录文件和保留目录按 0.1.262（magpie-community/plugins 的提交 972fa51b）。以下“插件”指这个插件，函数名出自它的 `account.mjs`、`signin.mjs`、`index.mjs` 和 `gateway-free.mjs`。
+
+**条目。** 插件的账号在 `logins.json` 中 `agent` 为 `plugin:agy-cli`，条目的 `home` 是该账号在 `plugin-auth.json` 中的键（如 `agy-cli`、`agy-cli#k3x9a2`）。键下的条目由 Magpie 的 `host.js` 按插件 `signedInAs` 的结果保存，只接受两种：
+
+- `{"type": "api", "key": "agy:<home>", "metadata": {"agyHome": "<home>", "email"}}` 是有自己目录的账号，agy 的登录文件在插件状态目录下的 `accounts/<home>` 中。
+- `{"type": "api", "key": "agy", "metadata": {"email"}}` 是 agy 自己登录的账号，见下文“agy 自己的账号”。
+
+其他条目（`type` 不是 `api`、缺少 `agyHome` 但 `key` 不是 `agy`、`agyHome` 与 `key` 不符、`logins.json` 条目没有 `home`）都属于格式错误，不读 agy 自己的登录文件：那份文件存放的是 agy 当前登录的账号。
+
+**状态目录。** 状态目录名为 `agy-bridge`，所在的目录由插件和 Lamplighter 各自确定：插件用 `XDG_STATE_HOME`，没有设置时用 `~/.local/state`（`accountsDir`），设置为相对路径时原样使用；Lamplighter 只接受绝对路径的 `XDG_STATE_HOME`，没有设置或不是绝对路径时都用 `~/.local/state`，因为相对路径取决于插件进程的工作目录，Lamplighter 无从得知；所以 `XDG_STATE_HOME` 是相对路径时两者找的位置不同，Lamplighter 可能找不到登录文件。插件 0.1.258 之前目录名为 `magpie-agy-bridge`，插件进程第一次用到状态目录时把旧目录改名为新目录，改名失败（如 Windows 上旧版插件留下的 agy 仍占用其中的文件）时继续用旧目录。Lamplighter 和插件的 `stateDir` 一样按目录选择（`agyStateFolder`）：`agy-bridge` 存在时只读它；不存在时读 `magpie-agy-bridge`；两个都不存在时按 `agy-bridge` 查找，结果是找不到登录文件。两个目录都在时不读旧目录，因为插件只用新目录，旧目录中可能留有过期的登录。判断目录是否存在时遇到其他错误，直接返回错误。
+
+**登录文件。** agy 在一个目录（账号自己的目录，或用户主目录）的 `.gemini/antigravity-cli/` 下有两个登录文件：`antigravity-oauth-token`，以及 agy 1.5.30 起 unified 登录用的 `antigravity-oauth-token-unified`。Lamplighter 和插件的 `tokenFiles`、`readTokenText` 一样选文件（`agyTokenFiles`、`readAgyToken`）：
+
+- 空的标志文件 `antigravity-oauth-token-unified-session` 存在时先读 `-unified`，不存在时先读 `antigravity-oauth-token`。
+- 先读的文件不存在时才读另一个。所以有标志但没有 `-unified` 文件时读 `antigravity-oauth-token`，这是插件的行为；插件按 agy 的 `slottedTokenStorage` 实现，Lamplighter 无法另行核实 agy 本身。插件写 unified 登录时先写 `-unified` 再建标志，另一个文件保持不动（`writeTokenText`），所以正常情况下有标志时 `-unified` 文件存在，`antigravity-oauth-token` 可能是过期的旧登录。
+- 两个都不存在时返回“找不到 agy 的凭证文件”，包装 `fs.ErrNotExist`。
+- 判断标志时遇到不存在以外的错误、先读的文件存在但读取失败或格式不对时，直接报错，不改读另一个文件。
+
+文件的内容是 `{"token": {"access_token", "token_type", "refresh_token", "expiry", "expires_in"}, "auth_method", "id_token_email"}`，unified 登录还带 `"unified": true`；也可能带 go-keyring 的 `go-keyring-base64:` 或 `go-keyring-encoded:` 前缀。`expiry` 必须是 RFC 3339 时间，缺失或无法解析时属于格式错误，错误中不带字段的值。两个 token 都为空时表示 agy 没有登录这个账号。
+
+**邮箱核对。** `id_token_email` 是 agy 登录的 Google 账号（插件 `emailOf` 读的也是它），与条目的 `metadata.email`（没有时取 `logins.json` 中是邮箱的账号名）不区分大小写比较，不一致时返回 `errAgyOtherAccount`，错误中的邮箱只留用户名末两位。有自己目录的账号，目录中只有该账号的登录，只在两边邮箱都有且不一致时拒绝。
+
+**agy 自己的账号。** 插件按 `ownHome` 和 `ownChoice` 选择用哪份登录运行这个账号，Lamplighter 按同样的顺序核对（`agyOwnSignIn`），网关用哪份就核对哪份：
+
+1. agy 自己的登录写的是这个账号的邮箱时，用它。macOS 和 Windows 上它在系统钥匙串中，Lamplighter 不读钥匙串（读取可能弹出授权框）；Linux（如 Magpie 的 Docker 镜像）上它在 `~/.gemini` 中，按上文“登录文件”读取。插件在 Antigravity app 的网关开启时让 agy 改用状态目录下的 `agy-own`（`gatewayFreeDir`），这个目录把 `~/.gemini` 的每一项链接过来，只有 `config/config.json` 不同，agy 读的仍是 `~/.gemini` 的登录文件，所以 Lamplighter 只读 `~/.gemini`。
+2. 否则（agy 改登了其他账号、登录没有写邮箱、Linux 上没有登录文件、macOS 和 Windows 上读不了钥匙串），看插件为这个账号保留的登录：插件在 agy 登录这个账号时把登录复制到状态目录的 `accounts/own<邮箱的 SHA-256 前 24 位十六进制>`（邮箱去掉首尾空白、转小写，`keptHome`、`keepOwn`），按上文“登录文件”读取。其中的登录带 refresh token、`id_token_email` 与条目的 `metadata.email` 不区分大小写一致时（`keptFor`），插件用它运行这个账号，核对通过，指纹取这份登录。保留的登录只会是这个账号的，所以各平台都按这一条确认。
+3. 都不满足时报第 1 步的错误：macOS 和 Windows 上返回 `errAgyKeyring`；Linux 上 agy 改登其他账号时返回 `errAgyOtherAccount`，任一边缺少邮箱时返回 `errAgyUnproven`，没有登录文件时返回“找不到 agy 的凭证文件”。
+
+插件只按条目的 `metadata.email` 保留登录，条目没有 `metadata.email` 时不看保留目录。第 1 步中 agy 自己的登录两个 token 都为空时，插件仍用它运行这个账号，Lamplighter 报“agy 没有登录这个账号”，不看保留目录；登录文件存在但读取失败或格式不对时直接报错，也不看保留目录。保留目录中的文件读取失败或格式不对时直接报错，插件这时当作没有保留登录，Lamplighter 更严，不点火。
+
+`errAgyKeyring`、`errAgyOtherAccount` 和 `errAgyUnproven` 都包装 `host.ErrIdentity`，不属于格式错误：这时无法确认网关会用哪个 Google 账号发送这个账号的请求，引擎不点火，见“凭证问题”。`metadata.email` 只在 Magpie 登录时由插件写入（`signedInAs`），在 agy 中重新登录不会补上；插件的“使用 Google 登录”在 agy 已登录时直接保存 agy 当前的账号，仍是 agy 自己的账号。所以错误提示让用户在 Magpie 中用“添加另一个 Google 账号”重新添加，这样添加的账号有自己的目录。
 
 ### 额度记录
 

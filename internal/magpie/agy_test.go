@@ -28,6 +28,7 @@ func agyFixture(t *testing.T, token string) (*Host, string) {
 	state, home := t.TempDir(), t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	writeFiles(t, h.ConfigDir, map[string]string{
 		"logins.json": loginsFile("", "{}"),
 		"plugin-auth.json": mustJSON(map[string]any{
