@@ -191,6 +191,9 @@ func (h *Host) agyTokenFile(l savedLogin) (agyFile, error) {
 		email = emailOf(l.User)
 	}
 	if home != "" {
+		// The plugin takes XDG_STATE_HOME as it is, else ~/.local/state. A
+		// relative one depends on the plugin's working directory, which is
+		// not known here, so ~/.local/state is read in its place.
 		state := os.Getenv("XDG_STATE_HOME")
 		if !filepath.IsAbs(state) {
 			userHome, err := os.UserHomeDir()

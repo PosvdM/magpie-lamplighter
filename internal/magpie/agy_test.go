@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +145,40 @@ func TestAgyStateFolderBadFile(t *testing.T) {
 	})
 	if fp, err := h.ConfirmIdentity(context.Background(), agyAccount); !errors.Is(err, host.ErrFormat) || fp != "" {
 		t.Fatalf("bad file in agy-bridge: %q, err = %v, want ErrFormat", fp, err)
+	}
+}
+
+// A state folder that cannot be looked at for another reason than not
+// being there is an error, and the next folder is not read in its place:
+// neither the old folder for agy-bridge, nor agy-bridge for the old one.
+// A symbolic link to itself gives ELOOP on Linux and macOS; Windows,
+// where links need a privilege, is skipped.
+func TestAgyStateFolderError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need a privilege on Windows")
+	}
+	const file = "accounts/0123456789abcdef/.gemini/antigravity-cli/antigravity-oauth-token"
+	for _, c := range []struct {
+		name, loop string
+		files      map[string]string
+	}{
+		{"agy-bridge", "agy-bridge", map[string]string{"magpie-agy-bridge/" + file: agyToken("ya29.old", "1//old", testNow.Add(time.Hour))}},
+		{"magpie-agy-bridge", "magpie-agy-bridge", nil},
+	} {
+		h, _ := agyFixture(t, "{}")
+		state := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", state)
+		writeFiles(t, state, c.files)
+		if err := os.Symlink(c.loop, filepath.Join(state, c.loop)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(state, c.loop)); err == nil || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: a link to itself gives %v", c.name, err)
+		}
+		fp, err := h.ConfirmIdentity(context.Background(), agyAccount)
+		if err == nil || errors.Is(err, fs.ErrNotExist) || fp != "" {
+			t.Errorf("%s cannot be looked at: %q, err = %v, want its error", c.name, fp, err)
+		}
 	}
 }
 
