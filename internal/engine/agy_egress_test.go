@@ -115,7 +115,7 @@ func agyEgressFiles(t *testing.T) string {
 		"auth_method":    "consumer",
 		"id_token_email": agyEgressUser,
 	})
-	write(filepath.Join(state, "magpie-agy-bridge", "accounts", home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), string(token))
+	write(filepath.Join(state, "agy-bridge", "accounts", home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), string(token))
 	return config
 }
 

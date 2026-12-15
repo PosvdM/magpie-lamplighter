@@ -5,6 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +17,9 @@ import (
 
 // agyFixture sets up the agy-cli plugin's accounts, as agy-cli 0.1.151
 // keeps them: "c@example.com" with a home of its own, whose token file
-// holds token, and "d@example.com" agy's own. It returns the user's home,
-// where agy keeps its own account's file.
+// holds token, and "d@example.com" agy's own. The home is in the state
+// folder agy-bridge of plugin 0.1.258 and later. It returns the user's
+// home, where agy keeps its own account's file.
 func agyFixture(t *testing.T, token string) (*Host, string) {
 	t.Helper()
 	useClock(t)
@@ -30,7 +34,7 @@ func agyFixture(t *testing.T, token string) (*Host, string) {
 			"agy-cli#k3x9a2": map[string]any{"type": "api", "key": "agy:0123456789abcdef", "metadata": map[string]any{"email": "c@example.com", "agyHome": "0123456789abcdef"}},
 		}),
 	})
-	writeFiles(t, state, map[string]string{"magpie-agy-bridge/accounts/0123456789abcdef/.gemini/antigravity-cli/antigravity-oauth-token": token})
+	writeFiles(t, state, map[string]string{"agy-bridge/accounts/0123456789abcdef/.gemini/antigravity-cli/antigravity-oauth-token": token})
 	return h, home
 }
 
@@ -78,6 +82,68 @@ func TestAgyIdentity(t *testing.T) {
 	// Codex and Claude requests use the account's own credential.
 	if fp, err := h.ConfirmIdentity(context.Background(), host.Account{Pin: "codex/1a2b3c4d5e6f7a8b", Provider: "codex"}); err != nil || fp != "" {
 		t.Errorf("Codex: %q, %v", fp, err)
+	}
+}
+
+// A home is read in the plugin's state folder agy-bridge, else in its
+// folder before plugin 0.1.258, magpie-agy-bridge. The folder is chosen
+// as the plugin chooses it: with both there, only agy-bridge is read, and
+// a sign-in missing from it is not found even when the old folder has one.
+func TestAgyStateFolder(t *testing.T) {
+	const file = "accounts/0123456789abcdef/.gemini/antigravity-cli/antigravity-oauth-token"
+	for _, c := range []struct {
+		name     string
+		files    map[string]string
+		folders  []string
+		want     string
+		notFound bool
+	}{
+		{name: "agy-bridge only", files: map[string]string{"agy-bridge/" + file: agyToken("ya29.new", "1//new", testNow.Add(time.Hour))}, want: fingerprint("1//new")},
+		{name: "magpie-agy-bridge only", files: map[string]string{"magpie-agy-bridge/" + file: agyToken("ya29.old", "1//old", testNow.Add(time.Hour))}, want: fingerprint("1//old")},
+		{name: "neither", notFound: true},
+		{name: "both", files: map[string]string{
+			"agy-bridge/" + file:        agyToken("ya29.new", "1//new", testNow.Add(time.Hour)),
+			"magpie-agy-bridge/" + file: agyToken("ya29.old", "1//old", testNow.Add(time.Hour)),
+		}, want: fingerprint("1//new")},
+		{name: "both, signed out in agy-bridge", files: map[string]string{
+			"magpie-agy-bridge/" + file: agyToken("ya29.old", "1//old", testNow.Add(time.Hour)),
+		}, folders: []string{"agy-bridge"}, notFound: true},
+	} {
+		h, _ := agyFixture(t, "{}")
+		state := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", state)
+		writeFiles(t, state, c.files)
+		for _, folder := range c.folders {
+			if err := os.MkdirAll(filepath.Join(state, folder), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fp, err := h.ConfirmIdentity(context.Background(), agyAccount)
+		if c.notFound {
+			if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "找不到") || fp != "" {
+				t.Errorf("%s: %q, err = %v, want not found", c.name, fp, err)
+			}
+			continue
+		}
+		if err != nil || fp != c.want {
+			t.Errorf("%s: %q, %v; want %q", c.name, fp, err, c.want)
+		}
+	}
+}
+
+// A token file in agy-bridge that cannot be parsed is an error: the old
+// folder is not read in its place.
+func TestAgyStateFolderBadFile(t *testing.T) {
+	const file = "accounts/0123456789abcdef/.gemini/antigravity-cli/antigravity-oauth-token"
+	h, _ := agyFixture(t, "{}")
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	writeFiles(t, state, map[string]string{
+		"agy-bridge/" + file:        "not json",
+		"magpie-agy-bridge/" + file: agyToken("ya29.old", "1//old", testNow.Add(time.Hour)),
+	})
+	if fp, err := h.ConfirmIdentity(context.Background(), agyAccount); !errors.Is(err, host.ErrFormat) || fp != "" {
+		t.Fatalf("bad file in agy-bridge: %q, err = %v, want ErrFormat", fp, err)
 	}
 }
 

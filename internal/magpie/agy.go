@@ -30,8 +30,8 @@ const agyCLI = "agy-cli"
 //
 //   - {"type": "api", "key": "agy:<home>", "metadata": {"email", "agyHome": "<home>"}}
 //     is an account with a home of its own, whose agy keeps its sign-in in
-//     a file under $XDG_STATE_HOME/magpie-agy-bridge/accounts/<home>
-//     (account.mjs);
+//     a file under <state>/accounts/<home>, where <state> is the plugin's
+//     state folder (agyStateFolder; stateDir in account.mjs);
 //   - {"type": "api", "key": "agy", "metadata": {"email"}} is agy's own
 //     account: agy keeps it in the system keyring on macOS and Windows, and
 //     in ~/.gemini/antigravity-cli on Linux without a keyring, such as
@@ -91,6 +91,40 @@ type notFound string
 func (e notFound) Error() string { return string(e) }
 
 func (notFound) Is(target error) bool { return target == fs.ErrNotExist }
+
+// The agy-cli plugin's state folder under XDG_STATE_HOME, and its name
+// before plugin 0.1.258 (STATE_DIR and OLD_STATE_DIR in account.mjs, read
+// at plugin 0.1.262).
+const (
+	agyStateDir    = "agy-bridge"
+	agyOldStateDir = "magpie-agy-bridge"
+)
+
+// agyStateFolder is the agy-cli plugin's state folder under base, chosen
+// by folder as the plugin's stateDir chooses it: agyStateDir while it
+// exists, else agyOldStateDir while that exists, which the plugin uses
+// where it cannot rename it. With both there, only agyStateDir is read,
+// as the plugin reads only it: a sign-in left in the old folder may be
+// stale. With neither, it is agyStateDir, whose token file is then not
+// found. An error other than a folder that does not exist is returned.
+func agyStateFolder(base string) (string, error) {
+	dir := filepath.Join(base, agyStateDir)
+	switch _, err := os.Stat(dir); {
+	case err == nil:
+		return dir, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return "", err
+	}
+	old := filepath.Join(base, agyOldStateDir)
+	switch _, err := os.Stat(old); {
+	case err == nil:
+		return old, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return dir, nil
+	default:
+		return "", err
+	}
+}
 
 // agyFile is where agy keeps the sign-in of an agy-cli account.
 type agyFile struct {
@@ -165,7 +199,11 @@ func (h *Host) agyTokenFile(l savedLogin) (agyFile, error) {
 			}
 			state = filepath.Join(userHome, ".local", "state")
 		}
-		return agyFile{path: filepath.Join(state, "magpie-agy-bridge", "accounts", home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), email: email}, nil
+		folder, err := agyStateFolder(state)
+		if err != nil {
+			return agyFile{}, err
+		}
+		return agyFile{path: filepath.Join(folder, "accounts", home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), email: email}, nil
 	}
 	if goos == "darwin" || goos == "windows" {
 		return agyFile{}, errAgyKeyring
