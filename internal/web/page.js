@@ -3362,9 +3362,9 @@
   // stays the same, and edges snap to whole pixels so neighbours leave no seam.
   // The band shows row's floor. Measured and estimated stretches (estimateLine,
   // pooled) look the same and merge too: the band shows the level, while the
-  // tooltips mark an estimate and the detail chart dashes it. The band of an
-  // inactive window ends at its last sample, and the rest is hatched as
-  // missing data.
+  // tooltips mark an estimate and the detail chart draws it at 0.7 opacity. The
+  // band of an inactive window ends at its last sample, and the rest is hatched
+  // as missing data.
   function drawBand(root, g, row, y0, limit) {
     var cursor = g.from, points = row.floor, inactive = ended(row);
     runs(points, limit, inactive && points.length ? points[points.length - 1][0] : g.now).forEach(function (run) {
@@ -4174,20 +4174,20 @@
       // Each part starts at its reset, so the return to full is a break in
       // the line rather than a slope that never happened. Estimated
       // stretches (estimateLine, and a total with an account's share
-      // estimated, pooled) are dashed, and straight between their points,
-      // as lineAt and the tooltips read them.
+      // estimated, pooled) are solid at 0.7 opacity, and straight between
+      // their points, as lineAt and the tooltips read them.
       piece.line.parts.forEach(function (part) {
         drawnRuns(part, 1, place).forEach(function (run) {
           var d = run.d, ends = run.xy;
           if (!group) plot.appendChild(svg("path", { d: d + "L" + ends[ends.length - 1][0] + " " + y(0) + "L" + ends[0][0] + " " + y(0) + "Z", fill: "url(#chart-fade)" }));
           var line = { d: d, fill: "none", stroke: cssVar("--text-primary"), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" };
-          if (run.estimated) { line["stroke-dasharray"] = "5 4"; line["stroke-opacity"] = 0.7; }
+          if (run.estimated) line["stroke-opacity"] = 0.7;
           plot.appendChild(svg("path", line));
           if (run.estimated) estimatedShown = true;
         });
       });
     });
-    // Like the extension's, the legend explains the dashes only when drawn.
+    // Like the extension's, the legend explains estimated stretches only when drawn.
     $("legend-estimated").hidden = !estimatedShown;
     var lastLabel = -99;
     resets.forEach(function (t) {

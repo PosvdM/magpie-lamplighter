@@ -3084,7 +3084,7 @@ test("a total of an idle account and one in use is straight between its points, 
   const split = lineSplit(ctx, total);
   assert.deepEqual(plain(split.resets), []);
   assert.equal(split.parts.length, 1);
-  // One dashed run, straight from point to point, with no two points at
+  // One estimated run, straight from point to point, with no two points at
   // one time: no vertical step.
   const part = split.parts[0];
   for (let i = 1; i < part.length; i++) assert.ok(part[i][0] > part[i - 1][0], String(part[i][0] - E0));
@@ -3115,6 +3115,113 @@ test("estimated stretches of a line are split off and share their ends", () => {
   assert.deepEqual(plain(ctx.estimatedRuns([[1, 50, 0]]).map((r) => [r.estimated, r.pts.length])), [[false, 1]]);
 });
 
+test("the detail chart draws estimated quota stretches as solid lines at 0.7 opacity and leaves other dashed lines alone", () => {
+  const node = (tag, attrs = {}) => ({
+    tag, attrs: { ...attrs }, children: [], style: {}, hidden: false,
+    appendChild(child) { this.children.push(child); return child; },
+    addEventListener() {},
+  });
+  const find = (root, pred, out = []) => { if (pred(root)) out.push(root); (root.children || []).forEach((c) => find(c, pred, out)); return out; };
+  const nodes = {};
+  const ctx = lineContext(["renderDetail", "hatchPattern", "hatchRect", "dataEnd", "svgText", "svgSensitive", "maskedNodes", "hasSecret", "accountSecrets"], {
+    QUANTUM: 2, CHAR_W: 6.6, LABEL_H: 15, SENSITIVE: "account-sensitive",
+    status: { config: { low_threshold: 20 }, accounts: [] }, history: { events: [] },
+    historyWindow: "5h", masked: false, hoverListeners: [],
+    gapLimit: () => E_LIMIT, cssVar: (name) => name,
+    $: (id) => (nodes[id] = nodes[id] || node("div", { id })),
+    svg: (tag, attrs) => node(tag, attrs),
+    el: (tag, attrs = {}, children = []) => { const n = node(tag, attrs); (children || []).filter(Boolean).forEach((c) => n.appendChild(typeof c === "string" ? { text: c } : c)); return n; },
+    document: { createTextNode: (text) => ({ text }) },
+    translate: (key) => key, pct: (v) => String(v), fmtDiff: (v) => String(v), fmtCountdown: () => "", fmtClock: () => "10:00", fmtDateTime: () => "10:00",
+    unixDate: (t) => new Date(t * 1000), axisPercent: (v) => v + "%", maskButton: () => node("button"), snapshotButton: () => node("button"),
+    chartTicks: (g) => ({ list: [g.from + 1800, g.from + 3600], label: () => "10:30" }),
+    ignitionEvents: () => [],
+    rowPace: () => ({
+      breaks: [E0 + 1800],
+      at: (t) => (t >= E0 + 1800 ? 60 : null),
+      extended: (t) => (t < E0 + 1800 ? 80 : null),
+    }),
+    projection: (row, g) => (row.points.at(-1)[5] ? null : { t0: g.now, v0: row.last, end: g.to, out: null, left: 40, at: () => 50 }),
+  });
+
+  const render = (row, from, now, to) => {
+    const head = node("div"), box = node("div");
+    ctx.chartGeom = { width: 900, labelW: 100, plotW: 700, rightW: 100, from, now, to, x: (t) => 100 + ((t - from) / (to - from)) * 700 };
+    runStubbed(ctx, () => ctx.renderDetail(row, head, box));
+    return box;
+  };
+  const quotaPaths = (box) => find(box, (n) => n.tag === "path" && n.attrs.fill === "none" && n.attrs.stroke === "--text-primary" && n.attrs["stroke-width"] === 2);
+
+  // Single account with an estimated stretch across a reset, followed by
+  // measured readings up to now: estimated stretches are solid at 0.7 opacity
+  // with straight geometry and reset breaks; measured stretches keep full
+  // opacity; other curves and grid lines keep their dash patterns.
+  const m = (minutes) => E0 + minutes * 60;
+  const now = m(70);
+  const single = {
+    ...lineRow(ctx, [[m(0), 80, 0], [m(60), 76, 0], [m(65), 73, 0], [m(70), 70, 0]], [[m(0), m(30)]], now),
+    name: "Claude", sub: "a", group: "claude:1:main", last: 70, reset: m(120),
+  };
+  const singleBox = render(single, m(0), now, m(120));
+  const singleLines = quotaPaths(singleBox);
+  const singleEst = singleLines.filter((p) => p.attrs["stroke-opacity"] === 0.7);
+  const singleMeasured = singleLines.filter((p) => p.attrs["stroke-opacity"] == null);
+  assert.equal(singleEst.length, 2);
+  assert.equal(singleMeasured.length, 1);
+  assert.ok(singleLines.every((p) => p.attrs["stroke-dasharray"] == null));
+  assert.ok(singleEst.every((p) => !/C/.test(p.attrs.d)));
+  assert.equal(nodes["legend-estimated"].hidden, false);
+
+  const pacePaths = find(singleBox, (n) => n.tag === "path" && n.attrs.fill === "none" && n.attrs.stroke === "--text-tertiary" && n.attrs["stroke-width"] === 1.5);
+  assert.deepEqual(pacePaths.map((p) => p.attrs["stroke-dasharray"]), ["6 4", "8 3 1.5 3"]);
+  assert.ok(find(singleBox, (n) => n.tag === "line" && n.attrs.stroke === "--text-primary" && n.attrs["stroke-dasharray"] === "1 4").length === 1);
+  assert.ok(find(singleBox, (n) => n.tag === "line" && n.attrs.stroke === "--text-tertiary" && n.attrs["stroke-dasharray"] === "3 3").length === 1);
+  assert.ok(find(singleBox, (n) => n.tag === "line" && n.attrs.stroke === "--viz-failure" && n.attrs["stroke-dasharray"] === "4 4").length === 1);
+  assert.ok(find(singleBox, (n) => n.tag === "line" && n.attrs.stroke === "--border-color" && n.attrs["stroke-dasharray"] === "2 4").length >= 2);
+
+  // Single account with only measured readings: solid at full opacity and
+  // the estimated legend stays hidden.
+  const measuredOnly = {
+    ...lineRow(ctx, [[m(60), 76, 0], [m(65), 73, 0], [m(70), 70, 0]], [], now),
+    name: "Claude", sub: "a", group: "claude:1:main", last: 70, reset: m(120),
+  };
+  const measuredBox = render(measuredOnly, m(0), now, m(120));
+  const measuredLines = quotaPaths(measuredBox);
+  assert.equal(measuredLines.length, 1);
+  assert.equal(measuredLines[0].attrs["stroke-dasharray"], undefined);
+  assert.equal(measuredLines[0].attrs["stroke-opacity"], undefined);
+  assert.equal(nodes["legend-estimated"].hidden, true);
+
+  // Pooled (total) row where one account is idle (estimated) and the other
+  // reports regularly: the total's estimated stretch is solid at 0.7 opacity
+  // with straight geometry, and the legend is shown.
+  const idle = lineRow(ctx, [[m(0), 60, 0]], [], now);
+  const active = lineRow(ctx, [[m(0), 90, 0], [m(30), 80, 0], [m(35), 78, 0], [m(70), 70, 0]], [], now);
+  const total = { ...totalRow(ctx, [idle, active]), name: "Claude", groups: ["claude:1:main", "claude:2:main"], last: 65, reset: m(120) };
+  const totalBox = render(total, m(0), now, m(120));
+  const totalLines = quotaPaths(totalBox);
+  assert.ok(totalLines.length >= 1);
+  assert.ok(totalLines.every((p) => p.attrs["stroke-dasharray"] == null));
+  assert.ok(totalLines.some((p) => p.attrs["stroke-opacity"] === 0.7 && !/C/.test(p.attrs.d)));
+  assert.ok(find(totalBox, (n) => n.tag === "path" && n.attrs.fill === "--text-secondary" && n.attrs["fill-opacity"] === 0.13).length >= 1);
+  assert.equal(nodes["legend-estimated"].hidden, false);
+});
+
+test("the estimated legend swatch is a solid line at 0.7 opacity", () => {
+  const { outside } = cssParts();
+  const est = outside.match(/\.legend\s+\.swatch\.estimated\s*\{([^}]*)\}/);
+  assert.ok(est);
+  assert.match(est[1], /border-top:\s*2px solid var\(--text-primary\)/);
+  assert.match(est[1], /opacity:\s*0\.7\b/);
+  assert.doesNotMatch(est[1], /dashed/);
+  const pace = outside.match(/\.legend\s+\.swatch\.pace\s*\{([^}]*)\}/);
+  assert.ok(pace);
+  assert.match(pace[1], /dashed/);
+  const proj = outside.match(/\.legend\s+\.swatch\.projection\s*\{([^}]*)\}/);
+  assert.ok(proj);
+  assert.match(proj[1], /dotted/);
+});
+
 test("tooltips read the line as it is drawn, and the accounts add up to the total", () => {
   const ctx = lineContext();
   // 100% at E0 and 0% 30 minutes later: the tooltip follows the straight
@@ -3129,7 +3236,7 @@ test("tooltips read the line as it is drawn, and the accounts add up to the tota
     previous = p[1];
   }
   assert.ok(Math.abs(ctx.rowAt(row, E0 + 1050, E_LIMIT)[1] - 41.666666666666664) < 1e-9);
-  // The detail chart draws that stretch as one dashed run, straight
+  // The detail chart draws that stretch as one estimated run, straight
   // between its points, which lie on that line.
   const runs = ctx.drawnRuns(row.points, 1, (t, v) => [t, v]);
   assert.deepEqual(plain(runs.map((r) => [r.estimated, r.xy])), [[true, plain(row.points.map((p) => [p[0], p[1]]))]]);
