@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -124,115 +123,30 @@ func TestAgyUnifiedFlagError(t *testing.T) {
 	}
 }
 
-// The kept home of agy's own account is named as keptHome in agy-cli
-// 0.1.262's signin.mjs names it: "own" and the first 24 hex digits of the
-// SHA-256 of the trimmed, lower-case email. The value was computed with
-// the plugin's own code (whoOf, then slice(0, 24)).
-func TestAgyKeptHomeName(t *testing.T) {
-	for _, email := range []string{"d@example.com", " D@Example.COM "} {
-		if got := agyKeptHome("accounts", email); got != filepath.Join("accounts", "own5fe5806a804c99a33dd1dfb1") {
-			t.Errorf("%q: %s", email, got)
-		}
+// agy's own account is read without the plugin's state folder: a state
+// folder that cannot be looked at refuses an account with a home of its
+// own, and leaves agy's own on Linux as it is. A symbolic link to itself
+// gives ELOOP on Linux and macOS; Windows, where links need a privilege,
+// is skipped.
+func TestAgyOwnAccountWithoutStateFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need a privilege on Windows")
 	}
-}
-
-// keptHome is the kept home of agyOwn, d@example.com, in agyFixture's
-// state folder.
-func keptHome(t *testing.T) string {
-	t.Helper()
-	return filepath.Join(os.Getenv("XDG_STATE_HOME"), "agy-bridge", "accounts", "own5fe5806a804c99a33dd1dfb1")
-}
-
-// The plugin runs agy's own account with agy's own sign-in while that
-// names the account's email, else in its kept home while that holds a
-// sign-in of this email that can be renewed (ownHome and keptFor in
-// agy-cli 0.1.262); without one, the error of agy's own sign-in stands.
-func TestAgyOwnKeptHome(t *testing.T) {
 	defer func(was string) { goos = was }(goos)
-	kept := agySignIn("ya29.kept", "1//kept", testNow.Add(-time.Hour), "D@example.com")
-	for _, c := range []struct {
-		name, system string
-		// own is agy's own token file on Linux, "-" for none.
-		own, kept string
-		want      string
-		err       error
-	}{
-		{name: "own names the account", system: "linux", own: agySignIn("ya29.own", "1//own", testNow.Add(time.Hour), "d@example.com"), kept: kept, want: "1//own"},
-		{name: "own signed in to another", system: "linux", own: agySignIn("ya29.o", "1//other", testNow.Add(time.Hour), "someone.else@example.org"), kept: kept, want: "1//kept"},
-		{name: "own without id_token_email", system: "linux", own: agySignIn("ya29.o", "1//other", testNow.Add(time.Hour), ""), kept: kept, want: "1//kept"},
-		{name: "no own file", system: "linux", own: "-", kept: kept, want: "1//kept"},
-		{name: "keyring on macOS", system: "darwin", own: "-", kept: kept, want: "1//kept"},
-		{name: "keyring on Windows", system: "windows", own: "-", kept: kept, want: "1//kept"},
-		{name: "another, no kept home", system: "linux", own: agySignIn("ya29.o", "1//other", testNow.Add(time.Hour), "someone.else@example.org"), err: errAgyOtherAccount},
-		{name: "unknown, no kept home", system: "linux", own: agySignIn("ya29.o", "1//other", testNow.Add(time.Hour), ""), err: errAgyUnproven},
-		{name: "no own file, no kept home", system: "linux", own: "-", err: fs.ErrNotExist},
-		{name: "keyring, no kept home", system: "darwin", own: "-", err: errAgyKeyring},
-		{name: "kept without refresh token", system: "linux", own: agySignIn("ya29.o", "1//other", testNow.Add(time.Hour), "someone.else@example.org"),
-			kept: agySignIn("ya29.kept", "", testNow.Add(time.Hour), "d@example.com"), err: errAgyOtherAccount},
-		{name: "kept of another email", system: "darwin", own: "-", kept: agySignIn("ya29.kept", "1//kept", testNow.Add(time.Hour), "e@example.com"), err: errAgyKeyring},
-		{name: "kept without id_token_email", system: "darwin", own: "-", kept: agySignIn("ya29.kept", "1//kept", testNow.Add(time.Hour), ""), err: errAgyKeyring},
-		{name: "kept not JSON", system: "linux", own: agySignIn("ya29.o", "1//other", testNow.Add(time.Hour), "someone.else@example.org"), kept: "not json", err: host.ErrFormat},
-		{name: "own not JSON", system: "linux", own: "not json", kept: kept, err: host.ErrFormat},
-	} {
+	goos = "linux"
+	for _, loop := range []string{"agy-bridge", "magpie-agy-bridge"} {
 		h, home := agyFixture(t, "{}")
-		goos = c.system
-		if c.own != "-" {
-			writeFiles(t, home, map[string]string{legacyToken: c.own})
+		state := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", state)
+		if err := os.Symlink(loop, filepath.Join(state, loop)); err != nil {
+			t.Fatal(err)
 		}
-		if c.kept != "" {
-			writeFiles(t, keptHome(t), map[string]string{legacyToken: c.kept})
+		writeFiles(t, home, map[string]string{legacyToken: agySignIn("ya29.own", "1//own", testNow.Add(time.Hour), "d@example.com")})
+		if fp, err := h.ConfirmIdentity(context.Background(), agyOwn); err != nil || fp != fingerprint("1//own") {
+			t.Errorf("%s cannot be looked at: agy's own: %q, %v", loop, fp, err)
 		}
-		fp, err := h.ConfirmIdentity(context.Background(), agyOwn)
-		if c.err != nil {
-			if !errors.Is(err, c.err) || fp != "" {
-				t.Errorf("%s: %q, err = %v, want %v", c.name, fp, err, c.err)
-			}
-			continue
+		if fp, err := h.ConfirmIdentity(context.Background(), agyAccount); err == nil || errors.Is(err, fs.ErrNotExist) || fp != "" {
+			t.Errorf("%s cannot be looked at: home: %q, %v", loop, fp, err)
 		}
-		if err != nil || fp != fingerprint(c.want) {
-			t.Errorf("%s: %q, %v; want %s", c.name, fp, err, c.want)
-		}
-	}
-}
-
-// agy's own sign-in signed out is agy's own all the same: the plugin runs
-// the account there, so the kept home is not read.
-func TestAgyOwnSignedOut(t *testing.T) {
-	defer func(was string) { goos = was }(goos)
-	goos = "linux"
-	h, home := agyFixture(t, "{}")
-	writeFiles(t, home, map[string]string{legacyToken: agySignIn("", "", testNow.Add(time.Hour), "d@example.com")})
-	writeFiles(t, keptHome(t), map[string]string{legacyToken: agySignIn("ya29.kept", "1//kept", testNow.Add(time.Hour), "d@example.com")})
-	if fp, err := h.ConfirmIdentity(context.Background(), agyOwn); err == nil || !strings.Contains(err.Error(), "没有登录") || fp != "" {
-		t.Fatalf("agy's own signed out: %q, %v", fp, err)
-	}
-}
-
-// A kept sign-in on the unified track is read as agy reads it there.
-func TestAgyOwnKeptUnified(t *testing.T) {
-	defer func(was string) { goos = was }(goos)
-	goos = "windows"
-	h, _ := agyFixture(t, "{}")
-	writeFiles(t, keptHome(t), map[string]string{
-		unifiedFlag:  "",
-		unifiedToken: agySignIn("ya29.u", "1//unified", testNow.Add(time.Hour), "d@example.com"),
-		legacyToken:  agySignIn("ya29.l", "1//legacy", testNow.Add(time.Hour), "d@example.com"),
-	})
-	if fp, err := h.ConfirmIdentity(context.Background(), agyOwn); err != nil || fp != fingerprint("1//unified") {
-		t.Fatalf("kept on the unified track: %q, %v", fp, err)
-	}
-}
-
-// The plugin keeps agy's own account only by its metadata.email: an entry
-// without one, named by an email in logins.json, has no kept home.
-func TestAgyOwnKeptOnlyByMetadataEmail(t *testing.T) {
-	defer func(was string) { goos = was }(goos)
-	goos = "linux"
-	h, home := agyFixture(t, "{}")
-	writeFiles(t, h.ConfigDir, map[string]string{"plugin-auth.json": `{"agy-cli":{"type":"api","key":"agy"}}`})
-	writeFiles(t, home, map[string]string{legacyToken: agySignIn("ya29.o", "1//other", testNow.Add(time.Hour), "someone.else@example.org")})
-	writeFiles(t, keptHome(t), map[string]string{legacyToken: agySignIn("ya29.kept", "1//kept", testNow.Add(time.Hour), "d@example.com")})
-	if fp, err := h.ConfirmIdentity(context.Background(), agyOwn); !errors.Is(err, errAgyOtherAccount) || fp != "" {
-		t.Fatalf("entry without metadata.email: %q, %v", fp, err)
 	}
 }
