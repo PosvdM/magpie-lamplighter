@@ -30,13 +30,23 @@ const agyCLI = "agy-cli"
 //
 //   - {"type": "api", "key": "agy:<home>", "metadata": {"email", "agyHome": "<home>"}}
 //     is an account with a home of its own, whose agy keeps its sign-in in
-//     a file under $XDG_STATE_HOME/magpie-agy-bridge/accounts/<home>
-//     (account.mjs);
+//     a file under <state>/accounts/<home>, where <state> is the plugin's
+//     state folder (agyStateFolder; stateDir in account.mjs);
 //   - {"type": "api", "key": "agy", "metadata": {"email"}} is agy's own
 //     account: agy keeps it in the system keyring on macOS and Windows, and
 //     in ~/.gemini/antigravity-cli on Linux without a keyring, such as
 //     Magpie's Docker image. Lamplighter does not read a keyring, which can
 //     ask the user for permission.
+//
+// In a home, agy reads one of two token files (readAgyToken). The plugin
+// runs agy on its own ~/.gemini also through the folder agy-own in its
+// state folder (gatewayFreeDir in gateway-free.mjs, when Antigravity's app
+// has its gateway on), which links every entry of ~/.gemini but
+// config/config.json: agy reads the same token file there, and
+// Lamplighter reads it in ~/.gemini. The plugin keeps a real folder or
+// file already in agy-own instead of linking it (linkOne), such as
+// antigravity-cli made there by agy before ~/.gemini had one; agy then
+// reads that copy, which Lamplighter does not handle.
 //
 // The gateway sends an agy-cli account's requests through agy, with
 // whichever Google account agy is signed in to. Before ignition, the
@@ -51,6 +61,14 @@ const agyCLI = "agy-cli"
 // id_token_email, which agy writes at sign-in (emailOf in the plugin's
 // signin.mjs), is the entry's email. A home's file belongs to its account
 // alone; it is refused only when both emails are known and differ.
+//
+// agy's own account is never confirmed by the plugin's kept copy of its
+// sign-in (keptHome, keptFor and ownHome in the plugin): the plugin runs
+// the account there or on agy's own sign-in by a cached read of that
+// sign-in (storedSignInNow), which Lamplighter cannot see. After agy signs
+// in to another account outside Magpie, the plugin may still run the
+// account on agy's own sign-in, the other account, while the kept copy
+// names this one.
 //
 // The refusals, and agy's own account in a keyring, wrap host.ErrIdentity,
 // and the engine does not ignite the account. The entry's email is written
@@ -92,11 +110,90 @@ func (e notFound) Error() string { return string(e) }
 
 func (notFound) Is(target error) bool { return target == fs.ErrNotExist }
 
+// The agy-cli plugin's state folder under XDG_STATE_HOME, and its name
+// before plugin 0.1.258 (STATE_DIR and OLD_STATE_DIR in account.mjs, read
+// at plugin 0.1.262).
+const (
+	agyStateDir    = "agy-bridge"
+	agyOldStateDir = "magpie-agy-bridge"
+)
+
+// agyStateFolder is the agy-cli plugin's state folder under base, chosen
+// by folder as the plugin's stateDir chooses it: agyStateDir while it
+// exists, else agyOldStateDir while that exists, which the plugin uses
+// where it cannot rename it. With both there, only agyStateDir is read,
+// as the plugin reads only it: a sign-in left in the old folder may be
+// stale. With neither, it is agyStateDir, whose token file is then not
+// found. An error other than a folder that does not exist is returned.
+func agyStateFolder(base string) (string, error) {
+	dir := filepath.Join(base, agyStateDir)
+	switch _, err := os.Stat(dir); {
+	case err == nil:
+		return dir, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return "", err
+	}
+	old := filepath.Join(base, agyOldStateDir)
+	switch _, err := os.Stat(old); {
+	case err == nil:
+		return old, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return dir, nil
+	default:
+		return "", err
+	}
+}
+
+// agyTokenFiles are the token files agy in home reads, the one it reads
+// first: agy 1.5.30 and later sign in on a "unified" track, whose sign-in
+// is the legacy file's name with "-unified", and read it first while the
+// empty flag file, the legacy name with "-unified-session", is there. The
+// order is tokenFiles in the plugin's account.mjs (plugin 0.1.262, commit
+// 972fa51b of magpie-community/plugins, after agy's slottedTokenStorage).
+// A flag that cannot be looked at is an error, as which file agy reads is
+// not known.
+func agyTokenFiles(home string) ([]string, error) {
+	legacy := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	unified := legacy + "-unified"
+	switch _, err := os.Stat(legacy + "-unified-session"); {
+	case err == nil:
+		return []string{unified, legacy}, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return []string{legacy, unified}, nil
+	default:
+		return nil, err
+	}
+}
+
+// readAgyToken reads the sign-in agy in home reads, as readTokenText in
+// the plugin's account.mjs does: the first of agyTokenFiles, else the
+// other one while the first does not exist. So with the flag there and no
+// unified file, the legacy file is read, as the plugin reads it; the
+// plugin writes the unified file before the flag (writeTokenText), and
+// leaves the other file as it is. With neither file there, the error is
+// fs.ErrNotExist; a file that cannot be read for another reason is an
+// error, and the other one is not read in its place.
+func readAgyToken(home string) ([]byte, error) {
+	files, err := agyTokenFiles(home)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range files {
+		b, err := os.ReadFile(file)
+		if !errors.Is(err, fs.ErrNotExist) {
+			return b, err
+		}
+	}
+	return nil, fs.ErrNotExist
+}
+
 // agyFile is where agy keeps the sign-in of an agy-cli account.
 type agyFile struct {
-	path string
-	// own is agy's own account: path is agy's default file, which holds
-	// whichever account agy is signed in to now.
+	// home is the folder whose .gemini agy reads: the account's own home,
+	// or the user's home for agy's own account.
+	home string
+	// own is agy's own account: home's file holds whichever account agy
+	// is signed in to now.
 	own bool
 	// email is the account's Google email as Magpie keeps it, "" when
 	// Magpie has none.
@@ -156,25 +253,34 @@ func (h *Host) agyTokenFile(l savedLogin) (agyFile, error) {
 	if email == "" {
 		email = emailOf(l.User)
 	}
-	if home != "" {
-		state := os.Getenv("XDG_STATE_HOME")
-		if !filepath.IsAbs(state) {
-			userHome, err := os.UserHomeDir()
-			if err != nil {
-				return agyFile{}, err
-			}
-			state = filepath.Join(userHome, ".local", "state")
+	if home == "" {
+		// agy's own account does not need the plugin's state folder: an
+		// error in that folder does not keep ~/.gemini from being read.
+		if goos == "darwin" || goos == "windows" {
+			return agyFile{}, errAgyKeyring
 		}
-		return agyFile{path: filepath.Join(state, "magpie-agy-bridge", "accounts", home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), email: email}, nil
+		userHome, err := os.UserHomeDir()
+		if err != nil {
+			return agyFile{}, err
+		}
+		return agyFile{home: userHome, own: true, email: email}, nil
 	}
-	if goos == "darwin" || goos == "windows" {
-		return agyFile{}, errAgyKeyring
+	// The plugin takes XDG_STATE_HOME as it is, else ~/.local/state. A
+	// relative one depends on the plugin's working directory, which is
+	// not known here, so ~/.local/state is read in its place.
+	state := os.Getenv("XDG_STATE_HOME")
+	if !filepath.IsAbs(state) {
+		userHome, err := os.UserHomeDir()
+		if err != nil {
+			return agyFile{}, err
+		}
+		state = filepath.Join(userHome, ".local", "state")
 	}
-	userHome, err := os.UserHomeDir()
+	folder, err := agyStateFolder(state)
 	if err != nil {
 		return agyFile{}, err
 	}
-	return agyFile{path: filepath.Join(userHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), own: true, email: email}, nil
+	return agyFile{home: filepath.Join(folder, "accounts", home), email: email}, nil
 }
 
 // belongs checks that the sign-in in f, whose id_token_email is signedIn,
@@ -259,7 +365,7 @@ func (h *Host) agySignIn(l savedLogin) (agyStored, error) {
 	if err != nil {
 		return agyStored{}, err
 	}
-	b, err := os.ReadFile(file.path)
+	b, err := readAgyToken(file.home)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return agyStored{}, notFound("找不到 agy 的凭证文件，账号可能已在 Magpie 中退出登录")

@@ -37,7 +37,7 @@ func googleWords(t *testing.T) *regexp.Regexp {
 // agyFileWords name agy's sign-in files. Only internal/magpie/agy.go reads
 // them, to confirm whose sign-in ignition will use; their tokens stay in
 // that file.
-var agyFileWords = regexp.MustCompile(`antigravity-oauth-token|plugin-auth\.json|magpie-agy-bridge`)
+var agyFileWords = regexp.MustCompile(`antigravity-oauth-token|plugin-auth\.json|agy-bridge`)
 
 // agyFiles is the one source that may name agyFileWords.
 const agyFiles = "internal/magpie/agy.go"
