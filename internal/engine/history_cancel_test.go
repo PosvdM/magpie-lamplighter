@@ -28,6 +28,7 @@ func (c *cancelAfter) Err() error {
 func TestHistoryRangeEndsWithTheRequest(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)}
 	e, _ := newTestEngine(t, standardHost(c), c)
+	knowGroups(e, "g")
 	batch := make([]store.Record, 0, 2000)
 	for i := 0; i < cap(batch); i++ {
 		batch = append(batch, store.Record{Kind: "s", Time: c.t.Add(-time.Duration(i) * time.Second).Unix(), Group: "g", Window: "five-hour", Remaining: 50})

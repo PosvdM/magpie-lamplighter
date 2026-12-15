@@ -840,6 +840,7 @@ func TestHistoryFiltersWindowKindAndBucketsLongSpans(t *testing.T) {
 func TestHistoryStartsWithTheLastSampleBeforeTheSpan(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 4, 10, 7, 0, 0, shanghai)}
 	e, _ := newTestEngine(t, standardHost(c), c)
+	knowGroups(e, "a", "b", "c")
 	sample := func(group string, at time.Time, remaining float64) store.Record {
 		return store.Record{Kind: "s", Time: at.Unix(), Group: group, Window: "five-hour", Remaining: remaining, Source: "active"}
 	}
