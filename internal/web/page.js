@@ -225,7 +225,7 @@
       legend_reset: "↻ 重置",
       pace_reference: "匀速参考",
       pace_extended: "匀速参考（往回延长）",
-      legend_pace_extended: "匀速参考往回延长到本周期起点（周期中途预定重置变了）",
+      legend_pace_extended: "匀速参考往回延长到周期起点，起点未知时按重置时间倒推",
       legend_pooled: "多账号的服务显示合计额度，点击行查看详情，点击 ▸ 或再点一次展开各账号",
       legend_band: "阴影：账号间的最低到最高",
       legend_estimated: "缺数据的时段按已有的读数和重置时间估算",
@@ -434,7 +434,7 @@
       legend_reset: "↻ reset",
       pace_reference: "Even pace",
       pace_extended: "Even pace (extended back)",
-      legend_pace_extended: "Even pace extended back to the cycle start (the reset moved within the cycle)",
+      legend_pace_extended: "Even pace extended back to the cycle start, counted back from the reset where the start is unknown",
       legend_pooled: "Services with several accounts show their total; click a row for details, and click ▸ or the row again to list the accounts",
       legend_band: "Shade: the lowest to the highest account",
       legend_estimated: "Missing stretches are estimated from the readings and reset times",
@@ -2596,13 +2596,13 @@
   var LEVEL_VARS = { empty: "--quota-empty-color", low: "--quota-low-color", medium: "--quota-medium-color", high: "--quota-high-color", full: "--quota-full-color" };
 
   // A rect in the color of a level; an empty one is also striped, with
-  // opaque stripes. A faded one, an estimate of drawBand, is only paler.
-  function levelRect(root, attrs, level, faded) {
+  // opaque stripes.
+  function levelRect(root, attrs, level) {
     var fill = {};
     Object.keys(attrs).forEach(function (name) { fill[name] = attrs[name]; });
     fill.fill = cssVar(LEVEL_VARS[level]);
     root.appendChild(svg("rect", fill));
-    if (level !== "empty" || faded) return;
+    if (level !== "empty") return;
     var stripes = {};
     Object.keys(attrs).forEach(function (name) { if (name !== "fill-opacity") stripes[name] = attrs[name]; });
     stripes.fill = "url(#chart-hatch-empty)";
@@ -3360,13 +3360,11 @@
 
   // A band of solid color per quota level. Samples merge while the level
   // stays the same, and edges snap to whole pixels so neighbours leave no seam.
-  // The band shows row's floor. Where the row has no reading (index 5 of
-  // rowAt is 2, see estimateLine and pooled) the band is paler, and an
-  // empty level has no stripes there; a total with only some accounts
-  // estimated is solid. Between two points the row is measured or
-  // estimated throughout, so the value halfway tells which, also from a
-  // reading to the first estimated point of a gap. The band of an inactive window ends at its last
-  // sample, and the rest is hatched as missing data.
+  // The band shows row's floor. Measured and estimated stretches (estimateLine,
+  // pooled) look the same and merge too: the band shows the level, while the
+  // tooltips mark an estimate and the detail chart dashes it. The band of an
+  // inactive window ends at its last sample, and the rest is hatched as
+  // missing data.
   function drawBand(root, g, row, y0, limit) {
     var cursor = g.from, points = row.floor, inactive = ended(row);
     runs(points, limit, inactive && points.length ? points[points.length - 1][0] : g.now).forEach(function (run) {
@@ -3375,16 +3373,14 @@
       var segments = [];
       run.pts.forEach(function (p, i) {
         var end = i + 1 < run.pts.length ? run.pts[i + 1][0] : run.end;
-        var mid = end > p[0] ? rowAt(row, (p[0] + end) / 2, limit, "floor") : p;
-        var level = quotaLevel(p[1]), estimated = !!mid && mid[5] === 2, last = segments[segments.length - 1];
-        if (last && last.level === level && last.estimated === estimated) last.end = end;
-        else segments.push({ start: Math.max(g.from, p[0]), end: end, level: level, estimated: estimated });
+        var level = quotaLevel(p[1]), last = segments[segments.length - 1];
+        if (last && last.level === level) last.end = end;
+        else segments.push({ start: Math.max(g.from, p[0]), end: end, level: level });
       });
       segments.forEach(function (seg) {
         if (seg.end <= g.from) return;
         var x0 = Math.round(g.x(seg.start)), x1 = Math.max(x0 + 1, Math.round(g.x(seg.end)));
-        var opacity = seg.estimated ? 0.4 : seg.level === "empty" ? 0.95 : 0.8;
-        levelRect(root, { x: x0, y: y0, width: x1 - x0, height: LANE, "fill-opacity": opacity, "shape-rendering": "crispEdges" }, seg.level, seg.estimated);
+        levelRect(root, { x: x0, y: y0, width: x1 - x0, height: LANE, "fill-opacity": seg.level === "empty" ? 0.95 : 0.8, "shape-rendering": "crispEdges" }, seg.level);
       });
     });
     hatchRect(root, g, inactive ? cursor : dataEnd(g, cursor, limit), g.to, y0, LANE);
@@ -3712,6 +3708,12 @@
   // the last entry, the history does not hold it yet, and it applies from
   // now: a new reset draws from now, an unknown one is 100% from now on.
   // points are the account's samples [t, remaining], for slidingReset.
+  // The last entry of a run of placeholders has no next one that moves it
+  // on, and is drawn as a window. Where it still looks like one, its reset
+  // one window length after it, before the next entry and with no quota
+  // used up to that entry, its segment carries true as the 5th element,
+  // for trimPace; the reset of the next entry tells whether the window
+  // started there.
   function paceSegments(resets, length, current, now, points) {
     var list = (resets || []).filter(function (r) { return Array.isArray(r) && isFinite(r[0]) && isFinite(r[1]); });
     var last = list[list.length - 1];
@@ -3721,18 +3723,22 @@
     }
     var out = [];
     if (!(length > 0)) return out;
-    var unused = unusedBetween(points);
+    var unused = unusedBetween(points), rolling = false;
     // A segment cut by an unknown reset leaves out its end, the time from
     // which the reset is unknown, as the 4th element.
     list.forEach(function (r, i) {
-      var x = r[1], next = list[i + 1];
-      if (!(x > 0) || slidingReset(r, next, length, unused)) {
+      var x = r[1], next = list[i + 1], after = rolling;
+      rolling = x > 0 && slidingReset(r, next, length, unused);
+      if (!(x > 0) || rolling) {
         var end = next ? next[0] : Infinity;
         if (end > r[0]) out.push([r[0], end, 0, false]);
         return;
       }
       var a = Math.max(r[0], x - length), b = next ? Math.min(next[0], x) : x;
-      if (b > a) out.push([a, b, x, !!next && !(next[1] > 0) && next[0] <= x]);
+      if (!(b > a)) return;
+      var segment = [a, b, x, !!next && !(next[1] > 0) && next[0] <= x];
+      if (after && next && next[1] > 0 && next[0] < x && Math.abs(x - r[0] - length) <= SLIDE_TOLERANCE && unused(r[0], next[0])) segment.push(true);
+      out.push(segment);
     });
     return out;
   }
@@ -3765,26 +3771,75 @@
 
   // Where a line of the even pace starts after its cycle began, because
   // the reset was unknown before or moved within the cycle, it extends
-  // back to the start of the cycle: the last rise of the samples by a reset
-  // (RESET_JUMP) since one window length before its reset. Segments that
-  // follow each other with resets within RESET_DRIFT count as one line, so
-  // a reset that wavers by seconds extends nothing. The extensions are
-  // [a, b, x] like the segments of paceSegments, and the line they extend
-  // stays as it is.
-  function paceExtensions(segments, points, length) {
+  // back to the start of the cycle. The start is the latest cycle boundary
+  // seen since one window length (and RESET_DRIFT) before its reset: a rise
+  // of the samples by a reset (RESET_JUMP), or a reset that came due
+  // (resets, the times of resetTimes) up to the start of the line, however
+  // little the samples rose there. A rise at the first sample of the line
+  // is its start, with no extension: without a reset that came due in the
+  // gap before it, the samples tell no earlier time. Without either, the
+  // start is one window length before the reset, at 100%. A reset moved
+  // before its time, or a rolling placeholder, never came due, so it is no
+  // boundary. Where the same line (a reset within RESET_DRIFT) was drawn
+  // before, such as a reset unknown for a while, the extension starts
+  // where it ended, so the two never run over each other; a reset that
+  // wavers by seconds extends nothing. The extensions are [a, b, x] like
+  // the segments of paceSegments; trimPace leaves out the 100% of a window
+  // that has not started where they overlap it, and a line of another
+  // reset stays as it is.
+  function paceExtensions(segments, points, length, resets) {
     var out = [];
     points = points || [];
     segments.forEach(function (s, i) {
       // A window that has not started is full: no line to extend.
       if (!(s[2] > 0)) return;
-      var prev = segments[i - 1];
-      if (prev && prev[1] === s[0] && !prev[3] && Math.abs(prev[2] - s[2]) <= RESET_DRIFT) return;
-      if (s[0] <= s[2] - length + RESET_DRIFT) return;
-      var start = null;
+      var since = s[2] - length;
+      if (s[0] <= since + RESET_DRIFT) return;
+      var start = null, due = resets || [];
+      // A rise counts at the reset that came due since the sample before
+      // it, as the line of estimateLine rises there, or else at its sample;
+      // never before the window length.
       for (var k = 1; k < points.length && points[k][0] <= s[0]; k++) {
-        if (points[k][0] >= s[2] - length - RESET_DRIFT && points[k][1] - points[k - 1][1] >= RESET_JUMP) start = points[k][0];
+        if (points[k][0] < since - RESET_DRIFT || points[k][1] - points[k - 1][1] < RESET_JUMP) continue;
+        start = points[k][0];
+        due.forEach(function (r) {
+          if (r > points[k - 1][0] && r <= points[k][0]) start = r >= since - RESET_DRIFT ? r : Math.min(since, points[k][0]);
+        });
       }
-      if (start != null && start < s[0]) out.push([start, s[0], s[2]]);
+      due.forEach(function (r) {
+        if (r >= since - RESET_DRIFT && r <= s[0] && (start == null || r > start)) start = r;
+      });
+      if (start == null) start = since;
+      for (var j = 0; j < i; j++) {
+        var p = segments[j];
+        if (p[2] > 0 && Math.abs(p[2] - s[2]) <= RESET_DRIFT && p[1] > start) start = p[1];
+      }
+      if (start < s[0]) out.push([start, s[0], s[2]]);
+    });
+    return out;
+  }
+
+  // segments of paceSegments without the 100% of a window that has not
+  // started (x = 0) where an extension (paceExtensions) runs: the
+  // extension tells that the window had started there, and the two lines
+  // would contradict each other. The last of a run of placeholders (the
+  // 5th element) is left out the same way where the extension of the line
+  // right after it runs. Other segments of a known reset stay.
+  function trimPace(segments, extensions) {
+    var out = [];
+    segments.forEach(function (s) {
+      var parts = [s];
+      extensions.forEach(function (e) {
+        if (s[2] > 0 && !(s[4] && e[1] === s[1])) return;
+        var kept = [];
+        parts.forEach(function (p) {
+          if (p[1] <= e[0] || p[0] >= e[1]) { kept.push(p); return; }
+          if (p[0] < e[0]) kept.push([p[0], e[0], p[2], false]);
+          if (p[1] > e[1]) kept.push([e[1], p[1], p[2], p[3]]);
+        });
+        parts = kept;
+      });
+      out.push.apply(out, parts);
     });
     return out;
   }
@@ -3837,11 +3892,14 @@
   // extended(t) the value of its extensions back to the cycle start, and
   // breaks are the times where either can bend or jump. A pooled row
   // combines the even pace of its accounts, each from its own resets.
+  // Where an extension replaces an account's 100% (trimPace), at(t) of
+  // the account, and so of its total, has no value.
   function rowPace(row, now) {
     var length = WINDOW_SECONDS[historyWindow];
     var parts = !length ? [] : (row.children ? counted(row) : [row]).map(function (r) {
       var segments = paceSegments(r.resets, length, r.reset, now, r.samples);
-      return { weight: row.children ? r.weight : 1, segments: segments, extensions: paceExtensions(segments, r.samples, length) };
+      var extensions = paceExtensions(segments, r.samples, length, resetTimes(r.resets, now));
+      return { weight: row.children ? r.weight : 1, segments: trimPace(segments, extensions), extensions: extensions };
     });
     var breaks = [];
     parts.forEach(function (part) {
@@ -4330,9 +4388,10 @@
 
   // The length of the stretch around t where row is estimated (rowAt, a
   // total where every account is): from point to point of the row, as
-  // long as the row is estimated halfway between two points, which it
-  // then is throughout (drawBand). A stretch longer than enough is not
-  // followed further. After the last point, the stretch ends at t.
+  // long as the row is estimated halfway between two points: between two
+  // points it is measured or estimated throughout (lineAt). A stretch
+  // longer than enough is not followed further. After the last point, the
+  // stretch ends at t.
   function estimatedSpan(row, t, limit, enough) {
     var pts = row.points, lo = 0, hi = pts.length;
     while (lo < hi) {
