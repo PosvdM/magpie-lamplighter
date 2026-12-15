@@ -836,6 +836,16 @@ const historyLead = 24 * time.Hour
 // of the quota now. The scan of the history files drops them, so that
 // they take no memory and do not count toward the bucket limit of
 // store.History.QuerySampled.
+//
+// The page's history (History, HistoryRange) also leaves out the samples
+// of quota groups the engine does not know (not in e.groups), such as
+// those of an account removed or disabled in Magpie: without the group's
+// provider, account and label the page could only name them by the
+// internal group key, and hidden_groups could not hide them. The history
+// files keep them, and the series shows again once the account returns
+// with the same auth_index. The MCP history (mcpHistoryRange) keeps
+// them, named by the group key, for get_quota_history to report as a
+// retired account or quota pool.
 func (e *Engine) History(span time.Duration, kind string) (HistoryResponse, error) {
 	return e.historyContext(context.Background(), span, kind, false, nil)
 }
@@ -863,6 +873,9 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	history := &store.History{Dir: dataDir + "/history"}
 	keep := func(record store.Record) bool {
 		if record.Kind == "s" && (withheld[record.Group] || withheldGroupKey(record.Group)) {
+			return false
+		}
+		if _, known := labels[record.Group]; record.Kind == "s" && !bounded && !known {
 			return false
 		}
 		return accept == nil || accept(record)
@@ -916,6 +929,7 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 				}
 			}
 		} else {
+			// Only the MCP history has groups the engine does not know.
 			s.Label = record.Group
 			s.SourceLabel = record.Group
 		}

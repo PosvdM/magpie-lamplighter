@@ -2672,8 +2672,8 @@ test("masking blurs the suffix of an account and leaves its service readable", (
   ctx.history = { from: new Date((now - 6 * 3600) * 1000).toISOString(), events: [], series: [
     series("claude:1:main", "Claude#rk", "Claude", "1", 40), series("claude:1:fable", "Fable#rk", "Fable", "1", 70),
     series("claude:2:main", "Claude#am", "Claude", "2", 60),
-    // A series of a group no current account has: named by its group key.
-    series("claude:9:main", "Claude#gone", "Claude", "9", 10),
+    // A series of an account the status does not list yet.
+    series("claude:9:main", "Claude#new", "Claude", "9", 10),
   ] };
   // The parts as [text, sensitive].
   const parts = (nodes) => plain(nodes.map((n) => [n.text, n.class === "account-sensitive"]));
@@ -2681,17 +2681,18 @@ test("masking blurs the suffix of an account and leaves its service readable", (
   assert.ok(secrets.includes("#rk") && secrets.includes("#am") && secrets.includes("#old"), secrets.join(" "));
   assert.ok(!secrets.includes("Claude#rk") && !secrets.includes("Fable#rk"));
   assert.ok(secrets.includes("ann.rk@example.com") && secrets.includes("claude-ann.json"));
-  // The orphan series counts as a whole, whatever it looks like.
-  assert.ok(secrets.includes("Claude#gone") && secrets.includes("claude:9:main"));
+  // So does the suffix of a series whose account the status does not list.
+  assert.ok(secrets.includes("#new") && !secrets.includes("Claude#new"), secrets.join(" "));
   assert.deepEqual(parts(ctx.maskedNodes("Claude#rk")), [["Claude", false], ["#rk", true]]);
   assert.deepEqual(parts(ctx.maskedNodes("Claude · Fable#rk")), [["Claude · Fable", false], ["#rk", true]]);
   assert.deepEqual(parts(ctx.maskedNodes("Claude#old")), [["Claude", false], ["#old", true]]);
-  assert.deepEqual(parts(ctx.maskedNodes("Claude#gone")), [["Claude#gone", true]]);
+  assert.deepEqual(parts(ctx.maskedNodes("Claude#new")), [["Claude", false], ["#new", true]]);
   assert.deepEqual(parts(ctx.maskedNodes("ann.rk@example.com")), [["ann.rk@example.com", true]]);
   assert.equal(ctx.hasSecret("Claude#rk"), true);
   assert.equal(ctx.hasSecret("Claude · Fable"), false);
   // The chart's table with the real maskedNodes: the service shows, the
-  // suffix is blurred, and the row of the gone account is blurred whole.
+  // suffix is blurred, also in the row of an account the status does not
+  // list yet.
   const rows = ctx.chartRows();
   const cells = [];
   ctx.$ = () => ({ appendChild: (tr) => cells.push(tr.children[0]) });
@@ -2700,9 +2701,10 @@ test("masking blurs the suffix of an account and leaves its service readable", (
   assert.deepEqual(byName["Claude#rk"], [["Claude", false], ["#rk", true]]);
   assert.deepEqual(byName["Claude#am"], [["Claude", false], ["#am", true]]);
   assert.deepEqual(byName["Claude · Fable#rk"], [["Claude · Fable", false], ["#rk", true]]);
-  assert.deepEqual(byName["Claude#gone"], [["Claude#gone", true]]);
+  assert.deepEqual(byName["Claude#new"], [["Claude", false], ["#new", true]]);
   // The detail heading masks the same way as the table.
-  assert.match(source, /row\.orphan \? \[el\("span", \{ class: SENSITIVE, text: row\.name \}\)\] : maskedNodes\(row\.name\)/);
+  assert.match(source, /el\("span", \{ class: "detail-name" \}, maskedNodes\(row\.name\)\.concat\(/);
+  assert.doesNotMatch(source, /orphan/);
 });
 
 test("a redraw reads the font once and sets the canvas font only when it changes", () => {
@@ -5203,8 +5205,7 @@ test("a target of an account Magpie reads only when asked is normal, and its con
   }
 });
 
-test("an account row has a refresh button for an account Magpie reads only when asked", () => {
-  const actions = [];
+test("account rows have no refresh button, and their name and weight fields line up", () => {
   const element = (tag, attrs = {}, children = []) => {
     const node = saveNode(tag.toUpperCase(), attrs);
     if (attrs.text) node.textContent = attrs.text;
@@ -5212,22 +5213,22 @@ test("an account row has a refresh button for an account Magpie reads only when 
     children.filter(Boolean).forEach(child => node.appendChild(child));
     return node;
   };
-  const ctx = context(["makeAccountSetting", "showAccountRefresh"], {
-    el: element, SENSITIVE: "account-sensitive", API: "api", translate: (key, value) => value === undefined ? key : key + ": " + value,
-    runAction: (button, path, body, success) => actions.push([path, plain(body), success]),
+  const ctx = context(["makeAccountSetting"], {
+    el: element, SENSITIVE: "account-sensitive", API: "api", translate: (key) => key,
     startAccountDrag: () => {}, saveAccountField: () => {},
   });
-  const row = ctx.makeAccountSetting({ name: "a" });
-  const refresh = row.children.at(-1);
-  assert.equal(refresh.attrs.class, "btn btn-ghost btn-sm account-refresh");
-  assert.equal(refresh.attrs.hidden, true);
-  row.account = { auth_index: "agy-cli/1", title: "Antigravity", read_when_asked: true };
-  ctx.showAccountRefresh(refresh, row.account);
-  assert.deepEqual([refresh.hidden, refresh.textContent, refresh.title], [false, "refresh", "refresh_asked"]);
-  refresh.attrs.onclick();
-  assert.deepEqual(actions, [["api/refresh", { auth_index: "agy-cli/1" }, "refreshed: Antigravity"]]);
-  ctx.showAccountRefresh(refresh, { auth_index: "codex/1" });
-  assert.equal(refresh.hidden, true);
+  const row = ctx.makeAccountSetting({ name: "a", provider: "antigravity", read_when_asked: true });
+  // The handle, the service, the account, and the name and weight fields:
+  // one grid track each, the same in every row.
+  assert.deepEqual(row.children.map((n) => n.tagName), ["SPAN", "SPAN", "DIV", "LABEL", "LABEL"]);
+  assert.equal(row.children.some((n) => n.tagName === "BUTTON"), false);
+  assert.doesNotMatch(source, /account-refresh|showAccountRefresh/);
+  const css = fs.readFileSync(path.join(__dirname, "page.css"), "utf8");
+  const columns = css.match(/\.account-setting \{[^}]*grid-template-columns: ([^;]+);/)[1];
+  assert.equal(columns, "10px 112px minmax(140px, 1fr) minmax(140px, 1fr) 148px");
+  assert.doesNotMatch(css, /account-refresh/);
+  // A single account keeps the weight field's track (visibility: hidden).
+  assert.match(css, /\.account-weight-empty \{ visibility: hidden; \}/);
 });
 
 test("a group that loses its windows drops the cached histories", () => {
