@@ -4515,7 +4515,8 @@ test("a hidden quota group has no chart rows, total or table rows, also from his
     series({ group: "antigravity:4:gemini", label: "Gemini", source_label: "Gemini", provider: "antigravity", auth_index: "4" }, 90),
     series({ group: "antigravity:4:cg", label: "Claude / GPT", source_label: "Claude / GPT", provider: "antigravity", auth_index: "4" }, 5),
     series({ group: "antigravity:5:cg", label: "Claude / GPT#b", source_label: "Claude / GPT", provider: "antigravity", auth_index: "5" }, 1),
-    // An account gone from the status whose group the history still names.
+    // An account the status does not list yet, whose group the history
+    // already names with its provider and source label.
     series({ group: "antigravity:9:cg", label: "Claude / GPT#old", source_label: "Claude / GPT", provider: "antigravity", auth_index: "9" }, 0),
     series({ group: "claude:3:claude", label: "Claude", source_label: "Claude", provider: "claude", auth_index: "3" }, 40),
   ] };
@@ -4707,6 +4708,32 @@ test("hiding the detail row while masked and remembering selects the first row s
   await settle();
   assert.equal(ctx.chartExpanded["group:antigravity|Claude / GPT"], true);
   assert.deepEqual(writes, []);
+});
+
+test("the row of an account the status does not list yet is masked in the overview and the detail", () => {
+  const { ctx, nodes, texts, find, draw } = hiddenChartContext();
+  const now = 1795280000;
+  ctx.providerList = () => [{ id: "antigravity", title: "Antigravity" }, { id: "claude", title: "Claude" }];
+  // The history names the new account's group; the status has no account
+  // for it yet.
+  ctx.history.series.push({ group: "claude:9:claude:main", label: "Claude#zz", source_label: "Claude", provider: "claude", auth_index: "9",
+    window: "five-hour", window_label: "5h", kind: "5h", points: [[now - 600, 30], [now, 30]], resets: [] });
+  ctx.restorePageState({ mask_accounts: true });
+  ctx.chartSelected = "claude:9:claude:main|five-hour";
+  draw();
+  assert.equal(ctx.chartSelected, "claude:9:claude:main|five-hour");
+  // The overview blurs its name.
+  const names = texts(nodes.chart).filter((t) => t.attrs.class === "row-name" && /#zz/.test(t.textContent));
+  assert.equal(names.length, 1);
+  assert.equal(names[0].attrs.filter, "url(#mask-blur)");
+  // The detail heading blurs the suffix, and the chart's label speaks of
+  // the account by number.
+  const head = nodes["chart-detail-head"];
+  assert.match(head.textContent, /Claude#zz · quota_5h/);
+  assert.ok(find(head, (n) => n.attrs && n.attrs.class === "account-sensitive").some((n) => n.textContent === "#zz"));
+  const detail = find(nodes["chart-detail"], (n) => n.tag === "svg")[0];
+  assert.doesNotMatch(detail.attrs["aria-label"], /#zz|Claude/);
+  assert.match(detail.attrs["aria-label"], /account_n/);
 });
 
 test("a total counts only the accounts Magpie can read, and one of accounts it cannot read has no count", () => {

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
 // knowGroups adds quota groups the engine knows, without windows, for
@@ -122,5 +124,31 @@ func TestPageHistoryLeavesOutGroupsTheEngineDoesNotKnow(t *testing.T) {
 	poll()
 	if got := accounts(); !got["1"] || !got["2"] {
 		t.Fatalf("enabled again: accounts %v", got)
+	}
+}
+
+// The page's history leaves out the samples of a quota group the engine
+// does not know, and still returns its ignition events.
+func TestPageHistoryKeepsEventsOfGroupsTheEngineDoesNotKnow(t *testing.T) {
+	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
+	e, _ := newTestEngine(t, standardHost(c), c)
+	at := c.t.Add(-30 * time.Minute).Unix()
+	if err := e.history.Append(
+		store.Record{Kind: "s", Time: at, Group: "codex:9:codex:main", Window: "five-hour", Remaining: 70, Source: "active"},
+		store.Record{Kind: "e", Time: at + 10, Group: "codex:9:codex:main", Event: "ignite", Level: "info", Message: "event"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"", "5h"} {
+		resp, err := e.History(time.Hour, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Series) != 0 {
+			t.Fatalf("%q: series %+v", kind, resp.Series)
+		}
+		if len(resp.Events) != 1 || resp.Events[0].Group != "codex:9:codex:main" || resp.Events[0].Kind != "ignite" {
+			t.Fatalf("%q: events %+v", kind, resp.Events)
+		}
 	}
 }
