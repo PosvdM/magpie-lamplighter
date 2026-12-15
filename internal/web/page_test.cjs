@@ -1413,6 +1413,132 @@ test("a reset moved within its cycle or a rolling placeholder is no cycle bounda
   assert.ok(near(pace.extended(clock(15, 0)), 100 * 267 / 300));
 });
 
+test("an extension starts where the same line was drawn before, so the two never run over each other", () => {
+  const ctx = paceRow(), L = 5 * HOUR, now = clock(14, 0);
+  const ext = (resets) => plain(ctx.paceExtensions(ctx.paceSegments(resets, L, null, now, []), [], L, ctx.resetTimes(resets, now)));
+  // Due at 15:00, unknown from 12:00 to 13:00, then 15:00 again: only the
+  // hour without a line is extended, not 10:00 to 12:00 a second time.
+  const gapped = [[clock(10, 0), clock(15, 0)], [clock(12, 0), 0], [clock(13, 0), clock(15, 0)]];
+  assert.deepEqual(ext(gapped), [[clock(12, 0), clock(13, 0), clock(15, 0)]]);
+  const row = { weight: 1, resets: gapped, samples: [[clock(10, 0), 90], [clock(13, 30), 60]], reset: clock(15, 0) };
+  const even = ctx.rowPace(row, now);
+  assert.ok(near(even.at(clock(11, 0)), 80));
+  assert.equal(even.extended(clock(11, 0)), null);
+  assert.equal(even.at(clock(12, 30)), null);
+  assert.ok(near(even.extended(clock(12, 30)), 50));
+  assert.ok(near(even.at(clock(13, 30)), 30));
+  assert.equal(even.extended(clock(13, 30)), null);
+  // Unknown twice: each extension fills its own gap.
+  const twice = [[clock(10, 0), clock(15, 0)], [clock(11, 0), 0], [clock(12, 0), clock(15, 0)], [clock(12, 30), 0], [clock(13, 0), clock(15, 0)]];
+  assert.deepEqual(ext(twice), [[clock(11, 0), clock(12, 0), clock(15, 0)], [clock(12, 30), clock(13, 0), clock(15, 0)]]);
+  // Moved to 16:00 and back to 15:00: the line of 15:00 extends back over
+  // the hour of 16:00, which stays beside it as another line.
+  const moved = [[clock(10, 0), clock(15, 0)], [clock(12, 0), clock(16, 0)], [clock(13, 0), clock(15, 0)]];
+  assert.deepEqual(ext(moved), [[clock(11, 0), clock(12, 0), clock(16, 0)], [clock(12, 0), clock(13, 0), clock(15, 0)]]);
+  const both = ctx.rowPace({ ...row, resets: moved }, now);
+  assert.ok(near(both.at(clock(12, 30)), 70));
+  assert.ok(near(both.extended(clock(12, 30)), 50));
+  assert.ok(near(both.at(clock(10, 30)), 90));
+  assert.equal(both.extended(clock(10, 30)), null);
+  // A total reads the same: the plain line where the account had one,
+  // the extension in the gap only.
+  const b = { weight: 3, resets: [[clock(9, 0), clock(14, 30)]], samples: [[clock(9, 30), 90]], reset: clock(14, 30) };
+  const total = ctx.rowPace({ children: [row, b] }, now);
+  assert.ok(near(total.at(clock(11, 0)), (80 + 3 * 70) / 4));
+  assert.equal(total.extended(clock(11, 0)), null);
+  assert.equal(total.at(clock(12, 30)), null);
+  assert.ok(near(total.extended(clock(12, 30)), (50 + 3 * 40) / 4));
+});
+
+test("an extension never crosses a reset that came due where its line begins, and a rise there is its start", () => {
+  const ctx = paceRow(), L = 5 * HOUR, now = clock(16, 0);
+  const ext = (resets, samples) => plain(ctx.paceExtensions(ctx.paceSegments(resets, L, null, now, samples), samples, L, ctx.resetTimes(resets, now)));
+  // Due at 14:00 and read at 14:00 with a reset at 18:00, four hours on,
+  // the samples rising only from 97% to 99%: the new window began at
+  // 14:00 at the earliest, so its line does not extend back to 13:00.
+  const due = [[clock(9, 0), clock(14, 0)], [clock(14, 0), clock(18, 0)]];
+  const samples = [[clock(13, 50), 97], [clock(14, 0), 99]];
+  assert.deepEqual(plain(ctx.resetTimes(due, now)), [clock(14, 0)]);
+  assert.deepEqual(ext(due, samples), []);
+  // The same where the next reset is only 5 minutes short of a window:
+  // due at 15:05 and read at 15:05 with 20:00, from 96% to 100%.
+  const short = [[clock(10, 5), clock(15, 5)], [clock(15, 5), clock(20, 0)]];
+  assert.deepEqual(ext(short, [[clock(15, 0), 96], [clock(15, 5), 100]]), []);
+  const even = ctx.rowPace({ weight: 1, resets: due, samples, reset: clock(18, 0) }, now);
+  assert.ok(near(even.at(clock(13, 30)), 10));
+  assert.equal(even.extended(clock(13, 30)), null);
+  // The reset unknown before, a rise by RESET_JUMP at the first sample of
+  // the line after a gap, and no reset that came due in the gap: the rise
+  // is the start, and the line is not counted back to 13:00.
+  const idle = [[clock(9, 0), 0], [clock(14, 0), clock(18, 0)]];
+  assert.deepEqual(ext(idle, [[clock(10, 0), 60], [clock(14, 0), 95]]), []);
+  // Without the rise, it is.
+  assert.deepEqual(ext(idle, [[clock(10, 0), 96], [clock(14, 0), 97]]), [[clock(13, 0), clock(14, 0), clock(18, 0)]]);
+});
+
+test("the last of a run of placeholders is left out where the next line extends over it", () => {
+  const ctx = paceRow(), L = 5 * HOUR, now = clock(16, 39);
+  // Rolling placeholders every 5 minutes up to 16:00:04, then 19:27 read
+  // at 16:04. The last placeholder has no next one that moves it on, and
+  // paceSegments draws it as a window from 16:00:04 to 16:04; the
+  // extension of 19:27 runs over it, so it is left out like the 100%
+  // before it.
+  const chain = (last) => {
+    const resets = [];
+    for (let m = 13 * 60; m <= 16 * 60; m += 5) resets.push([clock(0, m) + 4, clock(0, m + 300)]);
+    resets.push(last || [clock(16, 4), clock(19, 27)]);
+    const row = lateReset(resets);
+    row.reset = resets[resets.length - 1][1];
+    row.samples = resets.slice(0, -1).map((r) => [r[0], 100]).concat([[clock(16, 4), 56], [clock(16, 39), 56]]);
+    return row;
+  };
+  const idle = chain();
+  const segs = ctx.paceSegments(idle.resets, L, idle.reset, now, idle.samples);
+  assert.deepEqual(plain(segs.filter((s) => s[2] > 0)), [[clock(16, 0) + 4, clock(16, 4), clock(21, 0), false, true], [clock(16, 4), clock(19, 27), clock(19, 27), false]]);
+  const pace = ctx.rowPace(idle, now);
+  assert.equal(pace.at(clock(14, 27)), 100);
+  assert.equal(pace.at(clock(15, 59)), null);
+  assert.equal(pace.at(clock(16, 2)), null);
+  assert.ok(near(pace.extended(clock(16, 2)), 100 * (clock(19, 27) - clock(16, 2)) / L));
+  assert.ok(near(pace.at(clock(16, 4)), 100 * 203 / 300));
+  // A total reads the same.
+  const b = { weight: 3, resets: [[clock(12, 0), clock(17, 0)]], samples: [[clock(12, 0), 90]], reset: clock(17, 0) };
+  const total = ctx.rowPace({ children: [idle, b] }, now);
+  assert.equal(total.at(clock(16, 2)), null);
+  assert.ok(near(total.extended(clock(16, 2)), (100 * 205 / 300 + 3 * 100 * 58 / 300) / 4));
+  // Without an extension over it, here a new window due 21:30 read at
+  // 16:04, it stays a window.
+  const later = chain([clock(16, 4), clock(21, 30)]);
+  assert.ok(near(ctx.rowPace(later, now).at(clock(16, 2)), 100 * (clock(21, 0) - clock(16, 2)) / L));
+  // Quota used after the last placeholder: a window that started.
+  const used = chain();
+  used.samples.splice(-2, 0, [clock(16, 2), 99]);
+  assert.ok(near(ctx.rowPace(used, now).at(clock(16, 2)), 100 * (clock(21, 0) - clock(16, 2)) / L));
+  // A full window read once, with no placeholders before it, stays too.
+  const alone = lateReset([[clock(9, 0), 0], [clock(16, 0) + 4, clock(21, 0)], [clock(16, 4), clock(19, 27)]]);
+  alone.samples = [[clock(9, 0), 100], [clock(16, 0) + 4, 100], [clock(16, 4), 56]];
+  const lone = ctx.rowPace(alone, now);
+  assert.ok(near(lone.at(clock(16, 2)), 100 * (clock(21, 0) - clock(16, 2)) / L));
+  assert.ok(near(lone.extended(clock(16, 2)), 100 * (clock(19, 27) - clock(16, 2)) / L));
+  assert.equal(lone.at(clock(15, 0)), null);
+});
+
+test("a reset that came due after a gap stays the start, though the next reset tells an earlier one", () => {
+  const ctx = paceRow(), L = 5 * HOUR, now = clock(14, 30);
+  // Due at 13:00, no readings until 14:00, which gives 17:00: the reset at
+  // 13:00 is the start, though 17:00 tells 12:00, with or without a rise.
+  const gap = [[clock(8, 0), clock(13, 0)], [clock(14, 0), clock(17, 0)]];
+  for (const last of [70, 42]) {
+    const samples = [[clock(8, 0), 90], [clock(12, 50), 40], [clock(14, 0), last]];
+    assert.deepEqual(plain(ctx.paceExtensions(ctx.paceSegments(gap, L, null, now, samples), samples, L, ctx.resetTimes(gap, now))),
+      [[clock(13, 0), clock(14, 0), clock(17, 0)]]);
+    const even = ctx.rowPace({ weight: 1, resets: gap, samples, reset: clock(17, 0) }, now);
+    assert.ok(near(even.at(clock(12, 30)), 10));
+    assert.equal(even.extended(clock(12, 30)), null);
+    assert.ok(near(even.extended(clock(13, 30)), 70));
+  }
+});
+
 test("a total with a reset read late extends with its accounts, and its even pace now stays", () => {
   const ctx = paceRow(), now = clock(16, 39);
   const a = lateReset(), b = { weight: 3, resets: [[clock(12, 0), clock(17, 0)]], samples: [[clock(12, 0), 90]], reset: clock(17, 0) };
