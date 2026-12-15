@@ -961,9 +961,10 @@
   function accountAlias(index) { return translate("account_n", index + 1); }
 
   // The names that tell accounts apart: titles, emails, credential file
-  // names and group labels of the current accounts, and the labels of
-  // events and history series, which keep the names of renamed and deleted
-  // accounts; without the provider and group names they share. A name made
+  // names and group labels of the current accounts, the labels of events,
+  // which keep the names of renamed and deleted accounts, and those of
+  // history series, which can name an account the status does not list
+  // yet; without the provider and group names they share. A name made
   // of a shared name and the suffix of an account, such as "Claude#rk" or
   // "Claude / GPT#main", counts only by its suffix ("#rk"), so masking
   // blurs the suffix and leaves the service readable, as in "Claude#rk" of
@@ -974,32 +975,20 @@
     providerList().forEach(function (p) { common[p.title] = true; common[p.id] = true; });
     var accounts = (status && status.accounts) || [];
     accounts.forEach(function (a) { (a.groups || []).forEach(function (g) { common[g.source_label] = true; }); });
-    var add = function (name, whole) {
+    var add = function (name) {
       name = typeof name === "string" ? name.trim() : "";
       var at = name.indexOf("#");
-      if (!whole && at > 0 && common[name.slice(0, at)]) name = name.slice(at);
+      if (at > 0 && common[name.slice(0, at)]) name = name.slice(at);
       if (name.length >= 2 && !common[name]) found[name] = true;
     };
     accounts.forEach(function (a) {
       [a.title, a.email, a.name].forEach(function (name) { add(name); });
       (a.groups || []).forEach(function (g) { add(g.label); });
     });
-    var past = [], orphan = [];
+    var past = [];
     ((status && status.events) || []).concat((history && history.events) || []).forEach(function (ev) { past.push(ev.label); });
-    // A series of a quota group no current account has lost its metadata:
-    // the history names it by the internal group key, which identifies the
-    // account, so its names count whatever they look like.
-    var groups = {};
-    accounts.forEach(function (a) { (a.groups || []).forEach(function (g) { groups[g.key] = true; }); });
-    ((history && history.series) || []).forEach(function (s) {
-      if (groups[s.group]) {
-        if (s.label !== s.source_label) past.push(s.label);
-      } else {
-        orphan.push(s.label, s.source_label, s.group);
-      }
-    });
+    ((history && history.series) || []).forEach(function (s) { if (s.label !== s.source_label) past.push(s.label); });
     past.forEach(function (name) { add(name); });
-    orphan.forEach(function (name) { add(name, true); });
     return Object.keys(found).sort(function (a, b) { return b.length - a.length; });
   }
 
@@ -1551,21 +1540,7 @@
         el("span", { text: translate(kind === "name" ? "rename" : "weight") })
       ]), input]));
     });
-    // An account Magpie reads only when asked can be refreshed from its row
-    // too: its card does not show while all its quota groups are hidden.
-    var refresh = el("button", { type: "button", class: "btn btn-ghost btn-sm account-refresh", hidden: true, onclick: function () {
-      runAction(refresh, API + "/refresh", { auth_index: row.account.auth_index }, translate("refreshed", row.account.title));
-    } });
-    row.appendChild(refresh);
     return row;
-  }
-
-  // The refresh button of an account row shows for an account Magpie reads
-  // only when asked, and says what a refresh costs.
-  function showAccountRefresh(button, account) {
-    button.hidden = !account.read_when_asked;
-    button.textContent = translate("refresh");
-    button.title = translate("refresh_asked");
   }
 
   function renderAccountSettings() {
@@ -1592,7 +1567,6 @@
         if (masked) node.removeAttribute("title"); else node.title = node.textContent;
       });
       row.querySelector(".drag-handle").title = translate("drag_handle");
-      showAccountRefresh(row.querySelector(".account-refresh"), account);
       Array.prototype.forEach.call(row.querySelectorAll("[data-account-field]"), function (input) {
         var kind = input.getAttribute("data-account-field"), weight = kind === "weight";
         input.parentNode.firstChild.firstChild.textContent = translate(weight ? "weight" : "rename");
@@ -3101,11 +3075,9 @@
   // row too, without a value, that expands into them.
   //
   // Quota groups of hiddenGroups get no rows, so they count in no total
-  // and not in "lowest first". A series without a current account is left
-  // out too when the history still knows its provider and source label.
-  // Nor do the groups of an account whose usage Magpie withholds
-  // (usage_withheld), whose old samples the plugin leaves out of the
-  // history too.
+  // and not in "lowest first". Nor do the groups of an account whose
+  // usage Magpie withholds (usage_withheld), whose old samples the plugin
+  // leaves out of the history too.
   function chartRows() {
     var info = {}, accountOf = {}, emailOf = {}, current = [], shared = sharedGroups(status.accounts), hidden = hiddenGroups(), withheld = {}, unreadOf = {};
     status.accounts.forEach(function (a, index) {
@@ -3166,10 +3138,7 @@
         sub: meta ? meta.email : emailOf[s.auth_index] || s.auth_index || "", group: s.group, inactive: !meta && !unread, unread: unread, lastAt: lastPoint ? lastPoint[0] : null,
         points: points, floor: cycleFloor(points), samples: s.points, sampleFloor: cycleFloor(s.points), resets: resets,
         reset: meta ? meta.reset : null, weight: meta ? meta.weight : 1, last: lastPoint ? lastPoint[1] : meta ? meta.remaining : null,
-        account: account === undefined ? status.accounts.length + seq : account, seq: seq,
-        // No current account: the name, often the internal group key, is
-        // sensitive as a whole.
-        orphan: account === undefined });
+        account: account === undefined ? status.accounts.length + seq : account, seq: seq });
     });
     var lowFirst = chartSort === "low";
     var groupOrder = status.group_order || [];
@@ -3454,7 +3423,7 @@
       var room = g.labelW - nameX - 6 - countW;
       var name = f.depth ? fitName(r.sub, "", room, "", measure) : fitName(r.name, r.prefix, room, r.short, measure);
       root.appendChild(svgSensitive(svgText({ x: nameX, y: y0 + 15, "font-size": f.depth ? 12 : 13, "font-weight": f.depth ? 400 : 600,
-        fill: cssVar(f.depth ? "--text-secondary" : "--text-primary"), "class": "row-name" }, name), f.depth || r.orphan || hasSecret(f.depth ? r.sub : r.name)));
+        fill: cssVar(f.depth ? "--text-secondary" : "--text-primary"), "class": "row-name" }, name), f.depth || hasSecret(f.depth ? r.sub : r.name)));
       if (count) root.appendChild(svgText({ x: nameX + measure(name) + 6, y: y0 + 15, "font-size": 11, fill: cssVar("--text-tertiary") }, count));
       root.appendChild(svg("rect", { x: g.labelW, y: y0, width: g.plotW, height: LANE, rx: 4, fill: cssVar("--chart-lane") }));
       drawBand(root, g, r, y0, limit);
@@ -4044,7 +4013,7 @@
     pieces.forEach(function (piece) { resets = resets.concat(piece.line.resets); });
     var even = ended(row) ? { breaks: [], at: function () { return null; }, extended: function () { return null; } } : rowPace(row, g.now);
 
-    head.appendChild(el("span", { class: "detail-name" }, (row.orphan ? [el("span", { class: SENSITIVE, text: row.name })] : maskedNodes(row.name)).concat([" · " + translate(historyWindow === "5h" ? "quota_5h" : "quota_7d")])));
+    head.appendChild(el("span", { class: "detail-name" }, maskedNodes(row.name).concat([" · " + translate(historyWindow === "5h" ? "quota_5h" : "quota_7d")])));
     if (row.inactive) head.appendChild(badge("muted", translate("inactive")));
     if (row.unread) head.appendChild(badge(row.unread === "sign_in" ? "failure" : "muted", translate("unread_" + row.unread)));
     head.appendChild(el("span", { class: "muted" + (group ? "" : " " + SENSITIVE), text: group ? (counted(row).length ? translate("pooled_note", counted(row).length) : translate("pooled_unread_note", row.children.length)) : row.sub }));
@@ -4064,7 +4033,7 @@
 
     var H = 206, top = 22, bottom = 24, plotH = H - top - bottom;
     function y(v) { return top + (1 - v / 100) * plotH; }
-    var spoken = masked && (row.orphan || hasSecret(row.name)) ? accountAlias(row.account) : row.name;
+    var spoken = masked && hasSecret(row.name) ? accountAlias(row.account) : row.name;
     var root = svg("svg", { viewBox: "0 0 " + g.width + " " + H, role: "img", "aria-label": translate("detail_aria", spoken) });
     var defs = hatchPattern(root);
     var fade = svg("linearGradient", { id: "chart-fade", x1: 0, x2: 0, y1: 0, y2: 1 });
@@ -4425,7 +4394,7 @@
       (r.children || [r]).forEach(function (c) {
         var values = c.samples.filter(function (p) { return p[0] >= from; }).map(function (p) { return p[1]; });
         table.appendChild(el("tr", {}, [
-          c.orphan ? el("td", { class: SENSITIVE, text: c.name }) : el("td", {}, maskedNodes(c.name)),
+          el("td", {}, maskedNodes(c.name)),
           el("td", { class: SENSITIVE, text: c.sub }),
           el("td", { class: "num", text: pct(c.last) }),
           el("td", { class: "num", text: pct(values.length ? Math.min.apply(null, values) : null) }),

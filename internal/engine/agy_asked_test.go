@@ -1165,6 +1165,7 @@ func TestAgyHistoryQueueDropsSamplesPastRetention(t *testing.T) {
 func TestCodexSameSecondSamplesAreKept(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
 	_, e := agyHost(t, c)
+	knowGroups(e, "codex:1:codex:main")
 	at := c.t.Add(-time.Hour).Unix()
 	sample := func(source string) store.Record {
 		return store.Record{Kind: "s", Time: at, Group: "codex:1:codex:main", Window: quota.WindowFiveHour, Remaining: 80, Reset: at + 3600, Source: source}
@@ -1286,8 +1287,9 @@ func TestAgyOldStateSamplesAreIgnored(t *testing.T) {
 }
 
 // The history of agy-cli windows Lamplighter no longer shows, as of an
-// account Magpie has not read since or that is no longer loaded, is
-// still found by the window kind.
+// account Magpie has not read since, is still found by the window kind.
+// Of an account no longer loaded, whose groups the engine forgets, only
+// the MCP history has it.
 func TestAgyHistoryKindWithoutCurrentWindows(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
@@ -1301,9 +1303,12 @@ func TestAgyHistoryKindWithoutCurrentWindows(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	check := func(state string) {
+	check := func(state string, page bool) {
 		t.Helper()
 		for kind, want := range map[string][]string{"5h": {"gemini-5h", "3p-5h"}, "7d": {"gemini-weekly", "3p-weekly"}} {
+			if !page {
+				want = nil
+			}
 			resp, err := e.History(24*time.Hour, kind)
 			if err != nil {
 				t.Fatal(err)
@@ -1334,10 +1339,10 @@ func TestAgyHistoryKindWithoutCurrentWindows(t *testing.T) {
 	}
 	setKept(h, host.KeptQuota{Pin: "4", NotRead: true})
 	e.pollKept(ctx)
-	check("not read")
+	check("not read", true)
 	h.auths[0].Disabled = true
 	e.poll(ctx, e.config(), c.t, "", false)
-	check("no longer loaded")
+	check("no longer loaded", false)
 }
 
 // statusSender records, with each notification it sends, what the status
