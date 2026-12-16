@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"reflect"
 	"strings"
@@ -276,6 +277,28 @@ func TestAntigravityQuotaIsKept(t *testing.T) {
 	for _, pool := range []string{"", "Gemini 4 Argon", "Claude and GPT"} {
 		if _, ok := AntigravityPoolOf(pool); ok {
 			t.Errorf("pool %q is unknown", pool)
+		}
+	}
+}
+
+// NaN and infinite numbers are no reading: a header with one is skipped,
+// and nothing NaN reaches a window, which state.json could not store.
+func TestNonFiniteNumbersAreNoReading(t *testing.T) {
+	for _, v := range []any{"NaN", "nan", "Inf", "-Inf", "+Infinity", math.NaN(), math.Inf(1)} {
+		if f, ok := floatValue(v); ok {
+			t.Errorf("floatValue(%v) = %v, true", v, f)
+		}
+	}
+	header := http.Header{
+		"X-Codex-Primary-Used-Percent":   {"NaN"},
+		"X-Codex-Primary-Window-Minutes": {"300"},
+	}
+	if groups := codex.Headers(header, time.Now()); len(groups) != 0 {
+		t.Fatalf("NaN header read as %+v", groups)
+	}
+	for _, v := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if got := clampPercent(v); math.IsNaN(got) || got < 0 || got > 100 {
+			t.Errorf("clampPercent(%v) = %v", v, got)
 		}
 	}
 }

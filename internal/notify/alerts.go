@@ -439,9 +439,10 @@ func endedCycle(old *store.WindowState, now time.Time) *float64 {
 // the last reading of a cycle (endedCycle), only readings taken before the
 // reset time they report count: after a reset a provider may keep
 // reporting the passed reset time with the new cycle's value, which must
-// not count for the cycle that ended.
+// not count for the cycle that ended. A reading that is not a number
+// is left out: it would stay lowest, and JSON cannot store it.
 func lowerTo(ws *store.WindowState, w quota.Window, now time.Time) {
-	if !w.Reset.IsZero() && !now.Before(w.Reset) {
+	if !w.Reset.IsZero() && !now.Before(w.Reset) || math.IsNaN(w.Remaining) || math.IsInf(w.Remaining, 0) {
 		return
 	}
 	if remaining := w.Remaining; ws.Lowest == nil || remaining < *ws.Lowest {

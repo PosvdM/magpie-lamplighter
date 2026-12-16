@@ -443,8 +443,12 @@ func keptWindowOf(w keptWindow, id, label string, period time.Duration) quota.Wi
 }
 
 // remaining is 100 minus used, kept within 0–100 and rounded as the
-// providers round theirs.
+// providers round theirs. JSON gives no NaN; one would read as nothing left
+// rather than reach state.json, which cannot store it.
 func remaining(used float64) float64 {
+	if math.IsNaN(used) {
+		return 0
+	}
 	v := math.Round((100-used)*1e6) / 1e6
 	return min(max(v, 0), 100)
 }

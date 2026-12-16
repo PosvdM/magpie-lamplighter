@@ -583,7 +583,7 @@ Antigravity 的响应头里没有额度，被动数据只有 Magpie 的额度记
 
 **计划不往前提**：主循环算出一个还没到的发送时间时，把这个时刻和这个时间记在 `state.json` 中这个目标的 `plan_slot_epoch`、`plan_due_epoch`（`ignite.Schedule.Plan`）。同一个时刻里，发送时间取新算出的和记下的两者中较晚的一个，只能维持或推后，不会往前提：例如 12:05 重置、`grace_seconds` 为 60 时计划在 12:06，12:05:10 的读数里这个重置没有了（`renewElapsed` 换上的回满窗口，Magpie 暂存的满额卡，或 Codex 重置后的滑动占位），请求仍等到 12:06，不在 12:05:10 发出。记录在重启后仍有效，换到下一个时刻就不再用。自动点火只在当前时间不早于发送时间时发出，不提前。
 
-**找不到时刻**：`Due` 从当前时间往后找，范围覆盖最长的保持期：到 `HeldUntil` 那天之后再 3 天，所以很长的成功后保持期（`post_success_hold_seconds` 没有上限）也找得到它之后的第一个时刻。失败不会让目标等过下一个时刻（见“失败分类和保护”）。找不到时返回零值，表示未知（合法配置下不会出现）：不再用第二天的 `start_hour` 代替，`next_due` 和 MCP 的 `next_ignition` 为空，失败事件写“重试时间未知”（参数 `retry_unknown`，页面 `ev_retry_unknown`）。
+**找不到时刻**：`Due` 从当前时间往后找，范围覆盖最长的保持期：到 `HeldUntil` 那天之后再 3 天，所以很长的成功后保持期（`post_success_hold_seconds` 最大 86400 秒，`config.MaxIgnitionWaitSeconds`）也找得到它之后的第一个时刻。失败不会让目标等过下一个时刻（见“失败分类和保护”）。找不到时返回零值，表示未知（合法配置下不会出现）：不再用第二天的 `start_hour` 代替，`next_due` 和 MCP 的 `next_ignition` 为空，失败事件写“重试时间未知”（参数 `retry_unknown`，页面 `ev_retry_unknown`）。
 
 **一个时刻一次**：一个时刻有了成功的点火（`last_success_epoch` 不早于这个时刻，手动点火也算），这个时刻就结束，等下一个时刻。上次成功存在 `state.json` 中，所以重启后同一个时刻不重复点火。一轮点火中每个目标点完就保存一次 `state.json`（`performDue`），不等整轮结束：后面的目标确认期间进程崩溃或主循环 panic 时，前面目标的成功已经写下，重启后不会在同一个时刻再点它。
 
