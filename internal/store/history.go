@@ -275,19 +275,25 @@ func readHistoryLine(r *bufio.Reader, buf []byte) ([]byte, error) {
 	}
 }
 
-// QuerySampled 在扫描时仅保留每桶的最后一个样本，内存最多容纳 20000 个桶。
-// 文件大小和记录数量不影响此上限；超过上限时返回工具错误。
-func (h *History) QuerySampled(ctx context.Context, from, to time.Time, bucket int64, accept func(Record) bool) ([]Record, error) {
+// QuerySampled 扫描 [lead, to] 的样本：from 之前（lead 起）的样本每个系列只保留
+// 最新一条前驱，与 QueryWindow 相同；[from, to] 内仅保留每桶的最后一个样本。
+// 内存最多容纳 20000 个桶（前驱各占一个）。文件大小和记录数量不影响此上限；
+// 超过上限时返回工具错误。
+func (h *History) QuerySampled(ctx context.Context, lead, from, to time.Time, bucket int64, accept func(Record) bool) ([]Record, error) {
 	type key struct {
 		group, window string
 		bucket        int64
+		before        bool
 	}
 	kept := map[key]Record{}
-	err := h.Scan(ctx, from, to, func(record Record) error {
+	err := h.Scan(ctx, lead, to, func(record Record) error {
 		if record.Kind != "s" || accept != nil && !accept(record) {
 			return nil
 		}
-		k := key{record.Group, record.Window, record.Time / max(1, bucket)}
+		k := key{record.Group, record.Window, record.Time / max(1, bucket), false}
+		if record.Time < from.Unix() {
+			k = key{group: record.Group, window: record.Window, before: true}
+		}
 		old, exists := kept[k]
 		if !exists && len(kept) >= 20000 {
 			return ErrHistoryLimit

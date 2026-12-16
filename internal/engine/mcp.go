@@ -306,8 +306,38 @@ type quotaGroupDTO struct {
 }
 
 // listHistoryHook, nil but in tests, runs as list_quotas starts reading
-// the history, after it took the status.
-var listHistoryHook func()
+// the history, after it took the status. An error it returns stands for a
+// history that cannot be read.
+var listHistoryHook func() error
+
+// listSeriesBuckets is how many buckets list_quotas lets the series it
+// fits take, under the 20000 of store.History.QuerySampled: the rest is
+// for the bucket a series' samples can straddle and its sample before the
+// span.
+const listSeriesBuckets = 18000
+
+// fitStart returns the start of the cycle of w when its forecast fits the
+// samples of the cycle (forecastWindowContext): a window of another kind
+// than 7d (whose rate is the cycle's average) that has started, with a
+// reading that is not stale. false means the forecast needs no history.
+func fitStart(w WindowStatus, rolling bool, now time.Time, poll time.Duration) (time.Time, bool) {
+	if w.Kind == quota.KindSevenDay || w.Kind == quota.KindFiveHour && rolling || w.Reset.IsZero() {
+		return time.Time{}, false
+	}
+	period := time.Duration(w.PeriodSeconds * float64(time.Second))
+	if w.Kind == quota.KindFiveHour {
+		period = quota.FiveHours
+	}
+	seen := w.ObservedAt
+	if !w.ReadAt.IsZero() {
+		seen = w.ReadAt
+	}
+	start := w.Reset.Add(-period)
+	if period == 0 || !now.After(start) || !now.Before(w.Reset) || seen.IsZero() || now.Sub(seen) > max(15*time.Minute, 3*poll) {
+		return time.Time{}, false
+	}
+	return start, true
+}
 
 func (b *MCPBackend) list(args map[string]string) (any, error) {
 	return b.listContext(context.Background(), args)
@@ -317,29 +347,47 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 	e := b.engine
 	s := e.Status()
 	selected := selectedAccounts(s, args)
-	currentSeries := map[string]bool{}
+	// Only the forecasts of windows other than 7d read samples, those of
+	// the current cycle: the history is read from the earliest start of
+	// such a cycle, in buckets that keep the series within the limit of
+	// store.History.QuerySampled.
+	fitted := map[string]bool{}
+	var earliest time.Time
 	for _, account := range s.Accounts {
 		if _, ok := selected[account.AuthIndex]; !ok {
 			continue
 		}
 		for _, group := range account.Groups {
 			for _, window := range group.Windows {
-				currentSeries[group.Key+"|"+window.ID] = true
+				start, ok := fitStart(window, s.starts[group.Key][1], s.Now, s.Config.PollInterval())
+				if !ok || window.Kind == quota.KindFiveHour && !s.starts[group.Key][0] {
+					continue
+				}
+				fitted[group.Key+"|"+window.ID] = true
+				if earliest.IsZero() || start.Before(earliest) {
+					earliest = start
+				}
 			}
 		}
 	}
+	var historyErr error
 	if listHistoryHook != nil {
-		listHistoryHook()
-	}
-	history, historyErr := e.mcpHistoryRange(ctx, "8d", "", func(record store.Record) bool {
-		return currentSeries[record.Group+"|"+record.Window]
-	})
-	if historyErr != nil {
-		return nil, safeHistoryError(historyErr)
+		historyErr = listHistoryHook()
 	}
 	samples := map[string][][3]float64{}
-	for _, series := range history.Series {
-		samples[series.Group+"|"+series.Window] = series.Points
+	if len(fitted) > 0 && historyErr == nil {
+		span := e.now().Sub(earliest) + time.Minute
+		bucket := max(1, int64(math.Ceil(span.Seconds()*float64(len(fitted))/listSeriesBuckets)))
+		var history HistoryResponse
+		history, historyErr = e.historyContext(ctx, span, "", historyMode{bounded: true, bucket: bucket, noLead: true}, func(record store.Record) bool {
+			return fitted[record.Group+"|"+record.Window]
+		})
+		for _, series := range history.Series {
+			samples[series.Group+"|"+series.Window] = series.Points
+		}
+	}
+	if historyErr != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	targets := map[string]TargetView{}
 	for _, t := range s.Targets {
@@ -462,7 +510,15 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 			total.Remaining /= total.weight
 		}
 	}
-	return map[string]any{"as_of": describeTime(s.Now, s.Now), "model": args["model"], "certain": args["model"] == "", "routing_note": "Model requests list conservative candidate pools: Magpie's aliases, routing rules and live account selection are not visible to this plugin.", "forecast_note": "Rates are percentage points/hour. Forecasts assume unchanged consumption; null means unknown or stale. Seven-day rate is this cycle's average; five-hour rate is a recent piecewise linear fit.", "groups": groups, "accounts_without_windows": withoutWindows}, nil
+	out := map[string]any{"as_of": describeTime(s.Now, s.Now), "model": args["model"], "certain": args["model"] == "", "routing_note": "Model requests list conservative candidate pools: Magpie's aliases, routing rules and live account selection are not visible to this plugin.", "forecast_note": "Rates are percentage points/hour. Forecasts assume unchanged consumption; null means unknown or stale. Seven-day rate is this cycle's average; five-hour rate is a recent piecewise linear fit.", "groups": groups, "accounts_without_windows": withoutWindows}
+	if historyErr != nil {
+		// The current quota stands without the history; only the
+		// forecasts that fit its samples are unknown.
+		e.logf("warn", "list_quotas 读取历史失败，预测留空：%v", historyErr)
+		out["history_unavailable"] = true
+		out["forecast_note"] = out["forecast_note"].(string) + " The quota history could not be read, so rates and exhaustion estimates other than seven-day ones are null."
+	}
+	return out, nil
 }
 
 func forecastWindow(w WindowStatus, target TargetView, points [][3]float64, now time.Time, poll time.Duration) quotaWindowDTO {

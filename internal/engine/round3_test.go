@@ -415,12 +415,13 @@ func TestListQuotasReadsOneSnapshot(t *testing.T) {
 	h, e := agyHost(t, c)
 	setKept(h, agyFiveHour(read, 40, read.Add(3*time.Hour)))
 	e.pollKept(context.Background())
-	listHistoryHook = func() {
+	listHistoryHook = func() error {
 		e.mu.Lock()
 		if g := e.groups[agyGemini]; g != nil {
 			g.placeholder, g.unstarted = true, true
 		}
 		e.mu.Unlock()
+		return nil
 	}
 	t.Cleanup(func() { listHistoryHook = nil })
 	raw, _ := json.Marshal(listQuotas(t, e, c))
