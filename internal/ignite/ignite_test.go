@@ -114,6 +114,13 @@ func TestClassify(t *testing.T) {
 		{&host.Error{Code: "gateway_http_error", Message: `{"error":{"message":"rests until 2026-10-04T14:00:17Z","type":"rate_limit_error"}}`, Status: 429}, Hard},
 		{&host.Error{Code: "host_call_failed", Message: "upstream error", Status: 401}, Hard},
 		{&host.Error{Code: "host_call_failed", Message: "upstream error", Status: 502}, Transient},
+		// A server error is temporary whatever its body says.
+		{&host.Error{Code: "gateway_http_error", Message: "upstream connect error: route not found", Status: 503}, Transient},
+		{&host.Error{Code: "gateway_http_error", Message: "temporarily unsupported, try later", Status: 503}, Transient},
+		{&host.Error{Code: "gateway_http_error", Message: `{"error":{"message":"backend status 404 from pool"}}`, Status: 502}, Transient},
+		// Without a status the text decides.
+		{errors.New("upstream returned HTTP 404"), Hard},
+		{errors.New("model not found"), Hard},
 		{ErrNotConfirmed, Hard},
 		{errors.Join(ErrNoModel, errors.New("X-Magpie-Account: a's plan doesn't list x")), Hard},
 	}
@@ -321,4 +328,30 @@ func TestFailureHoldsAtMostUntilTheNextSlot(t *testing.T) {
 
 func errHard429() error {
 	return &host.Error{Code: "host_call_failed", Message: "upstream rejected", Status: 429}
+}
+
+// A post-success hold and a later retry or circuit at once hold the target
+// until the later of the two.
+func TestHeldUntilTakesTheLaterHold(t *testing.T) {
+	s := schedule()
+	ts := &store.TargetState{}
+	RecordSuccess(ts, "m", local(11, 59).Add(10*time.Second))
+	if o := s.RecordFailure(ts, local(12, 0).Add(15*time.Second), errHard429()); !o.CircuitOpened {
+		t.Fatalf("429: %+v", o)
+	}
+	s.Cfg.PostSuccessHoldSeconds = 300
+	now := local(12, 1)
+	if held := s.HeldUntil(ts, now); !held.Equal(local(17, 0)) {
+		t.Fatalf("held until %v", held.In(shanghai))
+	}
+	if due := s.Due(ts, time.Time{}, now); !due.Equal(local(17, 0).Add(3 * time.Second)) {
+		t.Fatalf("due %v", due.In(shanghai))
+	}
+	// The hold alone still counts when it ends later.
+	ts = &store.TargetState{}
+	RecordSuccess(ts, "m", local(12, 0))
+	ts.RetryAtEpoch, ts.LastFailureEpoch = epoch(local(12, 2)), epoch(local(12, 0))
+	if held := s.HeldUntil(ts, now); !held.Equal(local(12, 5)) {
+		t.Fatalf("hold %v", held.In(shanghai))
+	}
 }
