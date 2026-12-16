@@ -120,3 +120,57 @@ func TestTextFieldValues(t *testing.T) {
 		}
 	}
 }
+
+// A field name at the end of a string value, before ":" or "=", is text:
+// the quote after it closes that string, and the next string is no value
+// of it. The body still parses with every field in place.
+func TestTextKeepsAStringThatEndsInAFieldName(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`{"error":{"message":"invalid token:","code":"invalid_grant"}}`, `{"error":{"message":"invalid token:","code":"invalid_grant"}}`},
+		{`{"a":"bad password=", "b":"c"}`, `{"a":"bad password=", "b":"c"}`},
+		{`["token:","x"]`, `["token:","x"]`},
+		{`{"a":"token:","password":"hunter2"}`, `{"a":"token:","password":"…"}`},
+		{`{"e":"{\"m\":\"token:\",\"password\":\"x y\"}"}`, `{"e":"{\"m\":\"token:\",\"password\":\"…\"}"}`},
+		// A name outside a string still loses a quoted value.
+		{`password: "a b" and more`, `password: "…" and more`},
+		{`login failed, token="x,y"`, `login failed, token="…"`},
+	} {
+		got := Text(c.in)
+		if got != c.want {
+			t.Errorf("Text(%s) = %s, want %s", c.in, got, c.want)
+		}
+		if again := Text(got); again != got {
+			t.Errorf("Text(%s) = %s, not %s", got, again, got)
+		}
+		if json.Valid([]byte(c.in)) && !json.Valid([]byte(got)) {
+			t.Errorf("Text(%s) = %s, which does not parse", c.in, got)
+		}
+	}
+}
+
+// A JSON body quoted in a JSON string escapes its quotes and backslashes
+// once more. A value with an escaped quote or backslash in it is left out
+// whole, and both bodies still parse.
+func TestTextLeavesOutANestedValueWithEscapes(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`{"msg":"{\"password\":\"a\\\"secret_tail\"}"}`, `{"msg":"{\"password\":\"…\"}"}`},
+		{`{"msg":"{\"password\":\"a\\\\\",\"n\":1}"}`, `{"msg":"{\"password\":\"…\",\"n\":1}"}`},
+		{`{"msg":"{\"token\":\"a\\nb\\\\\\\"c\",\"n\":1}"}`, `{"msg":"{\"token\":\"…\",\"n\":1}"}`},
+	} {
+		got := Text(c.in)
+		if got != c.want {
+			t.Errorf("Text(%s) = %s, want %s", c.in, got, c.want)
+		}
+		if again := Text(got); again != got {
+			t.Errorf("Text(%s) = %s, not %s", got, again, got)
+		}
+		var outer struct {
+			Msg string `json:"msg"`
+		}
+		if err := json.Unmarshal([]byte(got), &outer); err != nil {
+			t.Errorf("Text(%s) = %s: %v", c.in, got, err)
+		} else if !json.Valid([]byte(outer.Msg)) {
+			t.Errorf("Text(%s) = %s, inner body %s does not parse", c.in, got, outer.Msg)
+		}
+	}
+}

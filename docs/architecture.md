@@ -825,7 +825,7 @@ Did Codex Reset 每 `poll_seconds` 秒（最少 300 秒，对齐时间边界）�
 
 - 带协议的网址（`scheme://…`）保留协议、主机和路径，去掉用户信息、查询参数和片段。
 - 邮箱（`@` 之后的域名带点）只留用户名的最后两个字符，如 `***rk`，引号去掉，不显示域名和用户名长度（`redact.Email`，MCP 的账号标识和 `shortReason` 用同一写法）。`claude-sonnet-4@20250514` 这类 `@` 后没有点的模型名不算邮箱。
-- `Bearer`、`Basic` 之后的凭证，`eyJ` 开头的 JWT，名为 `access_token`、`refresh_token`、`id_token`、`client_secret`、`api_key`（`api-key`、`apikey`）、`private_key`、`password`、`secret`、`token` 的字段的值，以及 32 个字符以上的连续 base64url 或十六进制字符，换成 `…`。字段的值带引号时（包括 JSON 正文被引在字符串中时转义的 `\"`，以及其中的反斜杠转义）整个字符串换成 `…`，引号保留；双引号字段名之后不带引号的值（如数字）换成带同样引号的 `"…"`，`null`、`true`、`false` 不变；值是对象或数组时不处理这个字段，交给其中各字段的规则。
+- `Bearer`、`Basic` 之后的凭证，`eyJ` 开头的 JWT，名为 `access_token`、`refresh_token`、`id_token`、`client_secret`、`api_key`（`api-key`、`apikey`）、`private_key`、`password`、`secret`、`token` 的字段的值，以及 32 个字符以上的连续 base64url 或十六进制字符，换成 `…`。字段的值带引号时（包括 JSON 正文被引在字符串中时转义的 `\"`，以及其中的反斜杠转义）整个字符串换成 `…`，引号保留；双引号字段名之后不带引号的值（如数字）换成带同样引号的 `"…"`，`null`、`true`、`false` 不变；值是对象或数组时不处理这个字段，交给其中各字段的规则。字段名不在引号中、之后的“带引号的值”只有 JSON 分隔符（空白、`,`、`:`、括号）且紧接着另一段文字时，如 `"invalid token:","code"`，字段名在一个字符串的末尾，这个引号是该字符串的结束引号，这一处不处理。
 - 其余文字不变，包括换行和 JSON 的引号，所以脱敏后的 JSON 错误正文仍能解析；处理过的文字再处理一次结果不变。
 
 出口：

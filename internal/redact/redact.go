@@ -35,8 +35,18 @@ var (
 	// word, which does not start with "{" or "[" (an object or an array is
 	// left to the rules for its own fields); or a quote that is not closed,
 	// as in a body cut off, with the word after it.
+	//
+	// A string in escaped double quotes is a string of a JSON body quoted
+	// in a string, so its escapes are escaped once more: \\\" and \\\\ are
+	// an escaped quote and backslash of the inner body, \\ before another
+	// character any other escape of it, and \ before a character other than
+	// a quote or backslash an escape of the outer string. \" alone ends it.
 	fieldPattern = regexp.MustCompile(`(?i)\b(access_token|refresh_token|id_token|client_secret|api[_-]?key|private_key|password|secret|token)((?:\\?["'])?\s*[:=]\s*)` +
-		`(?:\\"((?:[^\\]|\\[^"])*)\\"|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s"'&,;}\]{\[\\][^\s"'&,;}\]\\]*)|(\\?["'])[^\s"'&,;}\]\\]+)`)
+		`(?:\\"((?:[^\\]|\\\\\\["\\]|\\\\[^"\\]|\\[^"\\])*)\\"|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s"'&,;}\]{\[\\][^\s"'&,;}\]\\]*)|(\\?["'])[^\s"'&,;}\]\\]+)`)
+	// separators is the text between two strings of a JSON body: what a
+	// quoted value holds when its first quote closes the string the name
+	// is in.
+	separators = regexp.MustCompile(`^[\s,:{}\[\]]*$`)
 	// jsonLiteral is a bare value that is no credential.
 	jsonLiteral = regexp.MustCompile(`^(?i:null|true|false)$`)
 	// longPattern is a run of 32 or more base64url or hex characters, as
@@ -68,22 +78,53 @@ func Text(s string) string {
 	s = emailPattern.ReplaceAllStringFunc(s, Email)
 	s = schemePattern.ReplaceAllString(s, "${1}${2}"+Omitted)
 	s = jwtPattern.ReplaceAllString(s, Omitted)
-	s = fieldPattern.ReplaceAllStringFunc(s, field)
+	s = fields(s)
 	s = longPattern.ReplaceAllString(s, Omitted)
 	return s
 }
 
-// field is the match m of fieldPattern with its value left out. A quoted
-// value keeps its quotes. A bare value after a name in double quotes, as a
-// number in a JSON body, becomes a string in the same quotes, so that the
-// body still parses; null, true and false stay.
-func field(m string) string {
-	sub := fieldPattern.FindStringSubmatchIndex(m)
-	if sub == nil {
-		return m
+// fields is s with the value of each match of fieldPattern left out
+// (field).
+func fields(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, sub := range fieldPattern.FindAllStringSubmatchIndex(s, -1) {
+		start, end := sub[0], sub[1]
+		for i := range sub {
+			if sub[i] >= 0 {
+				sub[i] -= start
+			}
+		}
+		b.WriteString(s[last:start])
+		b.WriteString(field(s[start:end], sub, s[end:]))
+		last = end
 	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// field is the match m of fieldPattern, with the submatch indexes sub
+// within m, with its value left out; rest is the text after m. A quoted
+// value keeps its quotes. A bare value after a name in double quotes, as
+// a number in a JSON body, becomes a string in the same quotes, so that
+// the body still parses; null, true and false stay.
+//
+// A name that closes no quote may end a string, as in "invalid token:".
+// The quote after it then closes that string, and what looks like a
+// quoted value is the text between that string and the next, which
+// starts right after the match. Such a match, a quoted value of only JSON
+// separators followed by more than a space or a punctuation mark, stays
+// as it is.
+func field(m string, sub []int, rest string) string {
 	head := m[:sub[5]]
 	sep := m[sub[4]:sub[5]]
+	if !strings.ContainsAny(sep[:1], `"'\`) && rest != "" && !strings.ContainsAny(rest[:1], " \t\r\n,;:.!?)}]&>") {
+		for i := 6; i <= 10; i += 2 {
+			if sub[i] >= 0 && separators.MatchString(m[sub[i]:sub[i+1]]) {
+				return m
+			}
+		}
+	}
 	switch {
 	case sub[6] >= 0:
 		return head + `\"` + Omitted + `\"`
