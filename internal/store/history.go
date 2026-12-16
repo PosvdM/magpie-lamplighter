@@ -122,32 +122,40 @@ func endLine(file *os.File) error {
 }
 
 // MergeRepeatedSamples leaves out of records, sorted oldest first, each
-// sample of a group merge accepts with the same time (to the second),
-// remaining, reset and source as the sample before it of the same window.
-// Such a sample tells nothing new: the samples of an account Magpie reads
-// only when asked are timed by Magpie's reading, and a restart may write
-// the same reading again. Other samples and events are kept as they are,
-// and records is returned itself when nothing is left out.
+// sample of a group merge accepts that the next sample of the same window
+// repeats: the same time (to the second), remaining and reset, whatever
+// the source. Such a sample tells nothing new: the samples of an account
+// Magpie reads only when asked are timed by Magpie's reading, and a
+// restart may write the same reading again. The later sample stays, with
+// its source: a reading written as passive by an earlier version shows as
+// active once written again. Other samples and events are kept as they
+// are, and records is returned itself when nothing is left out.
 func MergeRepeatedSamples(records []Record, merge func(group string) bool) []Record {
-	last := map[string]Record{}
-	var out []Record
+	last := map[string]int{}
+	var drop map[int]bool
 	for i, r := range records {
-		if r.Kind == "s" && merge(r.Group) {
-			key := r.Group + "|" + r.Window
-			if prev, ok := last[key]; ok && prev.Time == r.Time && prev.Remaining == r.Remaining && prev.Reset == r.Reset && prev.Source == r.Source {
-				if out == nil {
-					out = append(make([]Record, 0, len(records)-1), records[:i]...)
-				}
-				continue
-			}
-			last[key] = r
+		if r.Kind != "s" || !merge(r.Group) {
+			continue
 		}
-		if out != nil {
+		key := r.Group + "|" + r.Window
+		if j, ok := last[key]; ok {
+			if prev := records[j]; prev.Time == r.Time && prev.Remaining == r.Remaining && prev.Reset == r.Reset {
+				if drop == nil {
+					drop = map[int]bool{}
+				}
+				drop[j] = true
+			}
+		}
+		last[key] = i
+	}
+	if drop == nil {
+		return records
+	}
+	out := make([]Record, 0, len(records)-len(drop))
+	for i, r := range records {
+		if !drop[i] {
 			out = append(out, r)
 		}
-	}
-	if out == nil {
-		return records
 	}
 	return out
 }

@@ -298,7 +298,7 @@
       notify_off: "未设置 Bark 推送地址或 Webhook 地址，通知已关闭。",
       notify_error: "Webhook 设置无效，未启用：{0}",
       remaining_aria: "{0} {1} 剩余",
-      source_passive: "被动", source_active: "主动", updated: "更新于 {0}", read_at: "Magpie 读取于 {0}",
+      source_passive: "被动", source_active: "主动", read_by_magpie: "Magpie 读取于 {0}", queried_by_lamplighter: "Lamplighter 查询于 {0}", read_passive: "读取于 {0}",
       no_accounts: "没有可监控的 {0} 账号。",
       first_query: "启动约 5 秒后开始第一次查询。",
       refresh: "刷新", refreshed: "已刷新 {0}",
@@ -507,7 +507,7 @@
       notify_off: "No Bark push URL or webhook URL is set, so notifications are off.",
       notify_error: "The webhook settings are invalid, so the webhook is off: {0}",
       remaining_aria: "{0} {1} remaining",
-      source_passive: "passive", source_active: "active", updated: "updated {0}", read_at: "read by Magpie {0}",
+      source_passive: "passive", source_active: "active", read_by_magpie: "read by Magpie {0}", queried_by_lamplighter: "queried by Lamplighter {0}", read_passive: "read {0}",
       no_accounts: "No {0} accounts to monitor.",
       first_query: "The first query runs about 5 seconds after the start.",
       refresh: "Refresh", refreshed: "Refreshed {0}",
@@ -1339,22 +1339,23 @@
     ]);
   }
 
-  // The foot of a group tells when its windows were read. The reading of
-  // an account Magpie reads only when asked (read_when_asked) can be much
-  // older than when the plugin took it, so its foot gives the time Magpie
-  // read it (read_at).
+  // The foot of a group tells, for its latest reading, its source and who
+  // read it when. A reading that comes from Magpie gives the time Magpie
+  // read it (read_at), which can be much older than when the plugin took
+  // it (observed_at); a reading without it gives observed_at. The label
+  // and the time are of the same window.
   function freshness(group) {
-    var latest = null, source = "", read = null;
+    var latest = null, pick = null;
     (group.windows || []).forEach(function (w) {
-      var t = parseTime(w.observed_at), r = parseTime(w.read_at);
-      if (t && (!latest || t > latest)) { latest = t; source = w.source; }
-      if (r && (!read || r > read)) read = r;
+      var t = parseTime(w.read_at) || parseTime(w.observed_at);
+      if (t && (!latest || t > latest)) { latest = t; pick = w; }
     });
-    if (read) return el("div", { class: "group-foot" }, [el("span", { title: fmtDateTime(read), text: translate("read_at", fmtAgo(read)) })]);
-    if (!latest) return null;
+    if (!pick) return null;
+    var passive = pick.source === "passive", ago = fmtAgo(latest);
+    var text = pick.read_at ? translate("read_by_magpie", ago) : passive ? translate("read_passive", ago) : translate("queried_by_lamplighter", ago);
     return el("div", { class: "group-foot" }, [
-      el("span", { class: "source source-" + source, text: source === "passive" ? translate("source_passive") : translate("source_active") }),
-      el("span", { text: translate("updated", fmtAgo(latest)) })
+      el("span", { class: "source source-" + (passive ? "passive" : "active"), text: passive ? translate("source_passive") : translate("source_active") }),
+      el("span", { title: fmtDateTime(latest), text: text })
     ]);
   }
 
@@ -4797,7 +4798,9 @@
   // The status shows a reading the drawn chart lacks: an active query after
   // the last sample of its window, or a remaining that differs from it.
   // Passive readings that repeat the value are not written to the history,
-  // so they do not count.
+  // so they do not count. Nor does a reading from Magpie (read_at) that
+  // repeats the value: an account Magpie reads only when asked has its
+  // samples timed by Magpie's reading, before the plugin took it.
   function historyBehind() {
     var last = {};
     history.series.forEach(function (s) { if (s.points && s.points.length) last[s.group + "|" + s.window] = s.points[s.points.length - 1]; });
@@ -4812,7 +4815,7 @@
           if (w.kind !== historyWindow || !seen) return false;
           var t = seen.getTime() / 1000, p = last[g.key + "|" + w.id];
           if (!p) return t > loaded;
-          return t >= p[0] + 1 && (w.source === "active" || w.remaining !== p[1]);
+          return t >= p[0] + 1 && (w.source === "active" && !w.read_at || w.remaining !== p[1]);
         });
       });
     });

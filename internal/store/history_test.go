@@ -72,16 +72,16 @@ func TestMergeRepeatedSamples(t *testing.T) {
 		s(100, "b", "5h", 40, 500),
 		event,
 		event,
-		s(100, "a", "5h", 40, 500), // repeat of the first
+		s(100, "a", "5h", 40, 500), // repeat of the first, which it replaces
 		s(100, "a", "7d", 40, 500),
 		s(100, "a", "5h", 30, 500),         // another value in the same second
-		active(s(100, "a", "5h", 30, 500)), // another source
+		active(s(100, "a", "5h", 30, 500)), // another source: replaces the one before
 		s(160, "a", "5h", 30, 500),         // same value, another time
-		s(160, "a", "5h", 30, 500),         // repeat
+		s(160, "a", "5h", 30, 500),         // repeat, which replaces the one before
 		s(160, "other", "5h", 30, 500),
 		s(160, "other", "5h", 30, 500), // a group merge does not accept
 	}
-	want := []Record{in[0], in[1], event, event, in[5], in[6], in[7], in[8], in[10], in[11]}
+	want := []Record{in[1], event, event, in[4], in[5], in[7], in[9], in[10], in[11]}
 	if got := MergeRepeatedSamples(in, merge); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v", got)
 	}
@@ -89,7 +89,7 @@ func TestMergeRepeatedSamples(t *testing.T) {
 		t.Fatal("the input was changed")
 	}
 	// Nothing to leave out: the records themselves, not a copy.
-	if got := MergeRepeatedSamples(in[5:9], merge); &got[0] != &in[5] || len(got) != 4 {
+	if got := MergeRepeatedSamples(in[4:7], merge); &got[0] != &in[4] || len(got) != 3 {
 		t.Fatal("copied without a sample to leave out")
 	}
 	if got := MergeRepeatedSamples(in, func(string) bool { return false }); &got[0] != &in[0] || len(got) != len(in) {

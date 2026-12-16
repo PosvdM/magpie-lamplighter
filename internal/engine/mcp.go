@@ -257,9 +257,9 @@ type quotaWindowDTO struct {
 	BeforeReset *bool      `json:"exhausts_before_reset"`
 	Pace        any        `json:"seven_day_pace,omitempty"`
 	Updated     *modelTime `json:"updated"`
-	// ReadAt is when Magpie read the window of an account it reads only
-	// when asked (WindowStatus ReadAt); updated, age_seconds and stale
-	// then go by it.
+	// ReadAt is when Magpie read the window, for a reading that comes from
+	// Magpie (WindowStatus ReadAt); updated, age_seconds and stale then go
+	// by it.
 	ReadAt     *modelTime `json:"read_at,omitempty"`
 	AgeSeconds int64      `json:"age_seconds"`
 	Stale      bool       `json:"stale"`
@@ -471,8 +471,8 @@ func forecastWindowContext(ctx context.Context, w WindowStatus, target TargetVie
 	}
 	seen := w.ObservedAt
 	if !w.ReadAt.IsZero() {
-		// Magpie's reading of an account it reads only when asked can be
-		// hours older than when it was applied.
+		// A reading that comes from Magpie can be hours older than when
+		// it was applied.
 		seen = w.ReadAt
 	}
 	age := max(int64(0), int64(now.Sub(seen).Seconds()))

@@ -277,6 +277,13 @@ type KeptRefreshState struct {
 	// Unreadable is set while Magpie's card of the account says that its
 	// last attempt to read the account failed.
 	Unreadable bool `json:"unreadable,omitempty"`
+	// Refreshed is when Magpie read the card that the last refresh
+	// Lamplighter asked for brought, newer than the reading applied before
+	// it. A reading of the account with this time is shown as active,
+	// also when it is applied again after a restart; Magpie's later
+	// readings are passive again. See shownSource in
+	// internal/engine/poll.go.
+	Refreshed time.Time `json:"refreshed,omitzero"`
 }
 
 // KeptRefreshFor returns the refresh state of authIndex, creating it when

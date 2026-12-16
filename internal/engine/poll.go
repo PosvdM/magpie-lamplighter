@@ -78,7 +78,11 @@ func (c *Cred) askedOnly() bool {
 // WindowView is a quota window with its origin.
 type WindowView struct {
 	quota.Window
+	// Source is how applyGroups processed the reading; Shown, see
+	// shownSource, is the source the status, the history and the MCP
+	// tools give for it, empty for Source.
 	Source quota.Source
+	Shown  quota.Source
 	// ObservedAt is when the reading was applied.
 	ObservedAt time.Time
 	// ReadAt is when the provider produced the reading; see applyGroups.
@@ -89,6 +93,15 @@ type WindowView struct {
 	// Magpie's. Such a window has the reset that passed in Elapsed, as
 	// has one Magpie gives renewed (quota.Window Elapsed).
 	MagpieReadAt time.Time
+}
+
+// shown is the source the status, the history and the MCP tools give for
+// w (WindowView Shown).
+func (w WindowView) shown() quota.Source {
+	if w.Shown != "" {
+		return w.Shown
+	}
+	return w.Source
 }
 
 // GroupView is the current state of one quota group.
@@ -1448,7 +1461,14 @@ func (e *Engine) applyKeptQuota(ctx context.Context, cred *Cred, k host.KeptQuot
 			delete(e.keptHeld, k.Pin)
 		}
 	}
+	newer := k.ReadAt.After(e.keptAt[k.Pin])
 	e.keptAt[k.Pin] = k.ReadAt
+	if keptOnly && newer && !cred.askedOnly() && e.keptRefreshing == k.Pin && e.state != nil {
+		// The new reading a refresh Lamplighter asked for brought, before
+		// it is applied (shownSource).
+		e.state.KeptRefreshFor(k.Pin).Refreshed = k.ReadAt
+		e.dirty = true
+	}
 	if keptOnly {
 		// Also for the confirmation of a manual ignition: the reading is
 		// not applied again (keptAt), so this is the only time it counts.
@@ -1969,8 +1989,18 @@ func (e *Engine) requestRefresh(renew context.Context, pin string) refreshResult
 // settleRefresh applies r, a refresh of cred, and returns the refresh's
 // error as refreshKept gives it; before is the time of the account's
 // reading applied before the refresh.
+//
+// A refresh Magpie answered without an error of an account Magpie reads
+// on its own (Claude) marks the account (keptRefreshing) while its card is
+// applied: the card's reading, when newer than the one applied before, is
+// the one the refresh brought (applyKeptQuota, shownSource). A refresh
+// that brought no new reading marks none.
 func (e *Engine) settleRefresh(ctx context.Context, cred *Cred, before time.Time, r refreshResult) error {
 	refreshErr := r.err
+	if r.err == nil && cred.keptOnly() && !cred.askedOnly() {
+		e.keptRefreshing = cred.AuthIndex
+		defer func() { e.keptRefreshing = "" }()
+	}
 	var readAt time.Time
 	var err error
 	if r.answered {
@@ -2410,6 +2440,7 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 					view.MagpieReadAt = at
 				}
 			}
+			view.Shown = e.shownSource(cred, source, origin, view.MagpieReadAt)
 			replaced := false
 			for i := range group.Windows {
 				if group.Windows[i].ID == w.ID {
@@ -2467,6 +2498,38 @@ func (e *Engine) applyGroupsFrom(ctx context.Context, cfg config.Config, cred *C
 		}
 	}
 	e.dirty = true
+}
+
+// shownSource is the source the status, the history and the MCP tools
+// give for a reading of cred that applyGroupsFrom applies with source
+// from origin; magpieRead is when Magpie read it (WindowView
+// MagpieReadAt). It differs from source only for a reading of Magpie's
+// kept quota of an account whose quota comes only from Magpie, which
+// applyGroupsFrom processes as passive data:
+//
+//   - Magpie reads an account it reads only when asked (agy-cli) only to
+//     read it, never from the requests it serves: its readings are active.
+//   - A Claude reading is active when Magpie read it for the last refresh
+//     Lamplighter asked for (store.KeptRefreshState Refreshed): the
+//     scheduled refresh, a refresh on the page and refresh_quotas. Magpie
+//     takes its other readings from Claude Code's replies, or runs
+//     /usage on its own, which Lamplighter cannot tell apart: they are
+//     passive.
+//
+// The caller holds mu.
+func (e *Engine) shownSource(cred *Cred, source quota.Source, origin readingOrigin, magpieRead time.Time) quota.Source {
+	if origin != fromMagpie || !cred.keptOnly() {
+		return source
+	}
+	if cred.askedOnly() {
+		return quota.SourceActive
+	}
+	if e.state != nil {
+		if r := e.state.KeptRefresh[cred.AuthIndex]; r != nil && !r.Refreshed.IsZero() && r.Refreshed.Equal(magpieRead) {
+			return quota.SourceActive
+		}
+	}
+	return source
 }
 
 // groupsAppliedHook, when set by a test, runs in applyGroupsFrom right
@@ -2573,11 +2636,13 @@ func windowOrder(w quota.Window) int {
 	return 3
 }
 
-// recordSamples writes history samples. Active samples are always written.
-// Passive samples are written when the value changes, at most once per
-// minute per window; a newer value inside that minute waits in pendingSamp.
-// The samples of a group of an account Magpie reads only when asked
-// (asked) are written by recordAskedSamples instead.
+// recordSamples writes history samples of the windows of group that a
+// reading with source has just updated, each with the source shown for it
+// (WindowView Shown). Active samples are always written. Passive samples
+// are written when the value changes, at most once per minute per window;
+// a newer value inside that minute waits in pendingSamp. The samples of a
+// group of an account Magpie reads only when asked (asked) are written by
+// recordAskedSamples instead.
 func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.Time, asked bool) {
 	if asked {
 		e.recordAskedSamples(group, source, now)
@@ -2589,19 +2654,20 @@ func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.T
 			continue
 		}
 		key := group.Key + "|" + w.ID
+		shown := w.shown()
 		record := store.Record{
 			Kind:      "s",
 			Time:      now.Unix(),
 			Group:     group.Key,
 			Window:    w.ID,
 			Remaining: w.Remaining,
-			Source:    string(source),
+			Source:    string(shown),
 		}
 		if !w.Reset.IsZero() {
 			record.Reset = w.Reset.Unix()
 		}
 		last, seen := e.lastSample[key]
-		if source == quota.SourcePassive && seen {
+		if shown == quota.SourcePassive && seen {
 			unchanged := last.remaining == record.Remaining && absInt64(last.reset-record.Reset) <= 10
 			if unchanged {
 				delete(e.pendingSamp, key)
@@ -2676,7 +2742,7 @@ func (e *Engine) recordAskedSamples(group *GroupView, source quota.Source, now t
 			e.askedLast = map[string]time.Time{}
 		}
 		e.askedLast[key] = at
-		record := store.Record{Kind: "s", Time: at.Unix(), Group: group.Key, Window: w.ID, Remaining: w.Remaining, Source: string(source)}
+		record := store.Record{Kind: "s", Time: at.Unix(), Group: group.Key, Window: w.ID, Remaining: w.Remaining, Source: string(w.shown())}
 		if !w.Reset.IsZero() {
 			record.Reset = w.Reset.Unix()
 		}
