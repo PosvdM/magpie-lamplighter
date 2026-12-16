@@ -1352,7 +1352,7 @@
     });
     if (!pick) return null;
     var passive = pick.source === "passive", ago = fmtAgo(latest);
-    var text = pick.read_at ? translate("read_by_magpie", ago) : passive ? translate("read_passive", ago) : translate("queried_by_lamplighter", ago);
+    var text = parseTime(pick.read_at) ? translate("read_by_magpie", ago) : passive ? translate("read_passive", ago) : translate("queried_by_lamplighter", ago);
     return el("div", { class: "group-foot" }, [
       el("span", { class: "source source-" + (passive ? "passive" : "active"), text: passive ? translate("source_passive") : translate("source_active") }),
       el("span", { title: fmtDateTime(latest), text: text })
@@ -4815,7 +4815,7 @@
           if (w.kind !== historyWindow || !seen) return false;
           var t = seen.getTime() / 1000, p = last[g.key + "|" + w.id];
           if (!p) return t > loaded;
-          return t >= p[0] + 1 && (w.source === "active" && !w.read_at || w.remaining !== p[1]);
+          return t >= p[0] + 1 && (w.source === "active" && !parseTime(w.read_at) || w.remaining !== p[1]);
         });
       });
     });

@@ -2,10 +2,13 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
+	"github.com/PosvdM/magpie-lamplighter/internal/providers"
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
@@ -274,5 +277,106 @@ func TestAgyPassiveSampleWrittenAgainShowsActive(t *testing.T) {
 	}
 	if p, _ := lastPoint(t, e, agyGemini, "gemini-5h"); p[2] != 0 {
 		t.Fatalf("point %v", p)
+	}
+}
+
+// The status JSON of a Codex window from an active query has no read_at,
+// and a window without a reset no reset: the page tells a reading from
+// Magpie by read_at.
+func TestStatusJSONLeavesOutUnknownTimes(t *testing.T) {
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
+	h := standardHost(c)
+	h.http = func(req httpRequest) httpResponse {
+		if req.URL != providers.CodexUsageURL {
+			return httpResponse{StatusCode: 404}
+		}
+		body := `{"rate_limit":{"primary_window":{"used_percent":40,"limit_window_seconds":18000,"reset_at":` +
+			strconv.FormatInt(c.t.Add(3*time.Hour).Unix(), 10) + `},"secondary_window":{"used_percent":0,"limit_window_seconds":604800}}}`
+		return httpResponse{StatusCode: 200, Body: []byte(body)}
+	}
+	e, _ := newTestEngine(t, h, c)
+	e.poll(context.Background(), e.config(), c.t, "", false)
+	five, week := statusWindow(e, "1", quota.WindowFiveHour), statusWindow(e, "1", quota.WindowSevenDay)
+	if five.Source != "active" || five.Reset.IsZero() || week.ID == "" || !week.Reset.IsZero() {
+		t.Fatalf("5-hour window %+v, 7-day window %+v", five, week)
+	}
+	for _, w := range []WindowStatus{five, week} {
+		raw, err := json.Marshal(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields["read_at"]; ok {
+			t.Fatalf("window %s has read_at: %s", w.ID, raw)
+		}
+		if _, ok := fields["reset"]; ok == w.Reset.IsZero() {
+			t.Fatalf("window %s: %s", w.ID, raw)
+		}
+	}
+}
+
+// A refresh's card newer than the reading applied before it is active
+// even when it repeats the remaining of the last passive sample: the
+// history gets an active sample for it.
+func TestRefreshedClaudeCardWithTheSameValueWritesAnActiveSample(t *testing.T) {
+	e, h, renew, c := newRenewEngine(t)
+	cards := &cardHost{renewHost: renew}
+	e.host = cards
+	c.add(time.Minute)
+	h.kept = []host.KeptQuota{keptClaude("3", c.t.Add(-10*time.Second), 70)}
+	e.pollKept(context.Background())
+	first, ok := lastPoint(t, e, claudeMain, quota.WindowFiveHour)
+	if !ok || first[1] != 70 || first[2] != 1 {
+		t.Fatalf("passive point %v", first)
+	}
+
+	c.add(time.Minute)
+	read := c.t.Add(-10 * time.Second)
+	card := keptClaude("3", read, 70)
+	card.Groups[0].Windows[0].Reset = h.kept[0].Groups[0].Windows[0].Reset
+	cards.card = card
+	if err := manualRefresh(e, "3"); err != nil {
+		t.Fatal(err)
+	}
+	if w := claudeWindow(e); w.Source != "active" || !w.ReadAt.Equal(read) {
+		t.Fatalf("refreshed: %+v", w)
+	}
+	if p, ok := lastPoint(t, e, claudeMain, quota.WindowFiveHour); !ok || p[0] <= first[0] || p[1] != 70 || p[2] != 0 {
+		t.Fatalf("history point %v after %v", p, first)
+	}
+}
+
+// When the time of the account's last kept reading is forgotten while its
+// refresh is in progress, as loadCreds forgets it for an account switched
+// off and on again, the card read after the refresh is applied again, but
+// it is not the refresh's: it is no newer than the reading applied before
+// the refresh.
+func TestRefreshFindingTheOldCardAfterTheAccountReturnedRecordsNothing(t *testing.T) {
+	e, h, _, c := newRenewEngine(t)
+	ctx := context.Background()
+	c.add(time.Minute)
+	old := keptClaude("3", c.t.Add(-10*time.Second), 70)
+	h.kept = []host.KeptQuota{old}
+	e.pollKept(ctx)
+	before := e.keptAt["3"]
+	if !before.Equal(old.ReadAt) {
+		t.Fatalf("kept reading at %s", before)
+	}
+
+	c.add(time.Minute)
+	delete(e.keptAt, "3")
+	delete(e.keptGood, "3")
+	err := e.settleRefresh(ctx, e.creds["3"], before, refreshResult{sent: true, kept: []host.KeptQuota{old}})
+	if err == nil {
+		t.Fatal("finding the old card succeeded")
+	}
+	if got := e.state.KeptRefreshFor("3").Refreshed; !got.IsZero() {
+		t.Fatalf("the old card recorded as refreshed at %s", got)
+	}
+	if w := claudeWindow(e); w.Source != "passive" {
+		t.Fatalf("old card: %+v", w)
 	}
 }

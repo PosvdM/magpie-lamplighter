@@ -335,10 +335,11 @@ type WindowStatus struct {
 	Label string `json:"label"`
 	Short string `json:"short"`
 	// Kind is "5h", "7d" or empty for a window of another length.
-	Kind          string    `json:"kind,omitempty"`
-	PeriodSeconds float64   `json:"period_seconds,omitempty"`
-	Remaining     float64   `json:"remaining"`
-	Reset         time.Time `json:"reset,omitempty"`
+	Kind          string  `json:"kind,omitempty"`
+	PeriodSeconds float64 `json:"period_seconds,omitempty"`
+	Remaining     float64 `json:"remaining"`
+	// Reset is left out when the window's reset is not known.
+	Reset time.Time `json:"reset,omitzero"`
 	// Source is "active" or "passive", the source shown for the reading
 	// (WindowView Shown).
 	Source     string    `json:"source"`
@@ -347,8 +348,8 @@ type WindowStatus struct {
 	// kept quota (WindowView MagpieReadAt) and for each window of an
 	// account Magpie reads only when asked (AccountStatus ReadWhenAsked).
 	// Such a reading can be much older than when it was applied
-	// (ObservedAt).
-	ReadAt time.Time `json:"read_at,omitempty"`
+	// (ObservedAt). It is left out for any other reading.
+	ReadAt time.Time `json:"read_at,omitzero"`
 }
 
 // GroupStatus is one quota group on the status page.

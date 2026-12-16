@@ -5202,9 +5202,9 @@ test("an agy-cli account Magpie reads only when asked shows its reading, says wh
 });
 
 test("the foot of a group gives the source and who read its latest reading when", () => {
-  const ctx = context(["freshness"], {
+  const ctx = context(["freshness", "parseTime"], {
     el: (tag, attrs = {}, children = []) => { const node = saveNode(tag.toUpperCase(), attrs); if (attrs.text) node.textContent = attrs.text; children.forEach(c => node.appendChild(c)); return node; },
-    parseTime: value => value ? new Date(value) : null, fmtAgo: date => date.toISOString(), fmtDateTime: date => "at " + date.toISOString(),
+    fmtAgo: date => date.toISOString(), fmtDateTime: date => "at " + date.toISOString(),
     translate: (key, value) => value === undefined ? key : key + ": " + value,
   });
   // A reading from Magpie gives the time Magpie read it, with its source.
@@ -5223,6 +5223,9 @@ test("the foot of a group gives the source and who read its latest reading when"
     "source_activequeried_by_lamplighter: 2026-12-14T10:00:00.000Z");
   assert.equal(ctx.freshness({ windows: [{ observed_at: "2026-12-14T10:00:00Z", source: "passive" }] }).textContent,
     "source_passiveread_passive: 2026-12-14T10:00:00.000Z");
+  // A zero read_at is no reading from Magpie.
+  assert.equal(ctx.freshness({ windows: [{ observed_at: "2026-12-14T10:00:00Z", read_at: "0001-01-01T00:00:00Z", source: "active" }] }).textContent,
+    "source_activequeried_by_lamplighter: 2026-12-14T10:00:00.000Z");
   // The label and the time are of the latest reading's window.
   foot = ctx.freshness({ windows: [
     { observed_at: "2026-12-14T10:00:00Z", read_at: "2026-12-14T08:00:00Z", source: "active" },
@@ -5244,8 +5247,8 @@ test("the foot of a group gives the source and who read its latest reading when"
 
 test("a reading from Magpie that repeats the drawn value does not load the chart again", () => {
   const now = Date.now() / 1000;
-  const ctx = context(["historyBehind"], {
-    parseTime: value => value ? new Date(value) : null, sampleStep: () => 60, historyWindow: "5h",
+  const ctx = context(["historyBehind", "parseTime"], {
+    sampleStep: () => 60, historyWindow: "5h",
     history: { to: new Date(now * 1000).toISOString(), series: [{ group: "g", window: "w", points: [[now - 7200, 40, 0]] }] },
     status: { accounts: [{ groups: [{ key: "g", windows: [] }] }] },
   });
@@ -5258,6 +5261,10 @@ test("a reading from Magpie that repeats the drawn value does not load the chart
   // Lamplighter's own query after the last sample does.
   windows[0] = { id: "w", kind: "5h", remaining: 40, source: "active", observed_at: observed };
   assert.equal(ctx.historyBehind(), true);
+  // A zero read_at is no reading from Magpie: the query loads the chart.
+  windows[0].read_at = "0001-01-01T00:00:00Z";
+  assert.equal(ctx.historyBehind(), true);
+  delete windows[0].read_at;
   windows[0].source = "passive";
   assert.equal(ctx.historyBehind(), false);
 });

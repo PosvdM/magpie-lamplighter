@@ -1463,9 +1463,13 @@ func (e *Engine) applyKeptQuota(ctx context.Context, cred *Cred, k host.KeptQuot
 	}
 	newer := k.ReadAt.After(e.keptAt[k.Pin])
 	e.keptAt[k.Pin] = k.ReadAt
-	if keptOnly && newer && !cred.askedOnly() && e.keptRefreshing == k.Pin && e.state != nil {
+	if mark := e.keptRefreshing; keptOnly && newer && !cred.askedOnly() && mark.pin == k.Pin && k.ReadAt.After(mark.before) && e.state != nil {
 		// The new reading a refresh Lamplighter asked for brought, before
-		// it is applied (shownSource).
+		// it is applied (shownSource). It must also be newer than the
+		// reading applied before the refresh (mark.before), by which
+		// settleRefresh tells a new reading: loadCreds forgets keptAt of
+		// an account switched off and on again during the refresh, and
+		// the old card read again would count otherwise.
 		e.state.KeptRefreshFor(k.Pin).Refreshed = k.ReadAt
 		e.dirty = true
 	}
@@ -1689,8 +1693,8 @@ func (e *Engine) keptAlerts(ctx context.Context, cfg config.Config, cred *Cred) 
 // reset is not known, is never renewed.
 //
 // A renewed window keeps the time Magpie read the window it renews
-// (WindowView MagpieReadAt), which the page and list_quotas show for an
-// account Magpie reads only when asked, and has the reset that passed in
+// (WindowView MagpieReadAt), which the status (read_at) and list_quotas
+// show for every reading from Magpie, and has the reset that passed in
 // quota.Window Elapsed, by which the history times its sample
 // (askedSampleTime); ignition does not use it. Both are set as the window
 // is applied.
@@ -1986,20 +1990,28 @@ func (e *Engine) requestRefresh(renew context.Context, pin string) refreshResult
 	return r
 }
 
+// keptRefreshMark is the account whose refresh settleRefresh is applying
+// (Engine keptRefreshing): pin is its auth index, before the time of its
+// reading applied before the refresh.
+type keptRefreshMark struct {
+	pin    string
+	before time.Time
+}
+
 // settleRefresh applies r, a refresh of cred, and returns the refresh's
 // error as refreshKept gives it; before is the time of the account's
 // reading applied before the refresh.
 //
 // A refresh Magpie answered without an error of an account Magpie reads
 // on its own (Claude) marks the account (keptRefreshing) while its card is
-// applied: the card's reading, when newer than the one applied before, is
-// the one the refresh brought (applyKeptQuota, shownSource). A refresh
-// that brought no new reading marks none.
+// applied: the card's reading, when newer than the one applied before
+// (before), is the one the refresh brought (applyKeptQuota, shownSource).
+// A refresh that brought no new reading records none.
 func (e *Engine) settleRefresh(ctx context.Context, cred *Cred, before time.Time, r refreshResult) error {
 	refreshErr := r.err
 	if r.err == nil && cred.keptOnly() && !cred.askedOnly() {
-		e.keptRefreshing = cred.AuthIndex
-		defer func() { e.keptRefreshing = "" }()
+		e.keptRefreshing = keptRefreshMark{pin: cred.AuthIndex, before: before}
+		defer func() { e.keptRefreshing = keptRefreshMark{} }()
 	}
 	var readAt time.Time
 	var err error

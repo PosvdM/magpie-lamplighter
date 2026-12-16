@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // The limits of Magpie refreshes survive a restart in state.json, and a
@@ -14,6 +15,8 @@ func TestKeptRefreshSurvivesARestart(t *testing.T) {
 	state := NewState()
 	r := state.KeptRefreshFor("claude/3")
 	r.Sent, r.Tried, r.Failures, r.Unreadable = 1000, 2000, 2, true
+	refreshed := time.Date(2026, 12, 14, 10, 0, 30, 0, time.FixedZone("UTC+8", 8*3600))
+	r.Refreshed = refreshed
 	if err := file.Save(state); err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +24,12 @@ func TestKeptRefreshSurvivesARestart(t *testing.T) {
 	if err != nil || fresh {
 		t.Fatalf("fresh %v, err %v", fresh, err)
 	}
-	if got := loaded.KeptRefreshFor("claude/3"); *got != (KeptRefreshState{Sent: 1000, Tried: 2000, Failures: 2, Unreadable: true}) {
+	got := *loaded.KeptRefreshFor("claude/3")
+	if !got.Refreshed.Equal(refreshed) {
+		t.Fatalf("refreshed %s", got.Refreshed)
+	}
+	got.Refreshed = time.Time{}
+	if got != (KeptRefreshState{Sent: 1000, Tried: 2000, Failures: 2, Unreadable: true}) {
 		t.Fatalf("kept refresh %+v", got)
 	}
 
