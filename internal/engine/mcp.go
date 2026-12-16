@@ -135,8 +135,6 @@ func matchesAccount(a AccountStatus, index int, label, filter string, emails *st
 		filter == accountNoteName(a) || a.Email != "" && filter == a.Email
 }
 
-// credentialInvalid reports whether the provider rejects the account's
-// credential: a confirmed problem, or a failed query that says so.
 // withheldNote says why the MCP tools give an account whose usage Magpie
 // withholds (AccountStatus UsageWithheld) no quota figures.
 const withheldNote = "Magpie does not read Antigravity usage (since Magpie v0.1.5042), so this account has no quota figures: its remaining quota is unknown, neither 0% nor 100%. It is still ignited."
@@ -150,23 +148,30 @@ const askedSkipNote = "Antigravity 的额度只能在 Lamplighter 页面上手�
 // figures.
 const notReadNote = "Magpie has not read this Antigravity account's usage yet, so it has no quota figures: its remaining quota is unknown, neither 0% nor 100%. Magpie reads it when the user refreshes the account in Magpie or on the Lamplighter page, and may read agy's signed-in account on its own; this plugin's tools never ask it to. It is still ignited."
 
+// credentialInvalid reports whether the provider rejects the account's
+// credential: a confirmed problem, or a failed query that says so.
 func credentialInvalid(a AccountStatus) bool {
 	return a.CredentialProblem == failure.ReasonAuth || safeQueryError(a) == "credential authentication failed"
 }
 
+// safeQueryError sorts the account's query error without its text. The
+// HTTP status and error code failure.Diagnose reads from it ("HTTP 401",
+// "status 429", a JSON status or code such as invalid_grant) decide; other
+// digits, such as a port, a request ID or a number of seconds, do not.
 func safeQueryError(a AccountStatus) string {
 	if a.Error == "" {
 		return ""
 	}
-	text := strings.ToLower(a.Error)
-	if strings.Contains(text, "401") || strings.Contains(text, "unauthorized") || strings.Contains(text, "invalid_grant") {
+	d := failure.Diagnose(errors.New(a.Error))
+	switch {
+	case d.Reason == failure.ReasonAuth || d.Status == 401:
 		return "credential authentication failed"
-	}
-	if strings.Contains(text, "429") {
+	case d.Reason == failure.ReasonRateLimited:
 		return "quota query rate limited"
 	}
 	return "quota query failed"
 }
+
 func selectedAccounts(s Status, args map[string]string) map[string]string {
 	out := map[string]string{}
 	if args["account"] == retiredAccountLabel {
