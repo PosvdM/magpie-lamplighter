@@ -115,7 +115,8 @@ func (e *Engine) publishCredential(authIndex, reason string) {
 // with. Ignition then tries again. A problem recorded while the file could
 // not be read has no fingerprint to compare; the first readable file counts
 // as changed, so that ignition tries once and records the fingerprint if it
-// fails again.
+// fails again. Rejected queries counted before do not count for the new
+// credential (noteQueryFailure).
 func (e *Engine) noteFingerprint(cred *Cred, fingerprint string) {
 	if e.state == nil {
 		return
@@ -125,6 +126,7 @@ func (e *Engine) noteFingerprint(cred *Cred, fingerprint string) {
 		return
 	}
 	st.Changed = true
+	st.QueryReason, st.QuerySince, st.QueryCount = "", 0, 0
 	e.dirty = true
 	if st.Fingerprint == "" {
 		e.logf("info", "%s 的凭证在出现问题时无法读取，现在可以读取，恢复自动点火", accountLabel(cred))
@@ -141,6 +143,7 @@ func (e *Engine) noteFingerprint(cred *Cred, fingerprint string) {
 // then tries again; if it fails the same way, the problem stays without a
 // new notification. A suspended account waits for a manual ignition that
 // works, as a vendor can still report the usage of a suspended account.
+// Rejected queries counted before do not count after the new reading.
 //
 // An account Magpie reads only when asked (Cred.askedOnly) is left out:
 // its requests go through agy, whose sign-in Lamplighter reads
@@ -156,6 +159,7 @@ func (e *Engine) noteKeptReading(cred *Cred, readAt time.Time) {
 		return
 	}
 	st.Changed = true
+	st.QueryReason, st.QuerySince, st.QueryCount = "", 0, 0
 	e.dirty = true
 	e.logf("info", "%s 在凭证失效后有了新的额度读数，恢复自动点火", accountLabel(cred))
 }
@@ -346,7 +350,8 @@ func (e *Engine) noteQueryFailure(ctx context.Context, cred *Cred, fingerprint s
 // noteCredentialProblem records that the provider rejected cred or disabled
 // its account, records a credential_invalid event and sends one
 // notification. The same problem found again, by ignition or by a query,
-// only updates the fingerprint. A problem ignition found or confirmed stays
+// only updates the fingerprint and clears the count of rejected queries,
+// which a later credential counts from the start. A problem ignition found or confirmed stays
 // ignition-confirmed (Ignited), also when a problem of another reason
 // replaces it, until the credential changes; see ignitionConfirmed.
 func (e *Engine) noteCredentialProblem(ctx context.Context, cred *Cred, group string, d failure.Diagnosis, source, fingerprint string) {
@@ -359,6 +364,7 @@ func (e *Engine) noteCredentialProblem(ctx context.Context, cred *Cred, group st
 			st.Ignited = true
 		}
 		st.Changed = false
+		st.QueryReason, st.QuerySince, st.QueryCount = "", 0, 0
 		return
 	}
 	ignited := source == sourceIgnite || st.Reason != "" && !st.Changed && ignitionConfirmed(st)

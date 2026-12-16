@@ -294,6 +294,39 @@ func TestShortQueryRejectionIsNoProblem(t *testing.T) {
 	}
 }
 
+// Each new credential waits out queryProblemAge and queryProblemCount
+// again before a rejected query holds ignition, also after the same
+// problem was confirmed on the credential before it.
+func TestRejectedQueryOfEachNewCredentialMustLast(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{t: round3At(12, 0, 0, 0)}
+	e, _ := newTestEngine(t, standardHost(c), c)
+	e.poll(ctx, e.config(), c.t, "", false)
+	cred := e.creds["1"]
+	rejected := &quota.HTTPError{Status: 401, Body: `{"error":{"code":"invalid_grant"}}`}
+	reject := func(fingerprint string) {
+		for i := 0; i < queryProblemCount; i++ {
+			if i > 0 {
+				c.add(queryProblemAge / (queryProblemCount - 1))
+			}
+			e.noteQueryFailure(ctx, cred, fingerprint, rejected)
+		}
+		if !e.credentialBlocked("1") {
+			t.Fatalf("%s not held after a lasting rejection: %+v", fingerprint, *e.state.Credentials["1"])
+		}
+	}
+	reject("FP1")
+	c.add(time.Hour)
+	e.noteFingerprint(cred, "FP2")
+	reject("FP2")
+	c.add(time.Hour)
+	e.noteFingerprint(cred, "FP3")
+	e.noteQueryFailure(ctx, cred, "FP3", rejected)
+	if st := e.state.Credentials["1"]; e.credentialBlocked("1") || st.QueryCount != 1 {
+		t.Fatalf("held after one rejection of a new credential: %+v", *st)
+	}
+}
+
 func TestRateLimitedIgnitionNotifiesWithPauseEnd(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
