@@ -76,6 +76,12 @@ func (e *Engine) addAccountEvent(account, level, kind, group, label, detail, mes
 	e.logf(level, "%s", message)
 }
 
+// loadRecentEvents reads the events of the last 7 days back from the
+// history. They replace the events the engine holds: a loop restarted
+// after a panic (supervise) holds the ones it wrote to the history
+// already. Only a held event the history lacks, such as one recorded
+// before the history was opened, is kept after them. At most maxEvents
+// remain.
 func (e *Engine) loadRecentEvents() {
 	now := e.now()
 	records, err := e.history.Query(now.Add(-7*24*time.Hour), now)
@@ -99,12 +105,27 @@ func (e *Engine) loadRecentEvents() {
 			Account: record.Account,
 		}))
 	}
+	stored := make(map[string]bool, len(events))
+	for _, ev := range events {
+		stored[eventIdentity(ev)] = true
+	}
+	e.mu.Lock()
+	for _, ev := range e.events {
+		if !stored[eventIdentity(ev)] {
+			events = append(events, ev)
+		}
+	}
 	if len(events) > maxEvents {
 		events = events[len(events)-maxEvents:]
 	}
-	e.mu.Lock()
-	e.events = append(events, e.events...)
+	e.events = events
 	e.mu.Unlock()
+}
+
+// eventIdentity tells an event apart as the history keeps it: to the
+// second, and redacted, as addAccountEvent holds it.
+func eventIdentity(ev Event) string {
+	return fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%s\x00%s", ev.Time.Unix(), ev.Kind, ev.Group, ev.Account, ev.Level, ev.Message)
 }
 
 type command struct {
