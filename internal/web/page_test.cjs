@@ -5201,19 +5201,72 @@ test("an agy-cli account Magpie reads only when asked shows its reading, says wh
   assert.equal(refreshAll.title, "refresh_all_asked");
 });
 
-test("the foot of a group Magpie reads only when asked gives the time Magpie read it", () => {
-  const ctx = context(["freshness"], {
+test("the foot of a group gives the source and who read its latest reading when", () => {
+  const ctx = context(["freshness", "parseTime"], {
     el: (tag, attrs = {}, children = []) => { const node = saveNode(tag.toUpperCase(), attrs); if (attrs.text) node.textContent = attrs.text; children.forEach(c => node.appendChild(c)); return node; },
-    parseTime: value => value ? new Date(value) : null, fmtAgo: date => date.toISOString(), fmtDateTime: date => "at " + date.toISOString(),
+    fmtAgo: date => date.toISOString(), fmtDateTime: date => "at " + date.toISOString(),
     translate: (key, value) => value === undefined ? key : key + ": " + value,
   });
-  const foot = ctx.freshness({ windows: [
+  // A reading from Magpie gives the time Magpie read it, with its source.
+  let foot = ctx.freshness({ windows: [
     { observed_at: "2026-12-14T10:00:00Z", read_at: "2026-12-14T08:00:00Z", source: "active" },
     { observed_at: "2026-12-14T10:00:00Z", read_at: "2026-12-14T07:00:00Z", source: "active" },
   ] });
-  assert.equal(foot.textContent, "read_at: 2026-12-14T08:00:00.000Z");
-  assert.equal(foot.children[0].attrs.title, "at 2026-12-14T08:00:00.000Z");
-  assert.equal(ctx.freshness({ windows: [{ observed_at: "2026-12-14T10:00:00Z", source: "active" }] }).textContent, "source_activeupdated: 2026-12-14T10:00:00.000Z");
+  assert.equal(foot.textContent, "source_activeread_by_magpie: 2026-12-14T08:00:00.000Z");
+  assert.equal(foot.children[0].attrs.class, "source source-active");
+  assert.equal(foot.children[1].attrs.title, "at 2026-12-14T08:00:00.000Z");
+  foot = ctx.freshness({ windows: [{ observed_at: "2026-12-14T10:00:00Z", read_at: "2026-12-14T09:40:00Z", source: "passive" }] });
+  assert.equal(foot.textContent, "source_passiveread_by_magpie: 2026-12-14T09:40:00.000Z");
+  assert.equal(foot.children[0].attrs.class, "source source-passive");
+  // Lamplighter's own query, and another passive reading.
+  assert.equal(ctx.freshness({ windows: [{ observed_at: "2026-12-14T10:00:00Z", source: "active" }] }).textContent,
+    "source_activequeried_by_lamplighter: 2026-12-14T10:00:00.000Z");
+  assert.equal(ctx.freshness({ windows: [{ observed_at: "2026-12-14T10:00:00Z", source: "passive" }] }).textContent,
+    "source_passiveread_passive: 2026-12-14T10:00:00.000Z");
+  // A zero read_at is no reading from Magpie.
+  assert.equal(ctx.freshness({ windows: [{ observed_at: "2026-12-14T10:00:00Z", read_at: "0001-01-01T00:00:00Z", source: "active" }] }).textContent,
+    "source_activequeried_by_lamplighter: 2026-12-14T10:00:00.000Z");
+  // The label and the time are of the latest reading's window.
+  foot = ctx.freshness({ windows: [
+    { observed_at: "2026-12-14T10:00:00Z", read_at: "2026-12-14T08:00:00Z", source: "active" },
+    { observed_at: "2026-12-14T09:00:00Z", source: "passive" },
+  ] });
+  assert.equal(foot.textContent, "source_passiveread_passive: 2026-12-14T09:00:00.000Z");
+  assert.equal(ctx.freshness({ windows: [] }), null);
+  const vmCtx = vm.createContext({});
+  vm.runInContext(pageVar("I18N"), vmCtx);
+  const want = {
+    zh: { read_by_magpie: "Magpie 读取于 {0}", queried_by_lamplighter: "Lamplighter 查询于 {0}", read_passive: "读取于 {0}" },
+    en: { read_by_magpie: "read by Magpie {0}", queried_by_lamplighter: "queried by Lamplighter {0}", read_passive: "read {0}" },
+  };
+  for (const lang of ["zh", "en"]) {
+    for (const [key, text] of Object.entries(want[lang])) assert.equal(vm.runInContext("I18N." + lang + "." + key, vmCtx), text, lang + " " + key);
+    for (const key of ["updated", "read_at"]) assert.equal(vm.runInContext("I18N." + lang + "." + key, vmCtx), undefined, lang + " " + key);
+  }
+});
+
+test("a reading from Magpie that repeats the drawn value does not load the chart again", () => {
+  const now = Date.now() / 1000;
+  const ctx = context(["historyBehind", "parseTime"], {
+    sampleStep: () => 60, historyWindow: "5h",
+    history: { to: new Date(now * 1000).toISOString(), series: [{ group: "g", window: "w", points: [[now - 7200, 40, 0]] }] },
+    status: { accounts: [{ groups: [{ key: "g", windows: [] }] }] },
+  });
+  const windows = ctx.status.accounts[0].groups[0].windows;
+  const observed = new Date((now - 60) * 1000).toISOString();
+  windows[0] = { id: "w", kind: "5h", remaining: 40, source: "active", observed_at: observed, read_at: new Date((now - 7200) * 1000).toISOString() };
+  assert.equal(ctx.historyBehind(), false);
+  windows[0].remaining = 30;
+  assert.equal(ctx.historyBehind(), true);
+  // Lamplighter's own query after the last sample does.
+  windows[0] = { id: "w", kind: "5h", remaining: 40, source: "active", observed_at: observed };
+  assert.equal(ctx.historyBehind(), true);
+  // A zero read_at is no reading from Magpie: the query loads the chart.
+  windows[0].read_at = "0001-01-01T00:00:00Z";
+  assert.equal(ctx.historyBehind(), true);
+  delete windows[0].read_at;
+  windows[0].source = "passive";
+  assert.equal(ctx.historyBehind(), false);
 });
 
 test("a target of an account Magpie reads only when asked is normal, and its confirmation promises no new window", () => {
@@ -5223,7 +5276,7 @@ test("a target of an account Magpie reads only when asked is normal, and its con
   const vmCtx = vm.createContext({});
   vm.runInContext(pageVar("I18N"), vmCtx);
   for (const lang of ["zh", "en"]) {
-    for (const key of ["read_at", "usage_not_read", "usage_not_read_note", "refresh_asked", "refresh_all_asked"]) {
+    for (const key of ["read_by_magpie", "usage_not_read", "usage_not_read_note", "refresh_asked", "refresh_all_asked"]) {
       assert.ok(vm.runInContext("I18N." + lang + "." + key, vmCtx), lang + " " + key);
     }
     const confirm = vm.runInContext("I18N." + lang + ".ignite_confirm_unread", vmCtx);

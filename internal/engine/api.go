@@ -335,16 +335,21 @@ type WindowStatus struct {
 	Label string `json:"label"`
 	Short string `json:"short"`
 	// Kind is "5h", "7d" or empty for a window of another length.
-	Kind          string    `json:"kind,omitempty"`
-	PeriodSeconds float64   `json:"period_seconds,omitempty"`
-	Remaining     float64   `json:"remaining"`
-	Reset         time.Time `json:"reset,omitempty"`
-	Source        string    `json:"source"`
-	ObservedAt    time.Time `json:"observed_at"`
-	// ReadAt is when Magpie read the window, set only for an account
-	// Magpie reads only when asked (AccountStatus ReadWhenAsked), whose
-	// reading can be much older than when it was applied (ObservedAt).
-	ReadAt time.Time `json:"read_at,omitempty"`
+	Kind          string  `json:"kind,omitempty"`
+	PeriodSeconds float64 `json:"period_seconds,omitempty"`
+	Remaining     float64 `json:"remaining"`
+	// Reset is left out when the window's reset is not known.
+	Reset time.Time `json:"reset,omitzero"`
+	// Source is "active" or "passive", the source shown for the reading
+	// (WindowView Shown).
+	Source     string    `json:"source"`
+	ObservedAt time.Time `json:"observed_at"`
+	// ReadAt is when Magpie read the window, set for a reading of Magpie's
+	// kept quota (WindowView MagpieReadAt) and for each window of an
+	// account Magpie reads only when asked (AccountStatus ReadWhenAsked).
+	// Such a reading can be much older than when it was applied
+	// (ObservedAt). It is left out for any other reading.
+	ReadAt time.Time `json:"read_at,omitzero"`
 }
 
 // GroupStatus is one quota group on the status page.
@@ -676,17 +681,15 @@ func (e *Engine) Status() Status {
 					PeriodSeconds: w.Period.Seconds(),
 					Remaining:     w.Remaining,
 					Reset:         w.Reset,
-					Source:        string(w.Source),
+					Source:        string(w.shown()),
 					ObservedAt:    w.ObservedAt,
+					ReadAt:        w.MagpieReadAt,
 				}
 				if placeholder && quota.IsFiveHour(w.Window) {
 					ws.Reset = time.Time{}
 				}
-				if account.ReadWhenAsked {
-					ws.ReadAt = w.MagpieReadAt
-					if ws.ReadAt.IsZero() {
-						ws.ReadAt = w.ReadAt
-					}
+				if account.ReadWhenAsked && ws.ReadAt.IsZero() {
+					ws.ReadAt = w.ReadAt
 				}
 				gs.Windows = append(gs.Windows, ws)
 			}

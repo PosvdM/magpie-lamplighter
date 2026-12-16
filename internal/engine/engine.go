@@ -190,6 +190,12 @@ type Engine struct {
 	// applied again once the window is no longer left out
 	// (applyKeptQuota).
 	keptHeld map[string]time.Time
+	// keptRefreshing marks the account whose refresh settleRefresh is
+	// applying while Magpie answered it without an error, else it is the
+	// zero value: a reading applyKeptQuota applies meanwhile that is newer
+	// than the one applied before the refresh is the one the refresh
+	// brought (store.KeptRefreshState Refreshed).
+	keptRefreshing keptRefreshMark
 	// renewedAt is when a scheduled round last had Magpie refresh the
 	// quota of an account whose token had expired (renewDue).
 	renewedAt map[string]time.Time
