@@ -60,8 +60,9 @@ func TestClaudeRefreshGoesByTheLatestCards(t *testing.T) {
 }
 
 // A scheduled refresh that is not sent, as when state.json cannot be
-// saved before it or the host refuses it, is not recorded as tried, adds
-// no failure, and leaves the round's turn: the next pass refreshes.
+// saved before it or the host refuses it, leaves the round's turn, but is
+// recorded as tried with a failure: the next pass refreshes the next
+// account due.
 func TestUnsentClaudeRefreshTakesNoTurn(t *testing.T) {
 	for _, name := range []string{"save", "host"} {
 		t.Run(name, func(t *testing.T) {
@@ -78,14 +79,16 @@ func TestUnsentClaudeRefreshTakesNoTurn(t *testing.T) {
 			} else {
 				sh.unsent = true
 			}
+			at := c.t.Unix()
 			e.runKeptRefresh(ctx, cfg)
-			for _, pin := range []string{"3", "6"} {
-				if r := e.state.KeptRefreshFor(pin); r.Tried != 0 || r.Failures != 0 || r.Sent != 0 {
-					t.Fatalf("account %s: %+v", pin, *r)
-				}
+			if r := e.state.KeptRefreshFor("3"); r.Tried != at || r.Failures != 1 || r.Sent != 0 {
+				t.Fatalf("account 3: %+v", *r)
 			}
-			if e.keptRoundRefreshed || claudeError(e) == "" {
-				t.Fatalf("round refreshed %v, account error %q", e.keptRoundRefreshed, claudeError(e))
+			if r := e.state.KeptRefreshFor("6"); r.Tried != 0 || r.Failures != 0 || r.Sent != 0 {
+				t.Fatalf("account 6: %+v", *r)
+			}
+			if e.keptRoundRefreshed || !e.keptRefreshWanted || claudeError(e) == "" {
+				t.Fatalf("round refreshed %v, wanted %v, account error %q", e.keptRoundRefreshed, e.keptRefreshWanted, claudeError(e))
 			}
 			if err := os.RemoveAll(blocked); err != nil {
 				t.Fatal(err)
@@ -94,7 +97,7 @@ func TestUnsentClaudeRefreshTakesNoTurn(t *testing.T) {
 			sh.sentAts = nil
 			e.poll(ctx, cfg, c.t, "", false)
 			e.runKeptRefresh(ctx, cfg)
-			if len(sh.sentAts) != 1 || !e.keptRoundRefreshed || e.state.KeptRefreshFor("3").Tried == 0 {
+			if len(sh.sentAts) != 1 || !e.keptRoundRefreshed || e.state.KeptRefreshFor("6").Tried == 0 {
 				t.Fatalf("sent %v, round refreshed %v", sh.sentAts, e.keptRoundRefreshed)
 			}
 		})

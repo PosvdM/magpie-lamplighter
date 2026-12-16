@@ -108,7 +108,9 @@ func (h *slowSaveHost) RefreshKept(ctx context.Context, pin string) (host.KeptQu
 // A scheduled refresh not sent after state.json recorded it leaves no
 // try in state.json either: the time of trying is taken back before the
 // save that takes back the time of sending, both when the save took too
-// long and when the host refused the refresh after it.
+// long and when the host refused the refresh after it. The loop then
+// records the try, with a failure, in memory only, for the next save
+// (finishKeptJob).
 func TestUnsentClaudeRefreshLeavesNoTryOnDisk(t *testing.T) {
 	for _, name := range []string{"slow", "refused"} {
 		t.Run(name, func(t *testing.T) {
@@ -118,6 +120,7 @@ func TestUnsentClaudeRefreshLeavesNoTryOnDisk(t *testing.T) {
 			} else {
 				e.host = &sendHost{renewHost: renew, c: c, dir: e.dataDir, unsent: true}
 			}
+			at := c.t.Unix()
 			e.runKeptRefresh(context.Background(), e.config())
 			state, _, err := e.stateFile.Load()
 			if err != nil {
@@ -127,9 +130,12 @@ func TestUnsentClaudeRefreshLeavesNoTryOnDisk(t *testing.T) {
 				if r := state.KeptRefreshFor(pin); r.Tried != 0 || r.Sent != 0 || r.Failures != 0 {
 					t.Fatalf("account %s on disk: %+v", pin, *r)
 				}
-				if r := e.state.KeptRefreshFor(pin); r.Tried != 0 || r.Sent != 0 {
-					t.Fatalf("account %s: %+v", pin, *r)
-				}
+			}
+			if r := e.state.KeptRefreshFor("3"); r.Tried != at || r.Sent != 0 || r.Failures != 1 {
+				t.Fatalf("account 3: %+v", *r)
+			}
+			if r := e.state.KeptRefreshFor("6"); r.Tried != 0 || r.Sent != 0 || r.Failures != 0 {
+				t.Fatalf("account 6: %+v", *r)
 			}
 			if e.keptRoundRefreshed {
 				t.Fatal("round refreshed")
