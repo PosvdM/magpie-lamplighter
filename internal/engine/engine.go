@@ -10,6 +10,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/ignite"
 	"github.com/PosvdM/magpie-lamplighter/internal/models"
 	"github.com/PosvdM/magpie-lamplighter/internal/notify"
+	"github.com/PosvdM/magpie-lamplighter/internal/providers"
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 	"github.com/PosvdM/magpie-lamplighter/internal/redact"
 	"github.com/PosvdM/magpie-lamplighter/internal/release"
@@ -214,8 +216,19 @@ type Engine struct {
 	roundRenewed       bool
 	keptRoundRefreshed bool
 	keptRefreshWanted  bool
+	// keptLimited is when, in Unix seconds, the host last refused a
+	// scheduled refresh of each account whose quota comes only from Magpie
+	// because the account was refreshed within its gap
+	// (host.ErrRefreshLimited); the account is not picked within
+	// keptSendGap of it (within). It is kept in memory only, as the host
+	// keeps that gap.
+	keptLimited map[string]int64
 	// keptJob is the scheduled refresh in progress, nil for none.
 	keptJob *keptJob
+	// storesErr is the error of the last run that could not open the
+	// stores (openStores), "" after one that could; run records an event
+	// only for a new one.
+	storesErr string
 	// alertedAt is when the alerts last processed each quota group, for
 	// keptAlerts.
 	alertedAt map[string]time.Time
@@ -540,16 +553,32 @@ func (e *Engine) resolveDataDir(config.Config) string {
 	return config.PluginID
 }
 
+// loadStateFile reads state.json (store.StateFile Load). Tests replace it.
+var loadStateFile = (*store.StateFile).Load
+
+// openStores reads state.json and the recent events, and opens the
+// history. A state.json that exists but cannot be read
+// (store.ErrStateUnreadable, or any other error of the store) is an error:
+// the run ends before it saves an empty state over the file, and
+// supervise runs it again after restartDelay. One that cannot be parsed
+// (store.ErrStateCorrupt), which the store has renamed aside, starts an
+// empty state, with an error in the log and an error event that the page
+// shows.
 func (e *Engine) openStores(cfg config.Config) error {
 	dir := e.resolveDataDir(cfg)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("创建数据目录 %s 失败: %w", dir, err)
 	}
-	e.stateFile = &store.StateFile{Path: filepath.Join(dir, "state.json")}
-	state, _, err := e.stateFile.Load()
-	if err != nil {
-		e.logf("warn", "%v", err)
+	stateFile := &store.StateFile{Path: filepath.Join(dir, "state.json")}
+	state, _, err := loadStateFile(stateFile)
+	corrupt := err != nil && errors.Is(err, store.ErrStateCorrupt) && state != nil
+	if err != nil && !corrupt || state == nil {
+		if err == nil {
+			err = store.ErrStateUnreadable
+		}
+		return fmt.Errorf("读取 state.json 失败，稍后重试：%w", err)
 	}
+	e.stateFile = stateFile
 	e.state = state
 	e.clampKeptSent()
 	e.closeFailedSlots(cfg)
@@ -574,6 +603,11 @@ func (e *Engine) openStores(cfg config.Config) error {
 		e.alerts.Lang = e.language()
 	}
 	e.loadRecentEvents()
+	if corrupt {
+		// After the recent events, which would hold this event twice.
+		e.addEvent("error", "error", "", fmt.Sprintf("state.json 无法解析，已用空状态重建：%v", err))
+		e.dirty = true
+	}
 	return nil
 }
 
@@ -668,13 +702,25 @@ func (e *Engine) applyRuntimeConfig(cfg config.Config) {
 }
 
 // applyPendingConfig 在每轮开始确认接收版本，非运行时字段的变化也需要确认。
+// 第二个返回值表示要立即开始一轮查询：查询间隔变化，或某个服务的监控开关变化，
+// 这时 loadCreds 立即按新配置载入或移除这个服务的账号。
 func (e *Engine) applyPendingConfig(applied config.Config) (config.Config, bool) {
 	cfg, revision := e.configSnapshot()
 	if !sameRuntimeConfig(cfg, applied) {
 		e.applyRuntimeConfig(cfg)
 	}
 	e.confirmRuntimeConfig(revision, cfg.ConfigToken)
-	return cfg, cfg.PollIntervalSeconds != applied.PollIntervalSeconds
+	return cfg, cfg.PollIntervalSeconds != applied.PollIntervalSeconds || monitorChanged(cfg, applied)
+}
+
+// monitorChanged reports whether a and b monitor different providers.
+func monitorChanged(a, b config.Config) bool {
+	for _, id := range providers.IDs() {
+		if a.Provider(id).Monitor != b.Provider(id).Monitor {
+			return true
+		}
+	}
+	return false
 }
 
 func alignedAfter(t time.Time, interval time.Duration) time.Time {
@@ -690,10 +736,17 @@ func (e *Engine) run() {
 	}
 	cfg, revision := e.configSnapshot()
 	if err := e.openStores(cfg); err != nil {
-		e.logf("error", "%v", err)
-		e.addEvent("error", "error", "", err.Error())
+		// supervise runs the loop again after restartDelay: one event for
+		// each error in a row, as the log has a line for each try.
+		if msg := err.Error(); msg != e.storesErr {
+			e.storesErr = msg
+			e.addEvent("error", "error", "", msg)
+		} else {
+			e.logf("error", "%v", err)
+		}
 		return
 	}
+	e.storesErr = ""
 	e.mu.Lock()
 	e.running = true
 	e.mu.Unlock()
@@ -706,9 +759,14 @@ func (e *Engine) run() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// Ends with this run too, as supervise runs the loop again after a
+	// panic.
 	go func() {
-		<-e.stopCh
-		cancel()
+		select {
+		case <-e.stopCh:
+			cancel()
+		case <-ctx.Done():
+		}
 	}()
 
 	now := e.now()

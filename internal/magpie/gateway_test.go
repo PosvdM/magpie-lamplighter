@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 )
@@ -134,6 +135,30 @@ func TestOpenModelStreamErrorStatus(t *testing.T) {
 	long := gatewayError("x", 500, []byte(strings.Repeat("é", errorBodyLimit)))
 	if msg := long.(*host.Error).Message; len(msg) > errorBodyLimit || !strings.HasPrefix(msg, "é") || strings.ContainsRune(msg, '\uFFFD') {
 		t.Fatalf("truncated message %d bytes", len(msg))
+	}
+}
+
+// A long error body is cut at a character boundary within errorBodyLimit
+// bytes; an invalid byte earlier in it stays, with the text after it.
+func TestGatewayErrorCutsAtCharacterBoundary(t *testing.T) {
+	body := "a\xff" + strings.Repeat("é", errorBodyLimit)
+	msg := gatewayError("x", 500, []byte(body)).(*host.Error).Message
+	if len(msg) > errorBodyLimit || len(msg) < errorBodyLimit-utf8.UTFMax || !strings.HasPrefix(body, msg) || !utf8.ValidString(msg[2:]) {
+		t.Fatalf("truncated message %d bytes", len(msg))
+	}
+
+	// The body of a stream that fails is cut the same way.
+	h := testHost(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, "a"+strings.Repeat("é", errorBodyLimit))
+	})
+	_, err := h.OpenModelStream(context.Background(), host.ModelRequest{Account: "claude/x", Protocol: "claude", Body: []byte("{}")})
+	var hostErr *host.Error
+	if !errors.As(err, &hostErr) || hostErr.Status != 500 {
+		t.Fatal(err)
+	}
+	if msg := hostErr.Message; len(msg) > errorBodyLimit || len(msg) < errorBodyLimit-utf8.UTFMax || !utf8.ValidString(msg) {
+		t.Fatalf("stream error message %d bytes, valid %v", len(msg), utf8.ValidString(msg))
 	}
 }
 

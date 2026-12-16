@@ -52,9 +52,10 @@ func TestClaudeRefreshIsNotSentWithoutState(t *testing.T) {
 	h.kept = []host.KeptQuota{keptClaude("3", c.t.Add(-time.Hour), 47)}
 	sh := &sendHost{renewHost: renew, c: c, dir: e.dataDir}
 	e.host = sh
-	// A directory where the save writes its temporary file.
-	blocked := e.stateFile.Path + ".tmp"
-	if err := os.MkdirAll(blocked, 0o755); err != nil {
+	// A directory in place of state.json makes the save fail.
+	blocked := e.stateFile.Path
+	_ = os.Remove(blocked)
+	if err := os.MkdirAll(blocked+"/keep", 0o755); err != nil {
 		t.Fatal(err)
 	}
 	err := manualRefresh(e, "3")
@@ -64,7 +65,7 @@ func TestClaudeRefreshIsNotSentWithoutState(t *testing.T) {
 	if sent := e.state.KeptRefreshFor("3").Sent; sent != 0 {
 		t.Fatalf("recorded as sent at %d", sent)
 	}
-	if err := os.Remove(blocked); err != nil {
+	if err := os.RemoveAll(blocked); err != nil {
 		t.Fatal(err)
 	}
 	if err := manualRefresh(e, "3"); err != nil || len(sh.sentAts) != 1 {

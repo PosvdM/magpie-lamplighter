@@ -516,6 +516,20 @@ func TestKeptAgyFormat(t *testing.T) {
 	if k, ok, err := keptOf(q, "agy-cli/x", at); err != nil || !ok || len(k.Groups) != 1 || len(k.Groups[0].Windows) != 1 {
 		t.Fatalf("text row: %+v, %v, %v", k, ok, err)
 	}
+	// Rows that are no reading are left out before their pool and name are
+	// checked: they may have neither.
+	balance := 3.5
+	for name, row := range map[string]keptWindow{
+		"text":      {Name: "Upgrade for more", Text: true},
+		"unlimited": {Name: "Flash", Unlimited: true},
+		"lane":      {Name: "Priority", Lane: "priority", Used: &used},
+		"wallet":    {Name: "Credits", Balance: &balance},
+	} {
+		q := keptQuota{Provider: "agy-cli", Kind: "subscription", ReadAt: &at, Windows: []keptWindow{good, row}}
+		if k, ok, err := keptOf(q, "agy-cli/x", at); err != nil || !ok || len(k.Groups) != 1 || len(k.Groups[0].Windows) != 1 {
+			t.Errorf("%s row without pool: %+v, %v, %v", name, k, ok, err)
+		}
+	}
 }
 
 // An agy-cli card without a reading is NotRead when it says no failure,

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 )
@@ -278,4 +280,45 @@ func TestAntigravityQuotaIsKept(t *testing.T) {
 			t.Errorf("pool %q is unknown", pool)
 		}
 	}
+}
+
+// NaN and infinite numbers are no reading: a header with one is skipped,
+// and nothing NaN reaches a window, which state.json could not store.
+func TestNonFiniteNumbersAreNoReading(t *testing.T) {
+	for _, v := range []any{"NaN", "nan", "Inf", "-Inf", "+Infinity", math.NaN(), math.Inf(1)} {
+		if f, ok := floatValue(v); ok {
+			t.Errorf("floatValue(%v) = %v, true", v, f)
+		}
+	}
+	header := http.Header{
+		"X-Codex-Primary-Used-Percent":   {"NaN"},
+		"X-Codex-Primary-Window-Minutes": {"300"},
+	}
+	if groups := codex.Headers(header, time.Now()); len(groups) != 0 {
+		t.Fatalf("NaN header read as %+v", groups)
+	}
+	for _, v := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if got := clampPercent(v); math.IsNaN(got) || got < 0 || got > 100 {
+			t.Errorf("clampPercent(%v) = %v", v, got)
+		}
+	}
+}
+
+// An error body cut at maxErrorBodyLength ends on a whole character.
+func TestErrorBodyCutsWholeCharacters(t *testing.T) {
+	body := strings.Repeat("a", maxErrorBodyLength-1) + "账号已停用"
+	doer := doerFunc(func(context.Context, string, quota.Request) (quota.Response, error) {
+		return quota.Response{Status: 403, Body: []byte(body)}, nil
+	})
+	_, err := send(context.Background(), doer, Credential{}, quota.Request{})
+	var httpErr *quota.HTTPError
+	if !errors.As(err, &httpErr) || !utf8.ValidString(httpErr.Body) || len(httpErr.Body) != maxErrorBodyLength-1 {
+		t.Fatalf("%v", err)
+	}
+}
+
+type doerFunc func(context.Context, string, quota.Request) (quota.Response, error)
+
+func (f doerFunc) Do(ctx context.Context, proxy string, req quota.Request) (quota.Response, error) {
+	return f(ctx, proxy, req)
 }

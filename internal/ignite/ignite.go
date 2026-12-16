@@ -363,19 +363,21 @@ func (s Schedule) InSlot(now time.Time) bool {
 	return false
 }
 
-// HeldUntil returns the end of the post-success hold or of the retry delay
-// (RetryEnd), or the zero time when the target is not held.
+// HeldUntil returns the later end of the post-success hold and of the
+// retry delay (RetryEnd) that is still ahead of now, or the zero time when
+// the target is not held.
 func (s Schedule) HeldUntil(ts *store.TargetState, now time.Time) time.Time {
+	var held time.Time
 	if ts.LastSuccessEpoch > 0 {
 		hold := epochTime(ts.LastSuccessEpoch).Add(time.Duration(s.Cfg.PostSuccessHoldSeconds) * time.Second)
 		if now.Before(hold) {
-			return hold
+			held = hold
 		}
 	}
-	if retry := s.RetryEnd(ts); retry.After(now) {
-		return retry
+	if retry := s.RetryEnd(ts); retry.After(now) && retry.After(held) {
+		held = retry
 	}
-	return time.Time{}
+	return held
 }
 
 // RetryEnd returns when the retry delay or the open circuit of ts ends:
@@ -454,9 +456,10 @@ func ClearFailures(ts *store.TargetState) {
 	ts.CircuitNotifiedUntilEpoch = 0
 }
 
-// RecordSuccess stores a confirmed ignition.
-func RecordSuccess(ts *store.TargetState, model string, now time.Time) {
-	ts.LastSuccessEpoch = epoch(now)
+// RecordSuccess stores a confirmed ignition whose request was sent at sent,
+// when the window it started began.
+func RecordSuccess(ts *store.TargetState, model string, sent time.Time) {
+	ts.LastSuccessEpoch = epoch(sent)
 	ts.LastModel = model
 	ts.LastError = ""
 	ClearFailures(ts)
@@ -687,8 +690,13 @@ func Classify(err error) Kind {
 	if PinHeld(err) {
 		return Transient
 	}
-	if hardStatuses[host.StatusOf(err)] {
-		return Hard
+	// A status decides alone: a server error is temporary whatever its body
+	// says. The wording counts only for an error without a status.
+	if status := host.StatusOf(err); status != 0 {
+		if hardStatuses[status] {
+			return Hard
+		}
+		return Transient
 	}
 	for _, marker := range []string{
 		"http 400", "http 401", "http 403", "http 404", "http 409", "http 422", "http 429",

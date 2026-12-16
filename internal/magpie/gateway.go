@@ -179,7 +179,9 @@ func (h *Host) OpenModelStream(ctx context.Context, mr host.ModelRequest) (host.
 	opened := host.ModelStream{StatusCode: resp.StatusCode, Header: resp.Header.Clone()}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		limit := time.AfterFunc(errorBodyWait, cancel)
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit))
+		// One byte past the limit tells gatewayError the body goes on, so
+		// that it cuts at a character boundary.
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit+1))
 		limit.Stop()
 		resp.Body.Close()
 		cancel()

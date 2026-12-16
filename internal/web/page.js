@@ -371,6 +371,7 @@
       zone_notice_go: "设置时区",
       save_failed: "保存失败：{0}",
       load_failed: "加载失败：{0}", retry: "重试",
+      stale_notice: "与插件的连接中断，数据停在 {0}。", reload: "重新加载",
       bad_response: "服务返回的不是 Lamplighter 的数据", request_timed_out: "请求超时",
       mcp_public_url_invalid: "对外地址须为 http 或 https 地址，不能含空格、? 或 #",
       refreshed_all: "已刷新全部额度", test_sent: "测试通知已发送",
@@ -580,6 +581,7 @@
       zone_notice_go: "Set time zone",
       save_failed: "Could not save: {0}",
       load_failed: "Could not load: {0}", retry: "Retry",
+      stale_notice: "Lost the connection to the plugin; the data stands as of {0}.", reload: "Reload",
       bad_response: "The server did not answer with Lamplighter data", request_timed_out: "The request timed out",
       mcp_public_url_invalid: "The public address must be an http or https address without spaces, ? or #",
       refreshed_all: "Refreshed all quota", test_sent: "Test notification sent",
@@ -680,7 +682,7 @@
     if (!status || status.language === lang || reportingLanguage) return;
     reportingLanguage = true;
     api("POST", API + "/language", { language: lang }).then(function (data) {
-      if (data.status) { status = data.status; renderLanguageNote(); }
+      if (data.status) useStatus(data.status);
     }).catch(function () { /* retried on the next status refresh */ }).then(function () { reportingLanguage = false; });
   }
 
@@ -723,8 +725,10 @@
         if (!data) throw new Error(translate("bad_response"));
         if (res.status === 401) {
           // A request sent before this page saved a new admin key does not
-          // make the new key invalid.
-          if (sentKey === key) askForKey(sentKey ? translate("key_invalid") : "");
+          // make the new key invalid. Nor does one sent with the old key
+          // while the save that replaces it is under way (replacingKey):
+          // the plugin can take the new key before its answer arrives.
+          if (sentKey === key && !(replacingKey && sentKey === replacingKey)) askForKey(sentKey ? translate("key_invalid") : "");
           throw new Error("unauthorized");
         }
         if (!res.ok) throw new Error(data.error || data.message || ("HTTP " + res.status));
@@ -737,6 +741,10 @@
   // included (the ends are trimmed). The browser refuses to send others,
   // such as one pasted with Chinese text, without a 401.
   function validKey(value) { return /^[\x20-\x7e]+$/.test(value); }
+
+  // The key this page sends while a save that replaces it is under way,
+  // else ""; see patchConfig.
+  var replacingKey = "";
 
   // After the page saves a new admin key, a page that sends a key sends the
   // new one.
@@ -768,16 +776,26 @@
     $("key-error").textContent = message || "";
   }
 
+  // The buttons of the cards and of the ignition table are drawn anew with
+  // every status. Their state is kept by action, such as "ignite:<target>"
+  // or "refresh:<pin>": the button drawn last (button), a request under
+  // way (busy, see runAction) and, in the sandbox, the end of the time to
+  // confirm (confirmUntil, see confirmed).
+  var actions = {};
+
   // Magpie's sandbox has no dialogs: confirm() returns false there without
   // asking. Sandboxed, the action asks in a toast and runs on a second click
-  // of the same button within 5 seconds.
-  function confirmed(button, message) {
+  // of the same button within 5 seconds. action, when given, names the
+  // action of a button that each status draws anew (see actions), which
+  // keeps the time to confirm.
+  function confirmed(button, message, action) {
     if (!SANDBOXED) return confirm(message);
-    if (button.confirmUntil && Date.now() < button.confirmUntil) {
-      button.confirmUntil = 0;
+    var holder = action ? actions[action] || (actions[action] = {}) : button;
+    if (holder.confirmUntil && Date.now() < holder.confirmUntil) {
+      holder.confirmUntil = 0;
       return true;
     }
-    button.confirmUntil = Date.now() + 5000;
+    holder.confirmUntil = Date.now() + 5000;
     toast(translate("confirm_again", message));
     return false;
   }
@@ -961,15 +979,17 @@
   function accountAlias(index) { return translate("account_n", index + 1); }
 
   // The names that tell accounts apart: titles, emails, credential file
-  // names and group labels of the current accounts, the labels of events,
-  // which keep the names of renamed and deleted accounts, and those of
-  // history series, which can name an account the status does not list
-  // yet; without the provider and group names they share. A name made
-  // of a shared name and the suffix of an account, such as "Claude#rk" or
-  // "Claude / GPT#main", counts only by its suffix ("#rk"), so masking
-  // blurs the suffix and leaves the service readable, as in "Claude#rk" of
-  // a Claude account with several quota groups in the chart's table and
-  // the detail heading. Longest first, so an email wins over a part of it.
+  // names, account names (the first line of note, whole where the title
+  // cuts it) and group labels of the current accounts, the labels of
+  // events, which keep the names of renamed and deleted accounts, and the
+  // labels and pins of history series, which can name an account the
+  // status does not list yet; without the provider and group names they
+  // share. A name made of a shared name and the suffix of an account, such
+  // as "Claude#rk" or "Claude / GPT#main", counts only by its suffix
+  // ("#rk"), so masking blurs the suffix and leaves the service readable,
+  // as in "Claude#rk" of a Claude account with several quota groups in the
+  // chart's table and the detail heading. Longest first, so an email wins
+  // over a part of it.
   function accountSecrets() {
     var common = {}, found = {};
     providerList().forEach(function (p) { common[p.title] = true; common[p.id] = true; });
@@ -982,12 +1002,15 @@
       if (name.length >= 2 && !common[name]) found[name] = true;
     };
     accounts.forEach(function (a) {
-      [a.title, a.email, a.name].forEach(function (name) { add(name); });
+      [a.title, a.email, a.name, String(a.note || "").split(/\r?\n/)[0]].forEach(function (name) { add(name); });
       (a.groups || []).forEach(function (g) { add(g.label); });
     });
     var past = [];
     ((status && status.events) || []).concat((history && history.events) || []).forEach(function (ev) { past.push(ev.label); });
-    ((history && history.series) || []).forEach(function (s) { if (s.label !== s.source_label) past.push(s.label); });
+    ((history && history.series) || []).forEach(function (s) {
+      if (s.label !== s.source_label) past.push(s.label);
+      past.push(s.auth_index);
+    });
     past.forEach(function (name) { add(name); });
     return Object.keys(found).sort(function (a, b) { return b.length - a.length; });
   }
@@ -1187,7 +1210,8 @@
     var parts = [];
     var last = parseTime(status.last_poll), next = parseTime(status.next_poll);
     if (last) parts.push(translate("last_poll", fmtClock(last), fmtAgo(last)));
-    if (next) parts.push(translate("next_poll", fmtClock(next), fmtIn(next)));
+    // Without new statuses the next query is not known to come.
+    if (next && statusFailures < STATUS_FAILURES_STALE) parts.push(translate("next_poll", fmtClock(next), fmtIn(next)));
     var meta = $("meta");
     clear(meta);
     meta.appendChild(document.createTextNode("v" + status.version));
@@ -1283,18 +1307,31 @@
   }
 
   // The accounts Magpie warms up (status.magpie_warmup, a list of pins), by
-  // the names the page shows: the service and the account name, else the
-  // email; an account the status does not list by its name in
-  // account_names, else its pin.
-  function warmupNames(pins, accounts, names, titleOf) {
+  // the names the page shows, as { service, name }: the service and the
+  // account name, else the email; an account the status does not list by
+  // its name in account_names, else its pin, without the service.
+  function warmupAccounts(pins, accounts, names, titleOf) {
     if (!Array.isArray(pins)) return [];
     return pins.filter(function (pin) { return typeof pin === "string" && pin; }).map(function (pin) {
       var account = (accounts || []).filter(function (a) { return a.auth_index === pin; })[0];
       var saved = names && typeof names[pin] === "string" ? names[pin].split(/\r?\n/)[0].trim() : "";
-      if (!account) return saved || pin;
+      if (!account) return { service: "", name: saved || pin };
       var name = (account.note || "").split(/\r?\n/)[0].trim() || account.email || saved || pin;
-      return titleOf(account.provider) + " " + name;
+      return { service: titleOf(account.provider), name: name };
     });
+  }
+
+  // The notice of the accounts Magpie warms up, from warmupAccounts. Each
+  // account name is SENSITIVE, whether or not masking knows it.
+  function warmupNotice(list) {
+    var mark = "\u0000", parts = translate("warmup_notice", mark).split(mark), names = [];
+    list.forEach(function (w, i) {
+      if (i) names.push(document.createTextNode(lang === "zh" ? "、" : ", "));
+      if (w.service) names.push(document.createTextNode(w.service + " "));
+      names.push(el("span", { class: SENSITIVE, text: w.name }));
+    });
+    return el("div", { class: "notice" }, [el("span", { class: "notice-icon", text: "!" }),
+      el("span", {}, maskedNodes(parts[0]).concat(names, maskedNodes(parts.slice(1).join(""))))]);
   }
 
   function renderNotices() {
@@ -1307,8 +1344,8 @@
     if (status.public) {
       if (!status.public.running && status.public.error) box.appendChild(notice(translate("public_error", status.public.error)));
     } else if (status.mcp && status.mcp.enabled && !status.mcp.running && status.mcp.error) box.appendChild(notice(translate("mcp_error", status.mcp.error)));
-    var warmup = warmupNames(status.magpie_warmup, status.accounts, rawConfig.account_names, providerTitle);
-    if (warmup.length) box.appendChild(notice(translate("warmup_notice", warmup.join(lang === "zh" ? "、" : ", "))));
+    var warmup = warmupAccounts(status.magpie_warmup, status.accounts, rawConfig.account_names, providerTitle);
+    if (warmup.length) box.appendChild(warmupNotice(warmup));
     renderZoneNotice();
     // No channel is how notifications are turned off, so it is a hint in the
     // settings rather than a notice.
@@ -1626,10 +1663,12 @@
       // An account whose usage Magpie withholds has nothing to refresh. The
       // refresh of an account Magpie reads only when asked is the one way
       // to have Magpie read it, and its title says what that costs.
+      var action = "refresh:" + account.auth_index, refreshState = actions[action] || (actions[action] = {});
       var refresh = account.usage_withheld ? null : el("button", { type: "button", class: "btn btn-ghost btn-sm no-snapshot", text: translate("refresh"),
-        title: account.read_when_asked ? translate("refresh_asked") : null, onclick: function () {
-          runAction(refresh, API + "/refresh", { auth_index: account.auth_index }, translate("refreshed", account.title));
+        title: account.read_when_asked ? translate("refresh_asked") : null, disabled: !!refreshState.busy, onclick: function () {
+          runAction(refresh, API + "/refresh", { auth_index: account.auth_index }, translate("refreshed", account.title), action);
         } });
+      if (refresh) refreshState.button = refresh;
       card.appendChild(el("div", { class: "account-head" }, [
         el("span", { class: "type-badge type-" + account.provider }, maskedNodes(account.title).concat(
           pooledAccount && weight !== 1 ? [el("span", { class: "account-weight", title: translate("weight"), text: "×" + fmtWeight(weight) })] : []
@@ -1750,15 +1789,17 @@
     }
     status.targets.forEach(function (t) {
       var st = targetStatus(t), title = groupTitle(t.key, t.label);
-      var button = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: translate("ignite_now"), onclick: function () {
+      var action = "ignite:" + t.key, state = actions[action] || (actions[action] = {});
+      var button = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: translate("ignite_now"), disabled: !!state.busy, onclick: function () {
         // Lamplighter cannot see the window of an account whose usage Magpie
         // withholds, and the reading of one Magpie reads only when asked
         // (read_when_asked) may be older than it, so their confirmation
         // promises no new window.
         var confirm = t.usage_withheld ? "ignite_confirm_withheld" : t.read_when_asked ? "ignite_confirm_unread" : "ignite_confirm";
-        if (!confirmed(button, translate(confirm, title))) return;
-        runAction(button, API + "/ignite", { target: t.key }, translate("ignited", title));
+        if (!confirmed(button, translate(confirm, title), action)) return;
+        runAction(button, API + "/ignite", { target: t.key }, translate("ignited", title), action);
       } });
+      state.button = button;
       var next = parseTime(t.next_due), reset = parseTime(t.reset), last = parseTime(t.last_success);
       var statusCell = el("td", {}, [badge(st.kind, st.text)]);
       if (st.title) statusCell.appendChild(el("div", { class: "cell-note" }, maskedNodes(st.title)));
@@ -2366,9 +2407,9 @@
     if (settingsFilled) renderAllShownGroups(effectiveConfig(), document.activeElement);
     renderServiceText();
     // Before the first load starts, start() loads the chosen window. A
-    // group that lost its windows drops the cached histories, and the
-    // chart is loaded again.
-    var dropped = noteBareGroups();
+    // change of the quota groups (see noteGroups) drops the cached
+    // histories, and the chart is loaded again.
+    var dropped = noteGroups();
     if ((renderWindowButtons() || dropped) && (history || historyLoading)) loadHistory(dropped);
     renderAccounts();
     renderTargets();
@@ -2377,6 +2418,7 @@
     renderHiddenChange();
     renderMcp();
     renderZoneChange();
+    renderStale();
   }
 
   function fetchStatus(timeout, signal) {
@@ -2386,25 +2428,88 @@
     });
   }
 
+  // Whether data is a status as recent as the one shown, by the time the
+  // plugin made it (now). Requests for the status run side by side, such
+  // as the periodic refresh, the poll after a save and an action, and an
+  // answer can arrive after that of a later request, seconds older. A
+  // status older by 5 minutes or more is taken: the plugin's clock was set
+  // back.
+  function statusNewer(data) {
+    var made = data && parseTime(data.now), shown = status && parseTime(status.now);
+    if (!made || !shown) return true;
+    var behind = shown.getTime() - made.getTime();
+    return behind <= 0 || behind >= 300000;
+  }
+
+  // Takes a status, unless it is older than the one shown; returns whether
+  // it took it. A status taken, from any answer, ends the connection
+  // notice (statusFailures).
   function useStatus(data) {
+    if (!statusNewer(data)) return false;
+    statusFailures = 0;
     status = data;
     renderStatus();
     reportLanguage();
+    return true;
   }
 
-  function loadStatus(timeout) {
-    return fetchStatus(timeout).then(useStatus);
+  // Status refreshes that failed in a row. A plugin that restarted has a
+  // new page token, which the page reads only as it loads, so its requests
+  // fail until it loads again. From STATUS_FAILURES_STALE on, a notice at
+  // the top says since when the data stands, with a button to load the
+  // page again; the page does not reload on its own, which could repeat
+  // without end.
+  var statusFailures = 0;
+  var STATUS_FAILURES_STALE = 2;
+
+  // Reads the status. A failure counts in statusFailures, unless it is one
+  // of the poll after a save (poll), which gives up after POLL_TIMEOUT: a
+  // plugin slow to answer is no broken connection. Any status read ends
+  // the count.
+  function loadStatus(timeout, poll) {
+    return fetchStatus(timeout).then(function (data) {
+      statusFailures = 0;
+      useStatus(data);
+      renderStale();
+    }, function (err) {
+      // A 401 asks for the key instead.
+      if (!poll && err.message !== "unauthorized") statusFailures++;
+      // The relative times of the header move on.
+      if (contentReady && status) { renderHeader(); renderStale(); }
+      throw err;
+    });
   }
 
-  function runAction(button, path, body, success) {
-    button.disabled = true;
+  function renderStale() {
+    var box = $("stale-notice");
+    clear(box);
+    box.hidden = !status || statusFailures < STATUS_FAILURES_STALE;
+    if (box.hidden) return;
+    var made = parseTime(status.now);
+    box.appendChild(el("span", { class: "notice-icon", text: "!" }));
+    box.appendChild(el("span", { class: "notice-text", text: translate("stale_notice", made ? fmtClock(made) : "—") }));
+    box.appendChild(el("button", { type: "button", class: "btn btn-secondary btn-sm", text: translate("reload"), onclick: function () { location.reload(); } }));
+  }
+
+  // action names the state of the button in actions, for a button that
+  // each status draws anew: a button drawn while the request is under way
+  // is disabled too.
+  function runAction(button, path, body, success, action) {
+    var state = action ? actions[action] || (actions[action] = {}) : null;
+    var busy = function (on) {
+      button.disabled = on;
+      if (!state) return;
+      state.busy = on;
+      if (state.button) state.button.disabled = on;
+    };
+    busy(true);
     return api("POST", path, body).then(function (data) {
-      if (data.status) { status = data.status; renderStatus(); }
+      if (data.status) useStatus(data.status);
       toast(data.ok ? success : translate("failed", data.error));
       loadHistory(true);
     }).catch(function (err) {
       if (err.message !== "unauthorized") toast(translate("failed", err.message));
-    }).then(function () { button.disabled = false; });
+    }).then(function () { busy(false); });
   }
 
   // Account names are saved in account_names of the config, keyed by the
@@ -2422,7 +2527,7 @@
     return patchConfig({ account_names: Object.keys(names).length ? names : null }).then(rereadConfig).then(function () {
       (status.accounts || []).forEach(function (a) { if (a.auth_index === account.auth_index) a.note = name; });
       return api("POST", API + "/refresh", { auth_index: account.auth_index, view: true }).then(function (data) {
-        if (data.status) { status = data.status; renderStatus(); }
+        if (data.status) useStatus(data.status);
       }, function () { /* the name shows after the next poll */ }).then(function () { loadHistory(true); });
     });
   }
@@ -2713,18 +2818,35 @@
     return bare;
   }
 
-  // Notes the groups without windows of the status (bareGroups) and
-  // returns true when one has lost its windows since the last status: the
-  // cached histories, as one prefetched while the group could be read,
-  // lack the series the history gives such a group, and are dropped. So
-  // are the requests under way, sent before: a new generation
-  // (historyGen) keeps their responses out of the cache, and no later
-  // request joins them.
-  var lastBare = null;
-  function noteBareGroups() {
-    var bare = bareGroups(), lost = lastBare !== null && Object.keys(bare).some(function (key) { return !lastBare[key]; });
-    lastBare = bare;
-    if (!lost) return false;
+  // The keys of the quota groups of the status: true for one without
+  // windows (bareGroups), false for one with.
+  function groupStates() {
+    var bare = bareGroups(), states = {};
+    (status.accounts || []).forEach(function (a) {
+      (a.groups || []).forEach(function (g) { if (g.key) states[g.key] = !!bare[g.key]; });
+    });
+    return states;
+  }
+
+  // Notes the quota groups of the status (groupStates) and returns true
+  // when they changed since the last status: a group came or left, as an
+  // account whose monitoring was turned on or off, or one added or
+  // deleted, or a group lost its windows or got them back, as while
+  // Magpie cannot read the account. The cached histories hold the series
+  // of the groups before, such as one prefetched while the group could be
+  // read, or those of a deleted account, which the history no longer
+  // gives, and are dropped. So are the requests under way, sent before: a
+  // new generation (historyGen) keeps their responses out of the cache,
+  // and no later request joins them. A window that a group no longer
+  // reports is no change: its history shows it as inactive.
+  var lastGroups = null;
+  function noteGroups() {
+    var states = groupStates(), before = lastGroups;
+    lastGroups = states;
+    if (before === null) return false;
+    var keys = Object.keys(states), changed = keys.length !== Object.keys(before).length ||
+      keys.some(function (key) { return before[key] !== states[key]; });
+    if (!changed) return false;
     historyCache = {};
     historyPending = {};
     historyGen++;
@@ -3386,6 +3508,13 @@
     ]));
   }
 
+  // The name of an account row in a tooltip at the value p of its line:
+  // indented under its total, with a suffix while Magpie cannot read the
+  // account (unread) and one where the value is estimated.
+  function accountTipText(row, p) {
+    return "　" + row.sub + (row.unread ? translate("unread_suffix_" + row.unread) : "") + (p && p[5] ? translate("estimated_suffix") : "");
+  }
+
   // Overview: one band per row on a shared time axis, the ignition lane
   // below, and a crosshair shared with the detail chart.
   function renderOverview(rows, box, end) {
@@ -3504,7 +3633,7 @@
       // An estimated value (see estimateLine and pooled) is marked as such.
       function account(row, strong) {
         var p = rowAt(row, t, limit);
-        tipRow(tip, "　" + row.sub + (row.unread ? translate("unread_suffix_" + row.unread) : "") + (p && p[5] ? translate("estimated_suffix") : ""), p ? p[1] : null, strong);
+        tipRow(tip, accountTipText(row, p), p ? p[1] : null, strong);
       }
       flat.forEach(function (f) {
         var r = f.row;
@@ -4281,7 +4410,7 @@
         tipRow(tip, translate("total") + (p && p[5] ? translate("estimated_suffix") : ""), p ? p[1] : null, true);
         row.children.slice(0, 6).forEach(function (c) {
           var q = rowAt(c, t, limit);
-          tipRow(tip, "　" + c.sub + (q && q[5] ? translate("estimated_suffix") : ""), q ? q[1] : null, false);
+          tipRow(tip, accountTipText(c, q), q ? q[1] : null, false);
         });
         if (row.children.length > 6) tip.appendChild(el("div", { class: "row muted", text: translate("more_accounts", row.children.length - 6) }));
       } else {
@@ -4731,21 +4860,26 @@
   var historyRange = "";
   var historyLoading = "";
   var historyFailed = "";
+  // A history request gives up after this long unless the caller sets
+  // another limit, so one that hangs does not hold historyLoading, which
+  // skips the refreshes of the chart (refreshHistory).
+  var HISTORY_TIMEOUT = 30000;
 
   function historyKey(kind, name) { return kind + "|" + name; }
 
   // Requests a history, or joins the request for it that is under way unless
-  // fresh is set; timeout is that of api. The cache keeps the response of
-  // the latest request, and the promise resolves to it. A request sent
-  // before the cache was dropped (noteBareGroups) resolves to its own
-  // response and leaves the cache as it is.
+  // fresh is set; timeout is that of api, HISTORY_TIMEOUT when not given.
+  // The cache keeps the response of the latest request, and the promise
+  // resolves to it. A request sent before the cache was dropped
+  // (noteGroups) resolves to its own response and leaves the cache as it
+  // is.
   function fetchHistory(kind, name, fresh, timeout) {
     var key = historyKey(kind, name);
     if (historyPending[key] && !fresh) return historyPending[key].promise;
     var seq = ++historySeq, gen = historyGen;
     var entry = { seq: seq };
     var done = function () { if (historyPending[key] === entry) delete historyPending[key]; };
-    entry.promise = api("GET", API + "/history?range=" + name + "&window=" + kind, undefined, timeout).then(function (data) {
+    entry.promise = api("GET", API + "/history?range=" + name + "&window=" + kind, undefined, timeout || HISTORY_TIMEOUT).then(function (data) {
       if (gen !== historyGen) return data;
       var cached = historyCache[key];
       if (!cached || cached.seq < seq) historyCache[key] = { seq: seq, data: data };
@@ -5022,10 +5156,13 @@
   // Without a saved time zone the field shows the browser's, marked as not
   // saved. Only the user saves it, by editing the field or with the button
   // in the mark, so the page never writes a time zone on its own. A draft,
-  // a failed value or the field being edited stays as it is.
+  // a failed value or the field being edited stays as it is. A time zone
+  // that timezone_offset_hours sets and the plugin uses counts as saved:
+  // the field stays empty and unmarked.
   function renderTimezone() {
     var input = $("settings").elements.timezone;
-    var saved = typeof rawConfig.timezone === "string" && rawConfig.timezone.trim() !== "";
+    var saved = typeof rawConfig.timezone === "string" && rawConfig.timezone.trim() !== "" ||
+      rawConfig.timezone_offset_hours != null && zoneSet(status);
     if (!saved && !input.value && !input.settingsDirty && !input.hasAttribute("aria-invalid") && document.activeElement !== input) {
       input.value = browserTimezone();
     }
@@ -5221,7 +5358,7 @@
     Array.prototype.forEach.call($("settings").elements, function (input) {
       if (tops.indexOf(inputTop(input)) < 0) return;
       intent.inputs.push(input);
-      intent.states.push({ value: input.value, checked: input.checked, edit: input.settingsEdit || 0 });
+      intent.states.push({ value: input.value, checked: input.checked, valid: input.type !== "number" || input.checkValidity(), edit: input.settingsEdit || 0 });
     });
     return intent;
   }
@@ -5237,7 +5374,7 @@
     var base = rawConfig[top];
     var state = function (input) {
       var i = intent ? intent.inputs.indexOf(input) : -1;
-      return i >= 0 ? intent.states[i] : { value: input.value, checked: input.checked };
+      return i >= 0 ? intent.states[i] : { value: input.value, checked: input.checked, valid: input.type !== "number" || input.checkValidity() };
     };
     // Without a saved object, start from the effective one, so a field whose
     // text does not parse keeps the value the plugin uses.
@@ -5266,7 +5403,8 @@
         value = saved.value;
         if (intent) intent.inputs.forEach(function (peer) { if (peer !== input && peer.name === input.name) intent.submitted.push(peer); });
       } else if (input.type === "number") {
-        if (saved.value === "") return;
+        // An empty or invalid field keeps the saved value, and its draft.
+        if (saved.value === "" || !saved.valid) return;
         value = Number(saved.value);
       } else value = saved.value.trim();
       setPath(patch, input.name, value);
@@ -5493,6 +5631,13 @@
     return values.every(isFinite) && values[0] >= values[1] && values[1] >= values[2];
   }
 
+  // The first threshold field the browser does not accept (min, max,
+  // step), else null.
+  function invalidThreshold() {
+    var form = $("settings");
+    return THRESHOLDS.map(function (name) { return form.elements[name]; }).filter(function (input) { return !input.checkValidity(); })[0] || null;
+  }
+
   // Each control owns an edit generation, including changes made while a
   // different control of the same top-level key is awaiting confirmation.
   function noteEdit(input) {
@@ -5558,9 +5703,27 @@
         input.reportValidity();
         return;
       }
-      if (input.value === "") { fillInput(input, effectiveConfig()); return; }
+      if (input.value === "") {
+        // An emptied field shows the saved value again, which ends a
+        // failure of its item; that of the thresholds, which save
+        // together, once the other two hold saved values in order.
+        fillInput(input, effectiveConfig());
+        input.settingsDirty = false;
+        var entry = host && host.saveEntries && host.saveEntries.get(saveItemKey(input));
+        var others = THRESHOLDS.indexOf(top) < 0 || thresholdsInOrder() && !invalidThreshold() &&
+          THRESHOLDS.every(function (name) { return !$("settings").elements[name].settingsDirty; });
+        if (entry && entry.failure && others) {
+          entry.owner = null;
+          entry.failure = null;
+          entry.state = "";
+          renderSaveState(host);
+        }
+        return;
+      }
     }
     if (THRESHOLDS.indexOf(top) >= 0) {
+      var invalid = invalidThreshold();
+      if (invalid) { setSaveState(host, "failed", invalid.validationMessage, input); return; }
       if (!thresholdsInOrder()) { setSaveState(host, "failed", translate("thresholds_order"), input); return; }
       tops = THRESHOLDS;
     }
@@ -5645,6 +5808,13 @@
   // token, which the plugin would not apply, and resolves to "".
   // Before it resolves, rawConfig takes the saved values of the patched keys
   // (keepSaved), so a field refilled after the save shows what was saved.
+  // A patch with a new admin key, from its button or from turning the page
+  // on (buildPatch), replaces the key this page sends, if it sends one
+  // (useKey). The plugin takes the new key before it answers, so while
+  // the save is under way a 401 to another request sent with the old key
+  // does not ask for a key (replacingKey, see api), which would reload the
+  // page with the old key and lose the new one; a 401 to the save itself
+  // does.
   function patchConfig(patch) {
     var token = newConfigToken(), body = {}, names = Object.keys(patch);
     names.forEach(function (name) { body[name] = patch[name]; });
@@ -5652,7 +5822,19 @@
       return api("PATCH", CONFIG_API, body).then(function (saved) { keepSaved(names, body, saved); return ""; });
     }
     body.config_token = token;
-    return api("PATCH", CONFIG_API, body).then(function (saved) {
+    var replace = typeof patch.admin_key === "string" && patch.admin_key && key ? key : "";
+    if (replace) replacingKey = replace;
+    var settle = function () { if (replace && replacingKey === replace) replacingKey = ""; };
+    var request = api("PATCH", CONFIG_API, body).then(function (saved) {
+      settle();
+      if (replace) useKey(patch.admin_key);
+      return saved;
+    }, function (err) {
+      settle();
+      if (replace && err.message === "unauthorized" && key === replace) askForKey(translate("key_invalid"));
+      throw err;
+    });
+    return request.then(function (saved) {
       keepSaved(names, body, saved);
       savedTokens.push(token);
       if (savedTokens.length > 200) savedTokens.shift();
@@ -5713,7 +5895,7 @@
   function pollApplied() {
     if (applyTimer || !applyWaits.length) return;
     applyTimer = setTimeout(function () {
-      loadStatus(POLL_TIMEOUT).catch(function () {}).then(function () {
+      loadStatus(POLL_TIMEOUT, true).catch(function () {}).then(function () {
         applyTimer = null;
         checkApplied();
         pollApplied();
@@ -5964,7 +6146,6 @@
     var say = claimState(saveHost(button), button), secret = newAdminKey();
     saveQueue = saveQueue.then(function () {
       return patchConfig({ admin_key: secret }).then(function (token) {
-        useKey(secret);
         showApplied(say, token, true);
         return rereadConfig();
       }, function (err) {
@@ -6029,7 +6210,7 @@
   // at most once a minute; failures stay silent like the periodic check.
   function checkUpdate() {
     api("POST", API + "/check-update", {}).then(function (data) {
-      if (data.status) { status = data.status; renderStatus(); }
+      if (data.status) useStatus(data.status);
     }).catch(function () {});
   }
 
@@ -6223,7 +6404,7 @@
       return api("POST", API + "/test-notify", {});
     }).then(function (data) {
       if (!data) return;
-      if (data.status) { status = data.status; renderStatus(); }
+      if (data.status) useStatus(data.status);
       renderTestResults(data.results);
       if (data.ok) toast(translate("test_sent"));
       else if (!data.results) toast(translate("failed", data.error));

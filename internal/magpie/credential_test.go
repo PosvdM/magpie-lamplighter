@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,10 +182,16 @@ func TestProxyFor(t *testing.T) {
 			map[string]any{"id": "claude", "accountProxies": map[string]string{"b@example.com": "@px01"}},
 			map[string]any{"id": "agy-cli", "proxy": "@pxssh"},
 			map[string]any{"id": "kimi", "proxy": "@gone"},
+			map[string]any{"id": "gemini", "proxy": "@grp"},
+			map[string]any{"id": "qwen", "proxy": "@solo"},
 		}}),
 		"settings.json": mustJSON(map[string]any{"proxy": "socks5h://10.0.0.1:1080", "proxies": []any{
 			map[string]any{"id": "px01", "name": "Tokyo", "url": "http://proxy.example:3128", "user": "u", "pass": "p@ss"},
 			map[string]any{"id": "pxssh", "name": "VPS", "url": "ssh://vps.example:22", "user": "root"},
+			// A group as Magpie keeps it: the first member's address copied
+			// into url. Magpie picks the member by health and latency.
+			map[string]any{"id": "grp", "name": "Group", "url": "http://proxy.example:3128", "members": []string{"px01", "pxssh"}, "mode": "latency"},
+			map[string]any{"id": "solo", "name": "Solo", "url": "http://solo.example:3128", "members": []string{}},
 		}}),
 	})
 	for _, c := range []struct{ provider, user, want string }{
@@ -193,15 +200,19 @@ func TestProxyFor(t *testing.T) {
 		{"claude", "b@example.com", "http://u:p%40ss@proxy.example:3128"},
 		{"claude", "other@example.com", "socks5h://10.0.0.1:1080"},
 		{"grok", "x", "socks5h://10.0.0.1:1080"},
+		{"qwen", "x", "http://solo.example:3128"},
 	} {
 		if got, err := h.proxyFor(c.provider, c.user); err != nil || got != c.want {
 			t.Errorf("proxyFor(%s, %s) = %q, %v; want %q", c.provider, c.user, got, err, c.want)
 		}
 	}
-	for _, provider := range []string{"agy-cli", "kimi"} {
-		if _, err := h.proxyFor(provider, "x"); err == nil {
-			t.Errorf("proxyFor(%s) succeeded", provider)
+	for _, provider := range []string{"agy-cli", "kimi", "gemini"} {
+		if got, err := h.proxyFor(provider, "x"); err == nil {
+			t.Errorf("proxyFor(%s) = %q, want an error", provider, got)
 		}
+	}
+	if _, err := h.proxyFor("gemini", "x"); err == nil || !strings.Contains(err.Error(), "代理组") {
+		t.Errorf("proxy group: %v", err)
 	}
 	// Without a proxy in Magpie's files, the environment's: egress then
 	// takes HTTPS_PROXY with NO_PROXY, which the npm shell maps from the

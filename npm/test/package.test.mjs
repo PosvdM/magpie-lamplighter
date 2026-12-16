@@ -74,6 +74,15 @@ test("check-dist finds a missing, empty or stale build, and Google's names in a 
     fs.writeFileSync(path.join(bin, "linux-arm64", "lamplighter"), "")
     fs.rmSync(path.join(bin, "darwin-amd64", "lamplighter"))
     assert.equal(problems(dir).length, 2)
+    // Windows has no execute bits to check; elsewhere a program without them
+    // is a problem.
+    fs.writeFileSync(path.join(bin, "linux-arm64", "lamplighter"), "x")
+    fs.writeFileSync(path.join(bin, "darwin-amd64", "lamplighter"), "x")
+    // darwin-amd64 was removed above; written anew, it has no execute bits.
+    fs.chmodSync(path.join(bin, "darwin-amd64", "lamplighter"), 0o755)
+    fs.chmodSync(path.join(bin, "linux-arm64", "lamplighter"), 0o644)
+    assert.deepEqual(problems(dir, "win32"), [])
+    if (process.platform !== "win32") assert.deepEqual(problems(dir, "linux"), ["dist/bin/linux-arm64/lamplighter is not executable"])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

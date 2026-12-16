@@ -18,7 +18,7 @@ node --test 'npm/test/*.test.mjs'
 
 测试使用假的 `host.Host` 和 HTTP 服务器，不会发送真实请求。`-race` 需要 cgo 和 C 编译器（如 gcc），本机没有时可以跳过，由 CI 运行。`npm/test/program.test.mjs` 会编译 Go 程序（没有 Go 时跳过），由外壳启动它，用它写入 `api-token` 的令牌调用 tool，再重新启动它，确认外壳读到新令牌后调用仍然成功；程序没有版本号，不会向 GitHub 查询新版本，`MAGPIE_ADDR` 指向回环地址上一个关闭的端口。
 
-推送到 `main`、`dev` 和 PR 时，GitHub Actions（`.github/workflows/ci.yml`）在 Linux 上检查 `gofmt -l .` 的输出为空，并运行 vet、带 race 检查的测试（`go test -race ./...`）、Node.js 语法检查、页面测试和 npm 外壳的测试。只改动 Markdown、`docs/` 或 `assets/` 的提交不触发。同一分支的新提交会取消仍在运行的旧任务。
+推送到 `main`、`dev` 和 PR 时，GitHub Actions（`.github/workflows/ci.yml`）在 Linux 上用 Go 1.26 和 Node.js 24（与 `release.yml` 相同）检查 `gofmt -l .` 的输出为空，运行 vet，为 Windows 编译一次（`GOOS=windows go build ./...`，检查 `internal/store/lock_windows.go` 等只在 Windows 上编译的文件），并运行带 race 检查的测试（`go test -race ./...`）、Node.js 语法检查、页面测试和 npm 外壳的测试。只改动 Markdown、`docs/` 或 `assets/` 的提交不触发。同一分支的新提交会取消仍在运行的旧任务。
 
 ## 本地运行
 
@@ -36,7 +36,7 @@ sh scripts/build.sh [版本号]
 
 脚本用 `CGO_ENABLED=0` 静态编译 linux、darwin、windows 各 amd64 和 arm64 六个平台的程序，放在 `dist/bin/<GOOS>-<GOARCH>/lamplighter`（Windows 为 `lamplighter.exe`），并把版本号写入 `dist/bin/VERSION`。版本号默认取 `package.json` 的 `version`，经 `-ldflags "-X main.version=…"` 写入程序，`lamplighter -version` 可以查看。程序是纯 Go，在任何一个平台上都能交叉编译全部六个平台。`dist/` 已在 `.gitignore` 中，构建产物不提交。
 
-`npm pack` 和 `npm publish` 先运行 `prepack`（`scripts/check-dist.mjs`），确认六个平台的程序都在、非空、有执行权限，`dist/bin/VERSION` 与 `package.json` 的版本号相同，且程序中没有 `testdata/google-words.txt` 列出的 Google 主机名、接口名和 OAuth 客户端（Lamplighter 不向 Google 发请求，`no_google_test.go` 用同一份列表检查源码），否则中止。包中的文件由 `package.json` 的 `files` 列出：`npm/` 下的入口和页面（不含 `npm/test/`）、`dist/bin/`，以及 npm 自动加入的 `README.md`、`LICENSE`、`package.json`。压缩后约 22 MB，解压后约 55 MB。用 `npm pack --dry-run` 可以查看包的内容和大小。
+`npm pack` 和 `npm publish` 先运行 `prepack`（`scripts/check-dist.mjs`），确认六个平台的程序都在、非空、有执行权限（Windows 上不检查执行权限），`dist/bin/VERSION` 与 `package.json` 的版本号相同，且程序中没有 `testdata/google-words.txt` 列出的 Google 主机名、接口名和 OAuth 客户端（Lamplighter 不向 Google 发请求，`no_google_test.go` 用同一份列表检查源码），否则中止。包中的文件由 `package.json` 的 `files` 列出：`npm/` 下的入口和页面（不含 `npm/test/`）、`dist/bin/`，以及 npm 自动加入的 `README.md`、`LICENSE`、`package.json`。压缩后约 22 MB，解压后约 55 MB。用 `npm pack --dry-run` 可以查看包的内容和大小。
 
 外壳的运行方式见[架构](./architecture.md#插件外壳)。
 

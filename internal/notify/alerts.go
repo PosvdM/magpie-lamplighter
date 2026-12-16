@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/config"
+	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 	"github.com/PosvdM/magpie-lamplighter/internal/redact"
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
@@ -438,9 +439,10 @@ func endedCycle(old *store.WindowState, now time.Time) *float64 {
 // the last reading of a cycle (endedCycle), only readings taken before the
 // reset time they report count: after a reset a provider may keep
 // reporting the passed reset time with the new cycle's value, which must
-// not count for the cycle that ended.
+// not count for the cycle that ended. A reading that is not a number
+// is left out: it would stay lowest, and JSON cannot store it.
 func lowerTo(ws *store.WindowState, w quota.Window, now time.Time) {
-	if !w.Reset.IsZero() && !now.Before(w.Reset) {
+	if !w.Reset.IsZero() && !now.Before(w.Reset) || math.IsNaN(w.Remaining) || math.IsInf(w.Remaining, 0) {
 		return
 	}
 	if remaining := w.Remaining; ws.Lowest == nil || remaining < *ws.Lowest {
@@ -599,6 +601,13 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 			old.Long = true
 		}
 		sevenDay := SevenDayClass(w, old)
+		ended := cycleEnded(old, w, now)
+		if ended {
+			// A new cycle is notified on its own: its first reading may
+			// already be below a threshold that the ended cycle was
+			// notified for, or below a lower one.
+			old.NotifiedSeverity = SeverityNormal
+		}
 		notified := old.NotifiedSeverity
 		if notified == "" {
 			notified = SeverityNormal
@@ -613,7 +622,7 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 			old.NotifiedSeverity = current
 		}
 
-		if cycleEnded(old, w, now) {
+		if ended {
 			if !unusedCycle(old) {
 				old.PendingRecovery = &store.PendingRecovery{At: now.Unix(), Previous: endedCycle(old, now), Lowest: old.Lowest}
 			}
@@ -729,14 +738,19 @@ type Problem struct {
 // (KindCredential), account disabled by the provider (KindSuspended) or
 // rate limited during ignition (KindRateLimited).
 func CredentialMessage(lang, label string, p Problem, loc *time.Location) Message {
-	head := joinNonEmpty(" · ", p.Status, p.Code)
+	// The code comes from the provider's error, like the summary.
+	head := joinNonEmpty(" · ", p.Status, redact.Text(p.Code))
 	source := T(lang, "source_query")
 	if p.Ignition {
 		source = T(lang, "source_ignite")
 	}
 	summary := truncate(redact.Text(p.Summary), 220)
-	// The appeal link comes from the provider's error, like the summary.
+	// The appeal link comes from the provider's error, like the summary;
+	// only an allowlisted appeal form is shown and used as the jump link.
 	appeal := redact.Text(p.AppealURL)
+	if !host.AllowedAppealURL(appeal) {
+		appeal = ""
+	}
 	var title string
 	var lines []string
 	switch p.Kind {
@@ -764,7 +778,7 @@ func CredentialMessage(lang, label string, p Problem, loc *time.Location) Messag
 			msg.Body = joinNonEmpty("\n", msg.Body, line)
 		}
 	}
-	if p.Kind == KindSuspended && strings.HasPrefix(appeal, "https://") {
+	if p.Kind == KindSuspended && appeal != "" {
 		msg.JumpURL = appeal
 	}
 	return msg

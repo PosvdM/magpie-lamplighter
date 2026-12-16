@@ -436,3 +436,35 @@ func TestResetFeedKeepsRecordsWhileNotificationsAreOff(t *testing.T) {
 		t.Fatalf("the pending schedule must go out once a channel is set up, sent %d", sent)
 	}
 }
+
+// The user name and password in the webhook URL are hidden in errors and
+// response snippets, even when the server repeats them alone.
+func TestWebhookErrorsHideURLLogin(t *testing.T) {
+	server, _ := captureServer(t, 401, "invalid credentials for hookuser pass=pw9")
+	u := strings.Replace(server.URL, "http://", "http://hookuser:pw9@", 1)
+	w, _ := webhookFromYAML(t, "webhook:\n  url: "+u+"/hook\n")
+	snippet, err := w.Deliver(context.Background(), testMessage)
+	if err == nil {
+		t.Fatal("HTTP 401 must fail")
+	}
+	for _, text := range []string{snippet, err.Error()} {
+		if strings.Contains(text, "hookuser") || strings.Contains(text, "pw9") {
+			t.Fatalf("leaks the URL login: %q", text)
+		}
+	}
+}
+
+// A null in success_json asks for that field to be there and be null: a
+// response of null, or one without the field, is a failure.
+func TestWebhookSuccessJSONNull(t *testing.T) {
+	for response, ok := range map[string]bool{`{"err":null}`: true, `{"err":null,"id":1}`: true, `null`: false, `{}`: false, `{"err":"x"}`: false} {
+		server, _ := captureServer(t, 200, response)
+		w, err := webhookFromYAML(t, "webhook:\n  url: "+server.URL+"\n  success_json:\n    err: null\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Deliver(context.Background(), testMessage); (err == nil) != ok {
+			t.Errorf("%s: err %v", response, err)
+		}
+	}
+}

@@ -307,6 +307,17 @@ test("all settings resolve to section headings or their own advanced legends", (
   assert.doesNotMatch(html, /data-save-in/);
 });
 
+test("the failure retry field stops at the backend's cap", () => {
+  const html = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
+  const config = fs.readFileSync(path.join(__dirname, "..", "config", "config.go"), "utf8");
+  const cap = config.match(/const MaxIgnitionWaitSeconds = (\d+)/)[1];
+  // post_success_hold_seconds, the other wait under the cap, has no field
+  // on the page.
+  const input = html.match(/<input name="ignition\.failure_retry_seconds"[^>]*>/);
+  assert.ok(input);
+  assert.match(input[0], new RegExp('\\smax="' + cap + '"'));
+});
+
 test("ordinary settings keep A's failure through B's save and reject stale replies after editing", () => {
   const ctx = stateContext(), heading = saveNode("H2");
   const a = saveNode("INPUT", { name: "a" }), b = saveNode("INPUT", { name: "b" });
@@ -345,6 +356,7 @@ test("account cards keep only identity in the heading and place actions after th
     return node;
   };
   const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden"], {
+    actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { accounts: [
       { name: "a", provider: "codex", title: "GPT#first", email: "first@example.com", plan: "Pro", groups: [] },
@@ -389,6 +401,7 @@ test("cards leave out hidden groups and groups without windows", () => {
   const win = [{ id: "five-hour", kind: "5h" }];
   const retired = { key: "antigravity:1:old", label: "", source_label: "", windows: null };
   const ctx = context(["renderAccounts", "hiddenGroups", "hiddenList", "groupHidden"], {
+    actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { config: { hidden_groups: ["antigravity|Claude / GPT"] }, accounts: [
       { name: "a", provider: "antigravity", title: "Antigravity", groups: [
@@ -429,6 +442,7 @@ test("an account whose usage Magpie withholds says so on its card, keeps its pla
     return node;
   };
   const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden"], {
+    actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { accounts: [
       { name: "a", provider: "antigravity", title: "Antigravity", plan: "Pro", usage_withheld: true, groups: [
@@ -1885,16 +1899,17 @@ test("the sandbox drops neither storage errors nor confirmations", () => {
 });
 
 test("Magpie's warm-up accounts are named as the page names them", () => {
-  const ctx = context(["warmupNames"]);
+  const ctx = context(["warmupAccounts"]);
   const title = (p) => ({ claude: "Claude", codex: "Codex" })[p] || p;
   const accounts = [
     { auth_index: "claude/a", provider: "claude", note: "Work\nsecond line", email: "a@example.com" },
     { auth_index: "codex/b", provider: "codex", email: "b@example.com" },
   ];
-  assert.deepEqual(plain(ctx.warmupNames(["claude/a", "codex/b", "claude/gone", "claude/off", "", 3], accounts, { "claude/off": "Spare" }, title)),
-    ["Claude Work", "Codex b@example.com", "claude/gone", "Spare"]);
-  assert.deepEqual(plain(ctx.warmupNames(undefined, accounts, {}, title)), []);
-  assert.deepEqual(plain(ctx.warmupNames(null, accounts, {}, title)), []);
+  assert.deepEqual(plain(ctx.warmupAccounts(["claude/a", "codex/b", "claude/gone", "claude/off", "", 3], accounts, { "claude/off": "Spare" }, title)), [
+    { service: "Claude", name: "Work" }, { service: "Codex", name: "b@example.com" }, { service: "", name: "claude/gone" }, { service: "", name: "Spare" },
+  ]);
+  assert.deepEqual(plain(ctx.warmupAccounts(undefined, accounts, {}, title)), []);
+  assert.deepEqual(plain(ctx.warmupAccounts(null, accounts, {}, title)), []);
 });
 
 test("enabling the page on the public listener saves a new admin key with it", () => {
@@ -1934,7 +1949,7 @@ test("the public listener state falls back to the MCP state", () => {
 test("a 401 asks for the key unless the page changed the key meanwhile", async () => {
   const asked = [];
   const ctx = context(["api"], {
-    key: "", PAGE_TOKEN: "", translate: (k) => k, setTimeout, clearTimeout, askForKey: (message) => asked.push(message),
+    key: "", replacingKey: "", PAGE_TOKEN: "", translate: (k) => k, setTimeout, clearTimeout, askForKey: (message) => asked.push(message),
     fetch: async () => ({ status: 401, ok: false, json: async () => ({ error: "unauthorized" }) }),
   });
   await assert.rejects(ctx.api("GET", "api/status"), /unauthorized/);
@@ -2505,7 +2520,7 @@ test("a change of the displayed time zone redraws the chart from the loaded hist
   assert.equal(ctx.zoneKey({ timezone: "Local", utc_offset_seconds: 3600 }), "browser");
   // Nothing new is fetched, and renderStatus calls it.
   assert.doesNotMatch(source.match(/  function renderZoneChange\(\) \{[^]*?\n  \}/)[0], /fetchHistory|loadHistory/);
-  assert.match(source, /renderMcp\(\);\n    renderZoneChange\(\);\n  \}/);
+  assert.match(source, /renderMcp\(\);\n    renderZoneChange\(\);\n    renderStale\(\);\n  \}/);
 });
 
 test("account events keep their account label, without the service in front again", () => {
@@ -4466,6 +4481,7 @@ test("a hidden quota group leaves its card block, and an account with only hidde
   };
   const win = [{ id: "five-hour", kind: "5h" }];
   const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden"], {
+    actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { ...HIDDEN, accounts: [
       { name: "ag", provider: "antigravity", title: "Antigravity", groups: [
@@ -4505,9 +4521,9 @@ test("a hidden quota group has no chart rows, total or table rows, also from his
     { auth_index: "3", provider: "claude", groups: [{ key: "claude:3:claude", label: "Claude", source_label: "Claude", windows: win(40) }] },
   ], group_order: [] };
   const ctx = context(["sharedGroups", "servicePrefix", "serviceShort", "shortPrefix", "groupName", "groupTitle", "chartRows", "estimateLine", "resetTimes", "lineAt", "pooledSamples", "valueAt", "hiddenGroups", "groupHidden",
-    "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "findRow", "windowKinds", "recentSamples", "historyKey", "bareGroups", "noteBareGroups"], {
+    "windowKind", "cycleFloor", "isReset", "accountWeight", "pooledRow", "parseTime", "findRow", "windowKinds", "recentSamples", "historyKey", "bareGroups", "groupStates", "noteGroups"], {
     status, providerTitle: (id) => ({ antigravity: "Antigravity" })[id] || id, rawConfig: {}, chartSort: "low", historyWindow: "5h", RESET_JUMP: 5,
-    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], historyCache: {}, chartWindow: "5h", range: "6h", rangeFor: () => "6h", lastBare: null,
+    gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], historyCache: {}, chartWindow: "5h", range: "6h", rangeFor: () => "6h", lastGroups: null,
   });
   vm.runInContext(pageVar("SERVICE_SHORT"), ctx);
   const series = (s, value) => ({ ...s, window: "five-hour", window_label: "5h", kind: "5h", points: [[now - 600, value], [now, value]], resets: [] });
@@ -5093,6 +5109,7 @@ test("a target of an account whose usage Magpie withholds shows how it is schedu
     return node;
   };
   const ctx = context(["targetStatus", "renderTargets", "ignitionSlots"], {
+    actions: {},
     status: { config: { ignition: { enabled: true, start_hour: 7, end_hour: 23 } }, targets: [
       { key: "antigravity:4:gemini", label: "Gemini", usage_withheld: true, next_due: "2026-11-21T12:00:00Z", consecutive_failures: 0 },
       { key: "antigravity:5:gemini", label: "Gemini", next_due: "2026-11-21T10:00:00Z", consecutive_failures: 0 },
@@ -5170,6 +5187,7 @@ test("an agy-cli account Magpie reads only when asked shows its reading, says wh
   };
   const gemini = (pin, windows) => ({ key: "antigravity:" + pin + ":antigravity:gemini-models", label: "Gemini", source_label: "Gemini", windows });
   const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden"], {
+    actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { accounts: [
       { name: "a", auth_index: "agy-cli/1", provider: "antigravity", title: "Antigravity", plan: "Pro", read_when_asked: true, groups: [
@@ -5312,24 +5330,23 @@ test("account rows have no refresh button, and their name and weight fields line
 });
 
 test("a group that loses its windows drops the cached histories", () => {
-  const ctx = context(["bareGroups", "noteBareGroups", "hiddenGroups", "groupHidden"], { rawConfig: {}, historyCache: {}, historyPending: {}, historyGen: 0, lastBare: null });
+  const ctx = context(["bareGroups", "groupStates", "noteGroups", "hiddenGroups", "groupHidden"], { rawConfig: {}, historyCache: {}, historyPending: {}, historyGen: 0, lastGroups: null });
   const claude = (unread) => ({ provider: "claude", groups: [{ key: "claude:3:claude:main", source_label: "Claude", unread, windows: unread ? [] : [{ kind: "5h" }, { kind: "7d" }] }] });
   ctx.status = { config: {}, accounts: [claude(false)] };
-  assert.equal(ctx.noteBareGroups(), false);
+  assert.equal(ctx.noteGroups(), false);
   ctx.historyCache["5h|12h"] = { data: { series: [] } };
   ctx.status = { config: {}, accounts: [claude(false)] };
-  assert.equal(ctx.noteBareGroups(), false);
+  assert.equal(ctx.noteGroups(), false);
   assert.equal(Object.keys(ctx.historyCache).length, 1);
   // Magpie can no longer read the account.
   ctx.status = { config: {}, accounts: [claude(true)] };
-  assert.equal(ctx.noteBareGroups(), true);
+  assert.equal(ctx.noteGroups(), true);
   assert.deepEqual(Object.keys(ctx.historyCache), []);
   // Still unread: kept.
   ctx.historyCache["5h|12h"] = { data: { series: [] } };
-  assert.equal(ctx.noteBareGroups(), false);
+  assert.equal(ctx.noteGroups(), false);
   assert.equal(Object.keys(ctx.historyCache).length, 1);
   // The renders load the chart again with the cache dropped.
-  assert.match(source.match(/var dropped = noteBareGroups\(\);\n\s*if \(\(renderWindowButtons\(\) \|\| dropped\) && \(history \|\| historyLoading\)\) loadHistory\(dropped\);/)[0], /loadHistory\(dropped\)/);
 });
 
 test("the day ticks of the chart follow the local calendar across a daylight saving change", () => {
@@ -5371,17 +5388,17 @@ test("the ticks of the chart cover the hour a change back repeats", () => {
 test("a history request sent before the cache is dropped stays out of it", async () => {
   const calls = [];
   const api = (method, url) => new Promise((resolve) => calls.push({ url, resolve }));
-  const ctx = context(["fetchHistory", "historyKey", "bareGroups", "noteBareGroups", "hiddenGroups", "groupHidden"], {
-    rawConfig: {}, historyCache: {}, historyPending: {}, historySeq: 0, historyGen: 0, lastBare: null, API: "/api", api,
+  const ctx = context(["fetchHistory", "historyKey", "bareGroups", "groupStates", "noteGroups", "hiddenGroups", "groupHidden"], {
+    rawConfig: {}, historyCache: {}, historyPending: {}, historySeq: 0, historyGen: 0, lastGroups: null, API: "/api", api, HISTORY_TIMEOUT: 30000,
   });
   const claude = (unread) => ({ provider: "claude", groups: [{ key: "claude:3:claude:main", source_label: "Claude", unread, windows: unread ? [] : [{ kind: "5h" }, { kind: "7d" }] }] });
   ctx.status = { config: {}, accounts: [claude(false)] };
-  ctx.noteBareGroups();
+  ctx.noteGroups();
   // The 5h prefetch goes out while the account can be read.
   const old = ctx.fetchHistory("5h", "12h");
   // Magpie can no longer read the account: the cache is dropped.
   ctx.status = { config: {}, accounts: [claude(true)] };
-  assert.equal(ctx.noteBareGroups(), true);
+  assert.equal(ctx.noteGroups(), true);
   // Switching to 5h does not join the old request.
   const fresh = ctx.fetchHistory("5h", "12h");
   assert.equal(calls.length, 2);
@@ -5391,4 +5408,372 @@ test("a history request sent before the cache is dropped stays out of it", async
   calls[1].resolve({ series: [{ group: "claude:3:claude:main" }] });
   assert.equal((await fresh).series.length, 1);
   assert.equal(ctx.historyCache["5h|12h"].data.series.length, 1);
+});
+
+// ---- Connection, masking, key, actions and settings checks ----
+
+test("status refreshes that fail twice in a row show since when the data stands, with a button to reload", async () => {
+  const nodes = {}, header = [];
+  let reloads = 0, answer = null;
+  const element = (tag, attrs = {}, children = []) => {
+    const node = saveNode(tag.toUpperCase(), attrs);
+    if (attrs.text) node.textContent = attrs.text;
+    node.onclick = attrs.onclick;
+    children.filter(Boolean).forEach(child => node.appendChild(child));
+    return node;
+  };
+  const ctx = context(["loadStatus", "renderStale", "parseTime"], {
+    statusFailures: 0, STATUS_FAILURES_STALE: 2, contentReady: true,
+    status: { now: "2026-12-16T06:30:00Z" },
+    $: (id) => nodes[id] || (nodes[id] = Object.assign(saveNode("DIV", { id }), { hidden: true })),
+    el: element, clear: node => { node.textContent = ""; }, translate: (key, value) => value === undefined ? key : key + ": " + value,
+    fmtClock: (t) => t.toISOString().slice(11, 16), renderHeader: () => header.push(ctx.statusFailures),
+    location: { reload: () => { reloads++; } },
+    fetchStatus: () => answer ? Promise.resolve(answer) : Promise.reject(new TypeError("Failed to fetch")),
+    useStatus: (data) => { ctx.status = data; },
+  });
+  await assert.rejects(ctx.loadStatus(), /Failed to fetch/);
+  assert.equal(nodes["stale-notice"].hidden, true);
+  await assert.rejects(ctx.loadStatus(), /Failed to fetch/);
+  const box = nodes["stale-notice"];
+  assert.equal(box.hidden, false);
+  assert.match(box.textContent, /stale_notice: 06:30/);
+  // The relative times of the header move on with each failure.
+  assert.deepEqual(header, [1, 2]);
+  const button = box.children.find((n) => n.tagName === "BUTTON");
+  assert.equal(button.textContent, "reload");
+  button.onclick();
+  assert.equal(reloads, 1);
+  // A 401 is the key's business, not the connection's.
+  ctx.statusFailures = 0;
+  ctx.fetchStatus = () => Promise.reject(new Error("unauthorized"));
+  await assert.rejects(ctx.loadStatus(), /unauthorized/);
+  await assert.rejects(ctx.loadStatus(), /unauthorized/);
+  assert.equal(ctx.statusFailures, 0);
+  // A status read again hides the notice; the page never reloads itself.
+  ctx.statusFailures = 2;
+  ctx.fetchStatus = () => Promise.resolve({ now: "2026-12-16T06:40:00Z" });
+  await ctx.loadStatus();
+  assert.equal(ctx.statusFailures, 0);
+  assert.equal(box.hidden, true);
+  assert.equal(reloads, 1);
+  assert.doesNotMatch(source.match(/  function loadStatus\([^]*?\n  }/)[0], /reload/);
+  // The notice has its place and its text in both languages.
+  assert.match(pageHtml(), /<div id="stale-notice" class="notice notice-stale" role="alert" hidden><\/div>/);
+  const vmCtx = vm.createContext({});
+  vm.runInContext(pageVar("I18N"), vmCtx);
+  for (const lang of ["zh", "en"]) {
+    assert.match(vm.runInContext("I18N." + lang + ".stale_notice", vmCtx), /\{0\}/, lang);
+    assert.ok(vm.runInContext("I18N." + lang + ".reload", vmCtx), lang);
+  }
+  // A stale header leaves out the next query, which would stay "soon".
+  assert.match(source.match(/  function renderHeader\([^]*?\n  }/)[0], /if \(next && statusFailures < STATUS_FAILURES_STALE\)/);
+  assert.match(source.match(/  function renderStatus\([^]*?\n  }/)[0], /renderStale\(\);/);
+});
+
+test("a status taken from any answer ends the connection notice, and the poll after a save does not count its failures", async () => {
+  const nodes = {};
+  const ctx = context(["loadStatus", "useStatus", "statusNewer", "renderStale", "parseTime"], {
+    statusFailures: 0, STATUS_FAILURES_STALE: 2, contentReady: true,
+    status: { now: "2026-12-16T06:30:00Z" },
+    $: (id) => nodes[id] || (nodes[id] = Object.assign(saveNode("DIV", { id }), { hidden: true })),
+    el: (tag, attrs = {}) => Object.assign(saveNode(tag.toUpperCase(), attrs), { text: attrs.text || "" }),
+    clear: node => { node.textContent = ""; }, translate: (key, value) => value === undefined ? key : key + ": " + value,
+    fmtClock: (t) => t.toISOString().slice(11, 16), renderHeader: () => {}, reportLanguage: () => {},
+    renderStatus: () => ctx.renderStale(),
+    fetchStatus: () => Promise.reject(new TypeError("Failed to fetch")),
+  });
+  // The poll after a save gives up after 4 seconds; a slow plugin is no
+  // broken connection.
+  await assert.rejects(ctx.loadStatus(4000, true), /Failed to fetch/);
+  await assert.rejects(ctx.loadStatus(4000, true), /Failed to fetch/);
+  assert.equal(ctx.statusFailures, 0);
+  assert.equal(nodes["stale-notice"].hidden, true);
+  assert.match(source.match(/  function pollApplied\([^]*?\n  }/)[0], /loadStatus\(POLL_TIMEOUT, true\)/);
+  // Periodic refreshes count.
+  await assert.rejects(ctx.loadStatus(), /Failed to fetch/);
+  await assert.rejects(ctx.loadStatus(), /Failed to fetch/);
+  assert.equal(nodes["stale-notice"].hidden, false);
+  // The status of an action's answer ends the notice at once.
+  assert.equal(ctx.useStatus({ now: "2026-12-16T06:35:00Z" }), true);
+  assert.equal(ctx.statusFailures, 0);
+  assert.equal(nodes["stale-notice"].hidden, true);
+});
+
+test("masking covers the names of Magpie's warm-up notice, account names and the pins of history series", () => {
+  const element = (tag, attrs = {}, children = []) => ({ tag, ...attrs, children: (children || []).filter(Boolean) });
+  const ctx = context(["accountSecrets", "maskedNodes", "warmupAccounts", "warmupNotice", "providerList", "providerTitle"], {
+    SENSITIVE: "account-sensitive", el: element, document: { createTextNode: (text) => ({ text }) }, lang: "zh",
+    translate: (key, value) => key === "warmup_notice" ? "预热：" + value + "。" : key,
+    status: { providers: [{ id: "claude", title: "Claude" }], events: [], accounts: [
+      { auth_index: "claude/1", provider: "claude", title: "Claude#averyveryverylongname…", email: "a@example.com", name: "claude-a.json",
+        note: "averyveryverylongname-of-25\nsecond line", groups: [{ key: "claude:1:main", label: "Claude#averyveryverylongname…", source_label: "Claude" }] },
+      { auth_index: "claude/2", provider: "claude", title: "Claude#work", email: "b@example.com", note: "work", groups: [] },
+    ] },
+    history: { events: [], series: [{ group: "claude:9:main", label: "Claude", source_label: "Claude", provider: "claude", auth_index: "claude/acct-secret-9" }] },
+  });
+  const secrets = ctx.accountSecrets();
+  for (const name of ["averyveryverylongname-of-25", "work", "claude/acct-secret-9"]) assert.ok(secrets.includes(name), name + " in " + secrets.join(" "));
+  assert.ok(!secrets.includes("second line"));
+  // The tooltip of a row of a series whose account the status lacks.
+  const tip = ctx.maskedNodes("　claude/acct-secret-9");
+  assert.deepEqual(plain(tip.map((n) => [n.text, n.class === "account-sensitive"])), [["　", false], ["claude/acct-secret-9", true]]);
+  // Each account name of the warm-up notice is in a span of its own, also
+  // the saved name or the pin of an account the status does not list.
+  const list = ctx.warmupAccounts(["claude/1", "claude/off", "claude/gone"], ctx.status.accounts, { "claude/off": "Spare" }, ctx.providerTitle);
+  assert.deepEqual(plain(list), [
+    { service: "Claude", name: "averyveryverylongname-of-25" }, { service: "", name: "Spare" }, { service: "", name: "claude/gone" },
+  ]);
+  const notice = ctx.warmupNotice(list);
+  const flat = (n) => [n].concat(...(n.children || []).map(flat));
+  const sensitive = flat(notice).filter((n) => n.class === "account-sensitive").map((n) => n.text);
+  assert.deepEqual(sensitive, ["averyveryverylongname-of-25", "Spare", "claude/gone"]);
+  const text = flat(notice).map((n) => n.text || "").join("");
+  assert.equal(text, "!预热：Claude averyveryverylongname-of-25、Spare、claude/gone。");
+  assert.match(source.match(/  function renderNotices\([^]*?\n  }/)[0], /warmupNotice\(warmup\)/);
+});
+
+test("while a save replaces the admin key, a 401 to a request with the old key neither asks for a key nor reloads", async () => {
+  const asked = [], stored = { k: "lladm_old" };
+  let answerPatch, answerPoll;
+  const ctx = context(["api", "patchConfig", "keepSaved", "useKey"], {
+    key: "lladm_old", replacingKey: "", PAGE_TOKEN: "", KEY_STORE: "k", CONFIG_API: "api/config", window: {},
+    PAGE_STATE_KEYS: ["mask_accounts"], savedTokens: [], pendingOrder: null, rawConfig: {},
+    newConfigToken: () => "t1", translate: (k) => k, setTimeout, clearTimeout,
+    askForKey: (message) => asked.push(message),
+    localStorage: { setItem: (k, v) => { stored[k] = v; } },
+    fetch: (path, opts) => new Promise((resolve) => {
+      const answer = (code, body) => resolve({ status: code, ok: code < 300, json: async () => body });
+      if (opts.method === "PATCH") answerPatch = answer; else answerPoll = answer;
+    }),
+  });
+  const save = ctx.patchConfig({ admin_key: "lladm_new" });
+  assert.equal(ctx.replacingKey, "lladm_old");
+  const poll = ctx.api("GET", "api/status");
+  // The plugin uses the new key before the answer to the save arrives.
+  answerPoll(401, { error: "unauthorized" });
+  await assert.rejects(poll, /unauthorized/);
+  assert.deepEqual(asked, []);
+  answerPatch(200, { admin_key: "lladm_new" });
+  assert.equal(await save, "t1");
+  assert.equal(ctx.key, "lladm_new");
+  assert.equal(stored.k, "lladm_new");
+  assert.equal(ctx.replacingKey, "");
+  // A 401 to the save itself tells the key is invalid.
+  const refused = ctx.patchConfig({ admin_key: "lladm_newer" });
+  answerPatch(401, { error: "unauthorized" });
+  await assert.rejects(refused, /unauthorized/);
+  assert.deepEqual(asked, ["key_invalid"]);
+  assert.equal(ctx.key, "lladm_new");
+  assert.equal(ctx.replacingKey, "");
+  // Other saves leave the 401 handling as it is.
+  const other = ctx.api("GET", "api/status");
+  answerPoll(401, { error: "unauthorized" });
+  await assert.rejects(other, /unauthorized/);
+  assert.deepEqual(asked, ["key_invalid", "key_invalid"]);
+  // Both ways to replace the key save it through patchConfig, which takes
+  // the new key: the button, and turning the page on, which adds a key.
+  assert.doesNotMatch(source.match(/  function generateAdminKey\([^]*?\n  }/)[0], /useKey/);
+  assert.match(source.match(/  function saveField\([^]*?\n  }/)[0], /return patchConfig\(patch\)/);
+});
+
+test("a status refresh keeps the confirmation and the request under way of the buttons it draws again", async () => {
+  const rows = saveNode("TBODY"), card = saveNode("DIV"), note = saveNode("P");
+  const toasts = [], requests = [];
+  let now = 1000;
+  const element = (tag, attrs = {}, children = []) => {
+    const node = saveNode(tag.toUpperCase(), attrs);
+    if (attrs.text) node.textContent = attrs.text;
+    node.disabled = !!attrs.disabled;
+    children.filter(Boolean).forEach(child => node.appendChild(child));
+    return node;
+  };
+  const ctx = context(["targetStatus", "renderTargets", "ignitionSlots", "confirmed", "runAction"], {
+    SANDBOXED: true, actions: {}, API: "api", lang: "zh", Date: { now: () => now },
+    status: { config: { ignition: { enabled: true, start_hour: 7, end_hour: 23 } }, targets: [{ key: "codex:1:gpt", label: "GPT", consecutive_failures: 0 }] },
+    $: id => ({ targets: rows, "ignition-card": card, "ignition-note": note })[id],
+    clear: node => { node.textContent = ""; }, el: element, pad: String,
+    translate: (key, value) => value === undefined ? key : key + ": " + value,
+    groupTitle: (key, label) => label, parseTime: () => null, badge: (kind, text) => element("span", { class: kind, text }),
+    maskedNodes: text => [element("span", { text })], fmtDateTime: String, fmtDateTimeDay: String,
+    toast: (text) => toasts.push(text), loadHistory: () => {}, useStatus: () => {},
+    api: () => new Promise((resolve) => requests.push(resolve)),
+  });
+  const button = () => rows.children[0].children[6].children[0];
+  ctx.renderTargets();
+  button().attrs.onclick();
+  assert.equal(toasts.length, 1);
+  // The status arrives between the two clicks.
+  ctx.renderTargets();
+  now += 3000;
+  button().attrs.onclick();
+  assert.equal(requests.length, 1);
+  assert.equal(button().disabled, true);
+  // Drawn again while the request is under way, the button stays disabled.
+  ctx.renderTargets();
+  assert.equal(button().disabled, true);
+  requests[0]({ ok: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(button().disabled, false);
+  ctx.renderTargets();
+  assert.equal(button().disabled, false);
+  // The refresh of a card keeps its state by account the same way.
+  const accounts = source.match(/  function renderAccounts\([^]*?\n  }/)[0];
+  assert.match(accounts, /"refresh:" \+ account\.auth_index/);
+  assert.match(accounts, /disabled: !!refreshState\.busy/);
+});
+
+test("a status older than the one shown is dropped, and the language report takes its status like any other", async () => {
+  const drawn = [];
+  const ctx = context(["useStatus", "statusNewer", "parseTime"], {
+    status: { now: "2026-12-16T06:30:02Z", n: 2 }, renderStatus: () => drawn.push(ctx.status.n), reportLanguage: () => {},
+  });
+  assert.equal(ctx.useStatus({ now: "2026-12-16T06:30:01Z", n: 1 }), false);
+  assert.equal(ctx.status.n, 2);
+  assert.deepEqual(drawn, []);
+  assert.equal(ctx.useStatus({ now: "2026-12-16T06:30:02Z", n: 3 }), true);
+  assert.equal(ctx.useStatus({ now: "2026-12-16T06:30:05Z", n: 4 }), true);
+  assert.deepEqual(drawn, [3, 4]);
+  // A status 5 minutes older or more comes from a clock set back.
+  assert.equal(ctx.useStatus({ now: "2026-12-16T06:25:06Z", n: 7 }), false);
+  assert.equal(ctx.useStatus({ now: "2026-12-16T06:25:05Z", n: 8 }), true);
+  // A status without a time, or the first one, is taken.
+  assert.equal(ctx.useStatus({ n: 5 }), true);
+  ctx.status = null;
+  assert.equal(ctx.useStatus({ now: "2026-12-16T06:00:00Z", n: 6 }), true);
+  const used = [];
+  const report = context(["reportLanguage"], {
+    status: { language: "zh" }, lang: "en", reportingLanguage: false, API: "api",
+    api: async () => ({ status: { language: "en" } }), useStatus: (data) => used.push(data),
+  });
+  report.reportLanguage();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(plain(used), [{ language: "en" }]);
+  // Every status the page takes goes through useStatus.
+  assert.doesNotMatch(source, /status = data\.status/);
+});
+
+test("a quota group that leaves the status, or comes back to it with windows, drops the cached histories", () => {
+  const ctx = context(["groupStates", "bareGroups", "noteGroups", "hiddenGroups", "groupHidden"], { rawConfig: {}, historyCache: {}, historyPending: {}, historyGen: 0, lastGroups: null });
+  const codex = { provider: "codex", groups: [{ key: "codex:1:gpt", source_label: "GPT", windows: [{ kind: "5h" }, { kind: "7d" }] }] };
+  const claude = (unread) => ({ provider: "claude", groups: [{ key: "claude:1:main", source_label: "Claude", unread, windows: unread ? [] : [{ kind: "5h" }] }] });
+  const cached = () => { ctx.historyCache["7d|1mo"] = { data: { series: [] } }; };
+  ctx.status = { config: {}, accounts: [codex, claude(false)] };
+  assert.equal(ctx.noteGroups(), false);
+  cached();
+  // An account whose monitoring is turned off, or that is deleted, leaves.
+  ctx.status = { config: {}, accounts: [claude(false)] };
+  assert.equal(ctx.noteGroups(), true);
+  assert.deepEqual(Object.keys(ctx.historyCache), []);
+  // Magpie cannot read the account, then can again.
+  cached();
+  ctx.status = { config: {}, accounts: [claude(true)] };
+  assert.equal(ctx.noteGroups(), true);
+  cached();
+  assert.equal(ctx.noteGroups(), false);
+  assert.equal(Object.keys(ctx.historyCache).length, 1);
+  ctx.status = { config: {}, accounts: [claude(false)] };
+  assert.equal(ctx.noteGroups(), true);
+  assert.equal(ctx.historyGen, 3);
+  // A new account comes in.
+  cached();
+  ctx.status = { config: {}, accounts: [claude(false), codex] };
+  assert.equal(ctx.noteGroups(), true);
+  // A window an account no longer reports keeps the cache: its history
+  // still shows it as inactive.
+  cached();
+  ctx.status = { config: {}, accounts: [claude(false), { provider: "codex", groups: [{ key: "codex:1:gpt", source_label: "GPT", windows: [{ kind: "5h" }] }] }] };
+  assert.equal(ctx.noteGroups(), false);
+  assert.equal(Object.keys(ctx.historyCache).length, 1);
+  assert.match(source, /var dropped = noteGroups\(\);\n\s*if \(\(renderWindowButtons\(\) \|\| dropped\) && \(history \|\| historyLoading\)\) loadHistory\(dropped\);/);
+});
+
+test("a save leaves out number fields of its key that are not valid, and the thresholds save only all valid", async () => {
+  const number = (name, value, valid = true) => ({ name, type: "number", value: String(value), checked: false, validationMessage: valid ? "" : name + " is out of range",
+    getAttribute: () => null, hasAttribute: () => false, checkValidity: () => valid });
+  const inputs = [
+    { name: "ignition.enabled", type: "checkbox", value: "on", checked: false, getAttribute: () => null, hasAttribute: () => false, checkValidity: () => true },
+    number("ignition.start_hour", "7.5", false), number("ignition.end_hour", 20),
+    number("notice_threshold", 150, false), number("low_threshold", 15), number("critical_threshold", 10),
+  ];
+  const elements = Object.assign(inputs.slice(), Object.fromEntries(inputs.map((i) => [i.name, i])));
+  const ctx = context(["topKey", "inputTop", "setPath", "captureIntent", "buildPatch", "thresholdsInOrder", "invalidThreshold"], {
+    $: () => ({ elements }), THRESHOLDS: ["notice_threshold", "low_threshold", "critical_threshold"],
+    rawConfig: { ignition: { enabled: true, start_hour: 7, end_hour: 22 } }, status: { config: {} },
+  });
+  const intent = ctx.captureIntent(["ignition"]);
+  assert.deepEqual(plain(ctx.buildPatch("ignition", intent)), { ignition: { enabled: false, start_hour: 7, end_hour: 20 } });
+  // The field left out keeps its draft.
+  assert.equal(intent.submitted.includes(inputs[1]), false);
+  assert.deepEqual(plain(ctx.buildPatch("ignition")), { ignition: { enabled: false, start_hour: 7, end_hour: 20 } });
+  assert.equal(ctx.invalidThreshold(), inputs[3]);
+  inputs[3].checkValidity = () => true;
+  assert.equal(ctx.invalidThreshold(), null);
+  const save = source.match(/  function saveField\([^]*?\n  }/)[0];
+  assert.match(save, /var invalid = invalidThreshold\(\);\n\s*if \(invalid\) \{ setSaveState\(host, "failed", invalid\.validationMessage, input\); return; \}/);
+});
+
+test("a number field emptied after a failure shows the saved value again without the failure", () => {
+  const legend = saveNode("LEGEND", { id: "poll-legend" });
+  const fieldset = { tagName: "FIELDSET", querySelector: () => legend };
+  const input = saveNode("INPUT", { name: "poll_interval_seconds" });
+  input.type = "number";
+  input.value = "10";
+  input.validationMessage = "Value must be >= 60";
+  input.closest = (selector) => selector === "fieldset" ? fieldset : null;
+  input.checkValidity = function () { return this.value === "" || Number(this.value) >= 60; };
+  input.reportValidity = () => {};
+  const ctx = stateContext(["saveField", "inputTop", "topKey", "getPath", "fillInput", "saveItemKey"], {
+    THRESHOLDS: ["notice_threshold", "low_threshold", "critical_threshold"],
+    status: { config: { poll_interval_seconds: 300 } }, rawConfig: {}, MCP_LISTEN: "127.0.0.1:8318", document: { activeElement: null },
+  });
+  input.settingsDirty = true;
+  ctx.saveField({ target: input });
+  assert.equal(input.getAttribute("aria-invalid"), "true");
+  input.value = "";
+  ctx.saveField({ target: input });
+  assert.equal(input.value, 300);
+  assert.equal(input.settingsDirty, false);
+  assert.equal(input.getAttribute("aria-invalid"), null);
+  assert.equal(legend.saveEntries.get("poll_interval_seconds").failure, null);
+  assert.equal(legend.textContent, "");
+});
+
+test("a time zone in effect by timezone_offset_hours is neither replaced by the browser's nor marked as not saved", () => {
+  const { ctx, input, unsaved, fill } = timezoneContext({ timezone_offset_hours: 8 }, {});
+  ctx.status.timezone = "UTC+8";
+  ctx.status.utc_offset_seconds = 28800;
+  ctx.zoneSet = (st) => !!(st && st.timezone && st.timezone !== "Local");
+  fill();
+  assert.equal(input.value, "");
+  assert.equal(unsaved.hidden, true);
+  // An offset the plugin does not use, as one out of range, changes nothing.
+  ctx.status.timezone = "Local";
+  input.value = "";
+  fill();
+  assert.equal(input.value, "Asia/Shanghai");
+  assert.equal(unsaved.hidden, false);
+});
+
+test("the tooltip of an account row says the account cannot be read, in the overview and the detail", () => {
+  const ctx = context(["accountTipText"], { translate: (key) => "(" + key + ")" });
+  assert.equal(ctx.accountTipText({ sub: "a@example.com", unread: "sign_in" }, [0, 50, 0, 50, 50, 2]), "　a@example.com(unread_suffix_sign_in)(estimated_suffix)");
+  assert.equal(ctx.accountTipText({ sub: "a@example.com" }, null), "　a@example.com");
+  assert.match(source.match(/  function renderOverview\([^]*?\n  }\n/)[0], /tipRow\(tip, accountTipText\(row, p\)/);
+  assert.match(source.match(/  function renderDetail\([^]*?\n  }\n/)[0], /tipRow\(tip, accountTipText\(c, q\)/);
+});
+
+test("the projection legend has its text in the page's language before the chart is drawn", () => {
+  assert.match(pageHtml(), /<span id="legend-projection" data-i18n="legend_projection_5h">/);
+});
+
+test("history requests give up after HISTORY_TIMEOUT, so a request that hangs does not hold the chart", () => {
+  const timeouts = [];
+  const ctx = context(["fetchHistory", "historyKey"], {
+    historyCache: {}, historyPending: {}, historySeq: 0, historyGen: 0, API: "api", HISTORY_TIMEOUT: 30000,
+    api: (method, url, body, timeout) => { timeouts.push(timeout); return new Promise(() => {}); },
+  });
+  ctx.fetchHistory("5h", "6h");
+  ctx.fetchHistory("7d", "1mo", true, 15000);
+  assert.deepEqual(timeouts, [30000, 15000]);
 });

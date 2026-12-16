@@ -377,6 +377,12 @@ func providerKeyRank(name string) int {
 // (ignite.SendMargin).
 const MaxGraceSeconds = 300
 
+// MaxIgnitionWaitSeconds caps post_success_hold_seconds and
+// failure_retry_seconds at a day. Ignition fires at most once per slot,
+// so a longer wait means nothing, and a very long one would make
+// ignite.Schedule walk through years of slots or overflow time.Duration.
+const MaxIgnitionWaitSeconds = 86400
+
 func clamp(value, minimum, maximum int) int {
 	if value < minimum {
 		return minimum
@@ -438,10 +444,10 @@ func (c *Config) normalize() {
 	c.CriticalThreshold = threshold(c.CriticalThreshold, 10, c.LowThreshold)
 	after := [3]float64{c.NoticeThreshold, c.LowThreshold, c.CriticalThreshold}
 	if before != after {
-		log.Printf("lamplighter: normalized notice/low/critical thresholds from %v to %v", before, after)
+		log.Printf("normalized notice/low/critical thresholds from %v to %v", before, after)
 	}
 	c.Timezone = strings.TrimSpace(c.Timezone)
-	if c.TimezoneOffsetHours != nil && (*c.TimezoneOffsetHours < -14 || *c.TimezoneOffsetHours > 14) {
+	if c.TimezoneOffsetHours != nil && !(*c.TimezoneOffsetHours >= -14 && *c.TimezoneOffsetHours <= 14) {
 		c.TimezoneOffsetHours = nil
 	}
 	c.PollIntervalSeconds = clamp(c.PollIntervalSeconds, 60, 0)
@@ -451,13 +457,21 @@ func (c *Config) normalize() {
 	c.Ignition.StartHour = clamp(c.Ignition.StartHour, 0, 23)
 	c.Ignition.EndHour = clamp(c.Ignition.EndHour, 0, 23)
 	if c.Ignition.GraceSeconds > MaxGraceSeconds {
-		log.Printf("lamplighter: ignition.grace_seconds %d is above %d, using %d", c.Ignition.GraceSeconds, MaxGraceSeconds, MaxGraceSeconds)
+		log.Printf("ignition.grace_seconds %d is above %d, using %d", c.Ignition.GraceSeconds, MaxGraceSeconds, MaxGraceSeconds)
 	}
 	c.Ignition.GraceSeconds = clamp(c.Ignition.GraceSeconds, 0, MaxGraceSeconds)
-	c.Ignition.FailureRetrySeconds = clamp(c.Ignition.FailureRetrySeconds, 60, 0)
+	for _, wait := range []struct {
+		name  string
+		value *int
+	}{{"failure_retry_seconds", &c.Ignition.FailureRetrySeconds}, {"post_success_hold_seconds", &c.Ignition.PostSuccessHoldSeconds}} {
+		if *wait.value > MaxIgnitionWaitSeconds {
+			log.Printf("ignition.%s %d is above %d, using %d", wait.name, *wait.value, MaxIgnitionWaitSeconds, MaxIgnitionWaitSeconds)
+		}
+	}
+	c.Ignition.FailureRetrySeconds = clamp(c.Ignition.FailureRetrySeconds, 60, MaxIgnitionWaitSeconds)
 	c.Ignition.MaxTransientFailures = clamp(c.Ignition.MaxTransientFailures, 1, 10)
 	c.Ignition.FailureBackoffMultiplier = clamp(c.Ignition.FailureBackoffMultiplier, 1, 10)
-	c.Ignition.PostSuccessHoldSeconds = clamp(c.Ignition.PostSuccessHoldSeconds, 15, 0)
+	c.Ignition.PostSuccessHoldSeconds = clamp(c.Ignition.PostSuccessHoldSeconds, 15, MaxIgnitionWaitSeconds)
 	c.CodexResetUpdates.PollSeconds = clamp(c.CodexResetUpdates.PollSeconds, 300, 0)
 	c.HistoryRetentionDays = clamp(c.HistoryRetentionDays, 1, 365)
 	c.RecoveryNotify.FiveHour = recoveryMode(c.RecoveryNotify.FiveHour)

@@ -39,12 +39,26 @@ test("limit is an integer from 1 to 100, the other arguments strings", () => {
   }
 })
 
+// goDescriptions reads the tool descriptions toolDefinitions gives: the
+// descriptions map, and the not-ready sentence added to every tool but one.
+function goDescriptions() {
+  const literal = '("(?:[^"\\\\]|\\\\.)*")'
+  const body = server.match(/descriptions := map\[string\]string\{([\s\S]*?)\n\t\}/)[1]
+  const out = {}
+  for (const m of body.matchAll(new RegExp(`"([a-z_]+)":\\s*${literal}`, "g"))) out[m[1]] = JSON.parse(m[2])
+  const added = server.match(new RegExp(`if name != "([a-z_]+)" \\{\\s*description \\+= ${literal}`))
+  for (const name of Object.keys(out)) if (name !== added[1]) out[name] += JSON.parse(added[2])
+  return out
+}
+
 test("each description is internal/mcp's", () => {
-  // the first sentence of each description is in server.go
-  for (const [name, def] of Object.entries(TOOLS)) {
-    const first = def.description.split(". ")[0]
-    assert.ok(server.includes(first), `${name}: ${first}`)
-  }
+  const go = goDescriptions()
+  assert.deepEqual(Object.keys(go).sort(), Object.keys(TOOLS).sort())
+  for (const [name, def] of Object.entries(TOOLS)) assert.equal(def.description, go[name], name)
+})
+
+test("list_quotas names history_unavailable", () => {
+  assert.match(TOOLS.list_quotas.description, /history_unavailable=true/)
 })
 
 test("toolArguments keeps strings, writes limit as digits and leaves out absent ones", () => {
@@ -54,4 +68,10 @@ test("toolArguments keeps strings, writes limit as digits and leaves out absent 
   assert.throws(() => toolArguments("list_quotas", { account: ["a"] }), /must be strings/)
   assert.throws(() => toolArguments("list_quotas", { limit: 5 }), /^Error: Unknown argument: limit$/)
   assert.throws(() => toolArguments("refresh_quotas", { provider: "codex" }), /Unknown argument: provider/)
+})
+
+test("no description names a state the engine never returns", () => {
+  // The engine has no disabled state: Magpie stops a disabled plugin.
+  for (const [name, def] of Object.entries(TOOLS)) assert.ok(!/disabled/.test(def.description), name)
+  assert.ok(!/state=disabled|disabled plugin/.test(server))
 })

@@ -76,8 +76,8 @@ const errSameKeysPublic = "admin_key 与 mcp_key 相同，对外监听不提供�
 func New(store *config.Store, cfg config.Config, parseErr error, e *engine.Engine, version, token string) *Server {
 	backend := engine.NewMCPBackend(e)
 	s := &Server{store: store, engine: e, mcp: mcp.New(backend, version), tools: backend, token: token}
-	s.handler = guardInternal(s.routes(web.PageWith(token)), token)
-	s.mcp.SetWeb(s.routes(web.Page()))
+	s.handler = guardInternal(s.routes(web.PageWith(token), false), token)
+	s.mcp.SetWeb(s.routes(web.Page(), true))
 	s.apply(cfg, parseErr)
 	return s
 }
@@ -175,12 +175,18 @@ func (s *Server) status() statusResponse {
 // Handler serves the internal listener.
 func (s *Server) Handler() http.Handler { return s.handler }
 
-// routes returns the routes of both listeners, serving page at /.
-func (s *Server) routes(page []byte) http.Handler {
+// routes returns the routes of both listeners, serving page at /. The
+// page of the public listener (public) may be framed only by its own
+// origin; that of the internal listener has no such rule, as Magpie's
+// management page frames it.
+func (s *Server) routes(page []byte, public bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		if public {
+			w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+		}
 		w.Write(page)
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {

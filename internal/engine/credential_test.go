@@ -294,6 +294,39 @@ func TestShortQueryRejectionIsNoProblem(t *testing.T) {
 	}
 }
 
+// Each new credential waits out queryProblemAge and queryProblemCount
+// again before a rejected query holds ignition, also after the same
+// problem was confirmed on the credential before it.
+func TestRejectedQueryOfEachNewCredentialMustLast(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{t: round3At(12, 0, 0, 0)}
+	e, _ := newTestEngine(t, standardHost(c), c)
+	e.poll(ctx, e.config(), c.t, "", false)
+	cred := e.creds["1"]
+	rejected := &quota.HTTPError{Status: 401, Body: `{"error":{"code":"invalid_grant"}}`}
+	reject := func(fingerprint string) {
+		for i := 0; i < queryProblemCount; i++ {
+			if i > 0 {
+				c.add(queryProblemAge / (queryProblemCount - 1))
+			}
+			e.noteQueryFailure(ctx, cred, fingerprint, rejected)
+		}
+		if !e.credentialBlocked("1") {
+			t.Fatalf("%s not held after a lasting rejection: %+v", fingerprint, *e.state.Credentials["1"])
+		}
+	}
+	reject("FP1")
+	c.add(time.Hour)
+	e.noteFingerprint(cred, "FP2")
+	reject("FP2")
+	c.add(time.Hour)
+	e.noteFingerprint(cred, "FP3")
+	e.noteQueryFailure(ctx, cred, "FP3", rejected)
+	if st := e.state.Credentials["1"]; e.credentialBlocked("1") || st.QueryCount != 1 {
+		t.Fatalf("held after one rejection of a new credential: %+v", *st)
+	}
+}
+
 func TestRateLimitedIgnitionNotifiesWithPauseEnd(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 12, 0, 0, 0, shanghai)}
 	h := claudeIgnitionHost(c, nil)
@@ -510,14 +543,20 @@ func TestUnknownFingerprintIsSampledAgain(t *testing.T) {
 }
 
 // A problem a query found and an ignition confirmed after a new login ends
-// only with a successful ignition, not with the next working query.
+// only with a successful ignition, not with the next working query. The
+// query after the new login fails for another reason: one that found the
+// same problem would hold the new login itself, without an ignition
+// (TestQueryHoldsAChangedCredentialWithTheSameProblem).
 func TestIgnitionConfirmsAQueryProblem(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 16, 7, 0, 0, 0, shanghai)}
 	h := codexIgnitionHost(c)
 	h.files["1"] = `{"access_token":"t1","refresh_token":"r1"}`
-	rejected := false
+	rejected, down := false, false
 	base := h.http
 	h.http = func(req httpRequest) httpResponse {
+		if req.URL == providers.CodexUsageURL && down {
+			return httpResponse{StatusCode: 502}
+		}
 		if req.URL == providers.CodexUsageURL && rejected {
 			return httpResponse{StatusCode: 403, Body: []byte(tosBody)}
 		}
@@ -539,7 +578,9 @@ func TestIgnitionConfirmsAQueryProblem(t *testing.T) {
 		t.Fatalf("query problem: %d ignitions, %+v", len(h.executed), sender.sent)
 	}
 	h.files["1"] = `{"access_token":"t1-new","refresh_token":"r1-new"}`
+	down = true
 	e.poll(ctx, cfg, c.t, "", false)
+	down = false
 	e.performDue(ctx, cfg)
 	if st := e.state.Credentials["1"]; len(h.executed) != 1 || st.Source != sourceQuery || !st.Ignited || !e.credentialBlocked("1") || len(sender.sent) != 1 {
 		t.Fatalf("ignition after a new login: %d ignitions, state %+v, sent %+v", len(h.executed), st, sender.sent)

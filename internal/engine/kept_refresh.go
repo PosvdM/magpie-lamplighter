@@ -355,14 +355,25 @@ func (j *keptJob) untry() { j.record.Tried = j.tried }
 // the loop is asked for another refresh (keptRefreshWanted), which the
 // round's turn, still unused, may go to. One not sent because the loop did
 // not save state.json in time (errKeptLoopBusy) is not recorded as tried,
-// shows no error either, and asks for another refresh. One not sent for
+// shows no error either, and asks for another refresh. One the host
+// refused because the account was refreshed within its gap
+// (host.ErrRefreshLimited), as by a refresh Lamplighter did not record,
+// is no failure either: it is not recorded as tried, shows no error and
+// asks for another refresh, and the account is not picked again within
+// keptSendGap of the refusal (keptLimited), the gap the host keeps for a
+// Claude account. One not sent for
 // another reason, as when state.json cannot be saved before it
-// (prewriteKeptSent) or the host refuses it (host.ErrRefreshUnsent), counts
-// for none of them. For a refresh not sent after the save before it, the
-// time of trying is taken back before state.json takes back the time of
-// sending, so that state.json keeps neither. Its error becomes the
-// account's error on the page in either case, unless the refresh was no
-// longer due.
+// (prewriteKeptSent) or the host refuses it (host.ErrRefreshUnsent), such
+// as for an account Magpie cannot refresh, does not take the round's turn
+// either, but is recorded as tried and as a failure (noteKeptRefresh), and
+// asks for another refresh: the account waits for keptRefreshGap, and the
+// turn goes to the next account due, which an account the host keeps
+// refusing would otherwise never leave. For a refresh not sent after the
+// save before it, the time of trying is taken back before state.json
+// takes back the time of sending, so that state.json keeps neither until
+// the loop records the try again in memory, which its next save writes.
+// Its error becomes the account's error on the page in either case,
+// unless the refresh was no longer due.
 //
 // When the loop is stopping, also when it stops while it reads the kept
 // quotas again, the times of a refresh not sent are taken back, and
@@ -430,10 +441,19 @@ func (e *Engine) finishKeptJob(ctx context.Context, cfg config.Config, r refresh
 		e.keptRefreshWanted = true
 		e.logf("debug", "后台循环繁忙，这次没有刷新 %s 的额度", label)
 		return out
+	case !r.sent && errors.Is(r.err, host.ErrRefreshLimited):
+		if e.keptLimited == nil {
+			e.keptLimited = map[string]int64{}
+		}
+		e.keptLimited[pin] = job.at
+		e.keptRefreshWanted = true
+		e.logf("debug", "%s 刚刷新过，这次没有刷新：%v", label, r.err)
+		return out
+	case !r.sent:
+		job.record.Tried = job.at
+		e.keptRefreshWanted = true
 	}
-	if r.sent {
-		e.noteKeptRefresh(pin, err == nil)
-	}
+	e.noteKeptRefresh(pin, err == nil)
 	e.renewElapsed(ctx, cfg, cred)
 	if err == nil {
 		e.noteCredentialOK(ctx, cred, sourceQuery)
