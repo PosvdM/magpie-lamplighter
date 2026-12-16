@@ -292,7 +292,7 @@ func fill(template string, values map[string]string, escape func(string) string)
 }
 
 // secrets returns the parts of the settings that may be keys or tokens: the
-// URL, its longer path segments and query values, the header values and
+// URL, its user name and password, its longer path segments and query values, the header values and
 // their longer words, and the longer strings of a JSON body, such as an
 // ntfy topic or a Telegram chat ID.
 func (w *Webhook) secrets() []string {
@@ -303,6 +303,16 @@ func (w *Webhook) secrets() []string {
 		}
 	}
 	if parsed, err := url.Parse(w.URL); err == nil {
+		// The login of the URL is hidden whatever its length; a user name
+		// shorter than 3 characters would hide the letters of every word.
+		if user := parsed.User; user != nil {
+			if name := user.Username(); len(name) >= 3 {
+				found = append(found, name)
+			}
+			if pass, ok := user.Password(); ok && pass != "" {
+				found = append(found, pass)
+			}
+		}
 		for _, segment := range strings.Split(parsed.Path, "/") {
 			add(segment)
 		}

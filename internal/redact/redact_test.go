@@ -79,3 +79,44 @@ func TestWriter(t *testing.T) {
 		t.Fatalf("log %q", got)
 	}
 }
+
+// A credential field with a quoted value loses the whole string, spaces
+// and escaped quotes included, and keeps its quotes; an object or array
+// value is left to the rules for its own fields. The result still parses
+// and redacting it again changes nothing.
+func TestTextFieldValues(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`{"password":"hello world","n":1}`, `{"password":"…","n":1}`},
+		{`{"password": "a \"b\" c"}`, `{"password": "…"}`},
+		{`{"secret":'x y'}`, `{"secret":'…'}`},
+		{`{"token":{"access_token":"abc"}}`, `{"token":{"access_token":"…"}}`},
+		{`{"secret":["a b","c"],"api_key":"k"}`, `{"secret":["a b","c"],"api_key":"…"}`},
+		{`{"token":12345}`, `{"token":"…"}`},
+		{`{"token":null,"password":false}`, `{"token":null,"password":false}`},
+		{`{"password":""}`, `{"password":"…"}`},
+		// An error that quotes a JSON body, its quotes escaped.
+		{`outer: "{\"access_token\":\"short_secret_123\",\"password\":\"my Pass\"}"`, `outer: "{\"access_token\":\"…\",\"password\":\"…\"}"`},
+		{`"{\"token\":42}"`, `"{\"token\":\"…\"}"`},
+		// A body cut off in a value.
+		{`{"refresh_token":"1//0gTrunc`, `{"refresh_token":"…`},
+		{`password=hunter2 and more`, `password=… and more`},
+	} {
+		got := Text(c.in)
+		if got != c.want {
+			t.Errorf("Text(%s) = %s, want %s", c.in, got, c.want)
+		}
+		if again := Text(got); again != got {
+			t.Errorf("Text(%s) = %s, not %s", got, again, got)
+		}
+	}
+	for _, body := range []string{
+		`{"error":{"message":"bad","token":{"access_token":"abc"}}}`,
+		`{"error":{"message":"x","password":"hello world","secret":[1,2],"token":7,"api-key":null}}`,
+		`{"e":"{\"access_token\":\"abc def\",\"token\":1}"}`,
+	} {
+		var v any
+		if err := json.Unmarshal([]byte(Text(body)), &v); err != nil {
+			t.Errorf("%s -> %s: %v", body, Text(body), err)
+		}
+	}
+}
