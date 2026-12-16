@@ -35,7 +35,7 @@ Lamplighter 是一个 Go 程序。Magpie 的插件 `magpie-lamplighter`（npm �
 
 启动顺序（`main.go` 的 `run`）：检查 `-listen`，创建数据目录，取得 `instance.lock`，然后读取 `config.json`，生成接口令牌并写入 `api-token`，开内部监听，按配置开对外监听，最后启动后台循环（它读取 `state.json`）。`instance.lock` 是独占文件锁（Unix 上用 `flock`，Windows 上以不共享的方式打开文件），保证同一时间只有一个进程使用数据目录。Magpie 的 `plugin update` 等命令会另起一个插件宿主，它启动的程序使用另一个端口和同一个数据目录；这个程序拿不到锁时每秒重试一次（`lockRetry`），不读取数据目录中的文件，也不监听任何端口，收到 SIGINT 或 SIGTERM 时直接退出。每次重试前和拿到锁后都检查是否已收到退出信号，已收到时释放锁直接退出，不读配置、不写 `api-token`、不绑定端口。拿到锁时前一个进程已经退出，所以从磁盘读到的是它最后写入的配置和状态。等待期间插件宿主调用 tool 连不上内部监听，约 10 秒后报错。
 
-退出顺序（`main.go` 的 `shutdown`）：先调用 `server.Server.Shutdown`（步骤见“HTTP 接口”的“对外监听”中的“关闭”），它返回后不再写 `config.json`；再关闭内部监听，等其中的请求最多 5 秒（`shutdownTimeout`），超时时关闭连接；最后释放锁，`main` 随即返回，进程退出。后台循环 10 秒内没有结束时照样释放锁，它随进程结束；`state.json` 先写临时文件再改名（`store.StateFile.Save`），不会留下写了一半的文件。
+退出顺序（`main.go` 的 `shutdown`）：先调用 `server.Server.Shutdown`（步骤见“HTTP 接口”的“对外监听”中的“关闭”），它返回后不再写 `config.json`；再关闭内部监听，等其中的请求最多 5 秒（`shutdownTimeout`），超时时关闭连接；最后释放锁，`main` 随即返回，进程退出。后台循环 10 秒内没有结束时照样释放锁，它随进程结束；`state.json` 先写临时文件并落盘再改名（`store.StateFile.Save`），不会留下写了一半的文件。
 
 ## 插件外壳
 
@@ -847,7 +847,7 @@ Did Codex Reset 每 `poll_seconds` 秒（最少 300 秒，对齐时间边界）�
 
 | 文件 | 内容 |
 | --- | --- |
-| `state.json` | `groups`：每个窗口的通知基线和最近一次成功主动查询确认的窗口集合；`scheduler`：每个额度组的点火状态，包括上次成功、失败和熔断、滑动占位的观测、这个时刻计划的发送时间（`plan_slot_epoch`、`plan_due_epoch`）和对这个目标关闭的时刻（`closed_slot_epoch`，见“点火”的“时间”）；旧文件没有后三项时照常加载（没有 `closed_slot_epoch` 时按上次失败补记当前时刻，见“点火”的“时间”），0.1.17 发布前写入的 `known_reset_epoch` 读取时忽略。账号不在 Magpie 的账号列表中（删除、在 Magpie 中关闭或服务不监控）时清掉这三项（`clearUnloadedPlans`），上次成功等其余状态保留：只按最近一次成功读到的账号列表判断，账号在列表中、只是没有读数（如重启后第一次查询失败）时保留，列表为空时全部清掉，还没读到列表时不清；`codex_reset_updates`：已见记录和已推送的排期；`language`：通知语言；`plans`：各账号的原始套餐值、上次主动查询的窗口和待发送的套餐变化通知，0.1.12 及更早版本写入的 `checked`、`recheck_until` 读取时忽略；`credentials`：各账号的凭证问题、指纹和通知状态（见“凭证问题”）；`kept_refresh`：各 Claude 账号请 Magpie 刷新的记录，用于刷新间隔和退避（见“额度记录”的“Claude 的读取”）。写入临时文件后替换 |
+| `state.json` | `groups`：每个窗口的通知基线和最近一次成功主动查询确认的窗口集合；`scheduler`：每个额度组的点火状态，包括上次成功、失败和熔断、滑动占位的观测、这个时刻计划的发送时间（`plan_slot_epoch`、`plan_due_epoch`）和对这个目标关闭的时刻（`closed_slot_epoch`，见“点火”的“时间”）；旧文件没有后三项时照常加载（没有 `closed_slot_epoch` 时按上次失败补记当前时刻，见“点火”的“时间”），0.1.17 发布前写入的 `known_reset_epoch` 读取时忽略。账号不在 Magpie 的账号列表中（删除、在 Magpie 中关闭或服务不监控）时清掉这三项（`clearUnloadedPlans`），上次成功等其余状态保留：只按最近一次成功读到的账号列表判断，账号在列表中、只是没有读数（如重启后第一次查询失败）时保留，列表为空时全部清掉，还没读到列表时不清；`codex_reset_updates`：已见记录和已推送的排期；`language`：通知语言；`plans`：各账号的原始套餐值、上次主动查询的窗口和待发送的套餐变化通知，0.1.12 及更早版本写入的 `checked`、`recheck_until` 读取时忽略；`credentials`：各账号的凭证问题、指纹和通知状态（见“凭证问题”）；`kept_refresh`：各 Claude 账号请 Magpie 刷新的记录，用于刷新间隔和退避（见“额度记录”的“Claude 的读取”）。写入临时文件、落盘（`Sync`）后改名替换（`store.StateFile.Save`）。读取时（`store.StateFile.Load`）文件不存在给出空状态；读取出错（不是文件不存在）时不给出状态，错误包装 `store.ErrStateUnreadable`，调用方不能写回；无法解析时先把原文件改名为 `state.json.corrupt-<YYYYMMDD-HHMMSS>`，再给出空状态，错误包装 `store.ErrStateCorrupt` 并写明改名后的路径，改名失败时按读取出错处理，原文件不动 |
 | `history/YYYY-MM-DD.jsonl` | 按 UTC 日期分文件的额度样本和事件 |
 | `instance.lock` | 实例锁 |
 | `api-token` | 持有实例锁的进程的接口令牌，每次启动时替换，见“HTTP 接口”的“内部监听” |
