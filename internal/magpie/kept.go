@@ -408,13 +408,19 @@ func notReadYet(err string) bool {
 // tells that the whole quota is there; for Codex, whose usage API always
 // gives a reset, it is left out.
 func counted(w keptWindow, idle bool) (bool, error) {
-	if w.Text || w.Unlimited || w.Lane != "" || w.Balance != nil {
+	if noReading(w) {
 		return false, nil
 	}
 	if w.Used == nil {
 		return false, fmt.Errorf("%w: %s has no used", host.ErrFormat, windowName(w.Name))
 	}
 	return idle || w.ResetsAt != nil || *w.Used != 0, nil
+}
+
+// noReading reports whether w is a row that holds no reading: a text row,
+// an unlimited allowance, another lane or a wallet.
+func noReading(w keptWindow) bool {
+	return w.Text || w.Unlimited || w.Lane != "" || w.Balance != nil
 }
 
 // windowName names the window called name in an error: by its name when
@@ -547,13 +553,17 @@ var agySpans = map[string]struct {
 // Lamplighter does not know, of another name or length, or given twice
 // is an error that wraps host.ErrFormat, and none of the card is read.
 // A text row, an unlimited allowance, another lane or a wallet is no
-// reading, and is left out (counted). A window with nothing used and no
+// reading, and is left out (noReading) before its pool and name are
+// checked. A window with nothing used and no
 // reset is full: one that has not started, or whose reset has passed
 // since Magpie read it (notReadSince).
 func keptAgy(ws []keptWindow) ([]quota.RawGroup, error) {
 	var groups []quota.RawGroup
 	index := map[string]int{}
 	for _, w := range ws {
+		if noReading(w) {
+			continue
+		}
 		pool := strings.Join(strings.Fields(w.Pool), " ")
 		if pool == "" {
 			return nil, fmt.Errorf("%w: a window has no pool", host.ErrFormat)
@@ -570,12 +580,8 @@ func keptAgy(ws []keptWindow) ([]quota.RawGroup, error) {
 		if !known {
 			return nil, fmt.Errorf("%w: pool %q has a window of unknown length %q", host.ErrFormat, pool, clip(name))
 		}
-		ok, err := counted(w, true)
-		if err != nil {
+		if _, err := counted(w, true); err != nil {
 			return nil, fmt.Errorf("%w: pool %q window %q has no used", host.ErrFormat, pool, name)
-		}
-		if !ok {
-			continue
 		}
 		id := g.FiveHour
 		if span.weekly {
