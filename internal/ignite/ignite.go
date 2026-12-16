@@ -456,9 +456,10 @@ func ClearFailures(ts *store.TargetState) {
 	ts.CircuitNotifiedUntilEpoch = 0
 }
 
-// RecordSuccess stores a confirmed ignition.
-func RecordSuccess(ts *store.TargetState, model string, now time.Time) {
-	ts.LastSuccessEpoch = epoch(now)
+// RecordSuccess stores a confirmed ignition whose request was sent at sent,
+// when the window it started began.
+func RecordSuccess(ts *store.TargetState, model string, sent time.Time) {
+	ts.LastSuccessEpoch = epoch(sent)
 	ts.LastModel = model
 	ts.LastError = ""
 	ClearFailures(ts)

@@ -756,15 +756,17 @@ func (e *Engine) igniteTarget(ctx context.Context, cfg config.Config, t target, 
 		// confirmed sign-in counts as changed (noteFingerprint).
 		fingerprint = ""
 	}
-	return e.finishIgnition(ctx, cfg, t, manual, model, fingerprint, err)
+	return e.finishIgnition(ctx, cfg, t, manual, model, fingerprint, resp.sentAt, err)
 }
 
 // finishIgnition records the outcome of the ignition of t: err is the
 // error of its request or confirmation, nil for a confirmed window, or for
 // an account whose usage Magpie withholds or that Magpie reads only when
-// asked a request that worked. It
-// returns the error shown for a manual ignition.
-func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target, manual bool, model, fingerprint string, err error) error {
+// asked a request that worked. sent is when the request that worked was
+// sent, zero when unknown: a success counts from then, when the window
+// started, not from the end of its stream and confirmation. It returns the
+// error shown for a manual ignition.
+func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target, manual bool, model, fingerprint string, sent time.Time, err error) error {
 	ts := e.state.Target(t.group.Key)
 	schedule := e.schedule(cfg)
 	now := e.now()
@@ -867,7 +869,11 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 		}
 		return err
 	}
-	ignite.RecordSuccess(ts, model, now)
+	succeeded := now
+	if !sent.IsZero() && sent.Before(now) {
+		succeeded = sent
+	}
+	ignite.RecordSuccess(ts, model, succeeded)
 	e.dirty = true
 	e.noteCredentialOK(ctx, t.cred, sourceIgnite)
 	kind := "ignite"

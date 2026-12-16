@@ -159,3 +159,37 @@ func TestStatusMagpieWarmup(t *testing.T) {
 		t.Fatalf("status after a failed read: %s", raw)
 	}
 }
+
+// A success is recorded at the time its request was sent, when the window
+// starts, not when the stream and its confirmation end: the next slot
+// waits for that window's reset, not for a later time that moves on with
+// every slot.
+func TestSuccessIsRecordedWhenTheRequestWasSent(t *testing.T) {
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
+	h := claudeIgnitionHost(c, nil)
+	answer := h.execute
+	h.execute = func(req host.ModelRequest) (host.ModelResponse, error) {
+		resp, err := answer(req)
+		// The stream and the confirmation take a while.
+		c.add(37 * time.Second)
+		return resp, err
+	}
+	e, _ := newTestEngine(t, h, c)
+	ctx := context.Background()
+	cfg := e.config()
+	cfg.Providers["codex"] = config.Provider{Monitor: false}
+	e.Configure(cfg, nil)
+	e.poll(ctx, cfg, c.t, "", false)
+	sent := c.t
+	e.performDue(ctx, cfg)
+	ts := e.state.Target("claude:3:claude:main")
+	if len(h.executed) != 1 || ts.ConsecutiveFailures != 0 || !epochTime(ts.LastSuccessEpoch).Equal(sent) {
+		t.Fatalf("executed %d, last success %v, want %v", len(h.executed), epochTime(ts.LastSuccessEpoch), sent)
+	}
+	e.refreshTargets(cfg)
+	for _, target := range e.Status().Targets {
+		if target.Key == "claude:3:claude:main" && !target.NextDue.Equal(sent.Add(5*time.Hour).UTC()) {
+			t.Fatalf("next due %v, want %v", target.NextDue, sent.Add(5*time.Hour).UTC())
+		}
+	}
+}
