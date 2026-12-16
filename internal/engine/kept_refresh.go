@@ -355,7 +355,13 @@ func (j *keptJob) untry() { j.record.Tried = j.tried }
 // the loop is asked for another refresh (keptRefreshWanted), which the
 // round's turn, still unused, may go to. One not sent because the loop did
 // not save state.json in time (errKeptLoopBusy) is not recorded as tried,
-// shows no error either, and asks for another refresh. One not sent for
+// shows no error either, and asks for another refresh. One the host
+// refused because the account was refreshed within its gap
+// (host.ErrRefreshLimited), as by a refresh Lamplighter did not record,
+// is no failure either: it is not recorded as tried, shows no error and
+// asks for another refresh, and the account is not picked again until
+// keptSendGap has passed (keptLimited), the gap the host keeps for a
+// Claude account. One not sent for
 // another reason, as when state.json cannot be saved before it
 // (prewriteKeptSent) or the host refuses it (host.ErrRefreshUnsent), such
 // as for an account Magpie cannot refresh, does not take the round's turn
@@ -434,6 +440,14 @@ func (e *Engine) finishKeptJob(ctx context.Context, cfg config.Config, r refresh
 	case !r.sent && errors.Is(err, errKeptLoopBusy):
 		e.keptRefreshWanted = true
 		e.logf("debug", "后台循环繁忙，这次没有刷新 %s 的额度", label)
+		return out
+	case !r.sent && errors.Is(r.err, host.ErrRefreshLimited):
+		if e.keptLimited == nil {
+			e.keptLimited = map[string]time.Time{}
+		}
+		e.keptLimited[pin] = time.Unix(job.at, 0).Add(keptSendGap)
+		e.keptRefreshWanted = true
+		e.logf("debug", "%s 刚刷新过，这次没有刷新：%v", label, r.err)
 		return out
 	case !r.sent:
 		job.record.Tried = job.at

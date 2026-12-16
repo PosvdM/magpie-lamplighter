@@ -1003,9 +1003,14 @@ func (e *Engine) keptRefreshPick(now time.Time) *Cred {
 // from Magpie, is due for a scheduled refresh (startKeptRefresh), the
 // round's one aside: Magpie has no reading of the account, or its reading
 // is keptRefreshAge old, no refresh of the account was sent within
-// keptSendGap, and no scheduled one was tried within keptRefreshGap.
+// keptSendGap, no scheduled one was tried within keptRefreshGap, and the
+// host refused none within keptSendGap because the account was refreshed
+// too recently (keptLimited).
 func (e *Engine) keptRefreshOwed(pin string, now time.Time) bool {
 	if at := e.keptAt[pin]; !at.IsZero() && now.Sub(at) < keptRefreshAge {
+		return false
+	}
+	if now.Before(e.keptLimited[pin]) {
 		return false
 	}
 	r := e.keptRecord(pin)

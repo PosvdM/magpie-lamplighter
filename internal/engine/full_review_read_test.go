@@ -165,6 +165,54 @@ func TestUnsentClaudeRefreshMakesWayForTheNextAccount(t *testing.T) {
 	}
 }
 
+// A scheduled refresh the host refuses because the account was refreshed
+// within its gap (host.ErrRefreshLimited) is no failure: the account shows
+// no error and does not back off, the round's turn goes to the next
+// account due, and the account is tried again once the gap has passed.
+func TestLimitedClaudeRefreshIsNoFailure(t *testing.T) {
+	ctx := context.Background()
+	var calls []string
+	var c *clock
+	e, _, _, c := jobEngine(t, func(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
+		calls = append(calls, pin)
+		if pin == "3" && len(calls) == 1 {
+			return host.KeptQuota{}, false, fmt.Errorf("%w: %w", host.ErrRefreshUnsent,
+				fmt.Errorf("%w：3 在 9m0s 后才能再次刷新", host.ErrRefreshLimited))
+		}
+		if err := beforeSend(ctx); err != nil {
+			return host.KeptQuota{}, false, err
+		}
+		return claudeCard(pin, c.t, c.t.Add(time.Hour), 75), true, nil
+	})
+	cfg := e.config()
+	e.runKeptRefresh(ctx, cfg)
+	if r := e.state.KeptRefreshFor("3"); r.Failures != 0 || r.Sent != 0 {
+		t.Fatalf("account 3: %+v", *r)
+	}
+	if e.keptRoundRefreshed || !e.keptRefreshWanted || claudeError(e) != "" {
+		t.Fatalf("round refreshed %v, wanted %v, account error %q", e.keptRoundRefreshed, e.keptRefreshWanted, claudeError(e))
+	}
+	e.runKeptRefresh(ctx, cfg)
+	if got := strings.Join(calls, ","); got != "3,6" || !e.keptRoundRefreshed {
+		t.Fatalf("refreshed %s, round refreshed %v", got, e.keptRoundRefreshed)
+	}
+	c.add(5 * time.Minute)
+	e.poll(ctx, cfg, c.t, "", false)
+	e.runKeptRefresh(ctx, cfg)
+	if got := strings.Join(calls, ","); got != "3,6" {
+		t.Fatalf("refreshed %s within the gap", got)
+	}
+	c.add(5 * time.Minute)
+	e.poll(ctx, cfg, c.t, "", false)
+	e.runKeptRefresh(ctx, cfg)
+	if got := strings.Join(calls, ","); got != "3,6,3" {
+		t.Fatalf("refreshed %s", got)
+	}
+	if r := e.state.KeptRefreshFor("3"); r.Failures != 0 || r.Sent == 0 {
+		t.Fatalf("account 3: %+v", *r)
+	}
+}
+
 // The code of a credential problem is redacted and cut before state.json
 // and the notification get it.
 func TestCredentialCodeIsRedacted(t *testing.T) {
