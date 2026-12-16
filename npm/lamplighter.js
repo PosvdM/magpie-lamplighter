@@ -112,18 +112,37 @@ export function portOf(value, fallback = DEFAULT_PORT) {
 // fetch through it, and host.js maps them back the same way for the
 // programs a plugin starts. ALL_PROXY stands in for a missing HTTPS_PROXY
 // or HTTP_PROXY, as in host.js. MAGPIE_ADDR is passed as it is.
-export function childEnv(env, cwd) {
+//
+// A variable set to "" counts as unset, as Go reads the proxy variables:
+// it is dropped, in any case, before the one above is added, so that the
+// program does not go direct while Magpie takes its proxy. On Windows,
+// which names variables in any case, MAGPIE_CONFIG_DIR and the MAGPIE_
+// variables are read in any case too, as dataDir reads its variables.
+export function childEnv(env, cwd, platform = process.platform) {
+  const windows = platform === "win32"
   const out = { ...env }
-  const has = (name) => Object.keys(out).some((k) => k.toUpperCase() === name)
-  const magpie = (name) => env[`MAGPIE_${name}`] || env[`MAGPIE_${name.toLowerCase()}`] || ""
-  if (!out.MAGPIE_CONFIG_DIR && cwd) out.MAGPIE_CONFIG_DIR = cwd
+  const named = (name, anyCase) => Object.keys(out).filter((k) => (anyCase ? k.toUpperCase() === name : k === name))
+  const add = (name, value, anyCase) => {
+    const found = named(name, anyCase)
+    if (found.some((k) => out[k])) return
+    for (const k of found) delete out[k]
+    out[name] = value
+  }
+  const magpie = (name) => {
+    if (windows) {
+      const key = Object.keys(env).find((k) => k.toUpperCase() === `MAGPIE_${name}` && env[k])
+      return key ? env[key] : ""
+    }
+    return env[`MAGPIE_${name}`] || env[`MAGPIE_${name.toLowerCase()}`] || ""
+  }
+  if (cwd) add("MAGPIE_CONFIG_DIR", cwd, windows)
   const proxies = {
     HTTPS_PROXY: magpie("HTTPS_PROXY") || magpie("ALL_PROXY"),
     HTTP_PROXY: magpie("HTTP_PROXY") || magpie("ALL_PROXY"),
     NO_PROXY: magpie("NO_PROXY"),
   }
   for (const [name, value] of Object.entries(proxies)) {
-    if (value && !has(name)) out[name] = value
+    if (value) add(name, value, true)
   }
   return out
 }

@@ -30,12 +30,12 @@ Lamplighter 是一个 Go 程序。Magpie 的插件 `magpie-lamplighter`（npm �
 
 `lamplighter -listen <地址>` 在 `-listen` 上开内部监听（默认 `127.0.0.1:8317`）。内部监听不要求密钥（接口要求进程的接口令牌，见“HTTP 接口”的“内部监听”），`-listen` 的主机部分必须是回环地址（`127.0.0.0/8`、`::1` 或 `localhost`），否则程序报错退出（`main.go` 的 `checkListen`）；需要从其他机器访问时使用对外监听。数据目录依次取 `-data-dir`、`LAMPLIGHTER_DATA_DIR`、`$XDG_STATE_HOME/lamplighter`（Magpie 的 Docker 镜像中为 `/config/state/lamplighter`，升级后保留）、Windows 的 `%LOCALAPPDATA%\lamplighter`、`~/.local/state/lamplighter`（`config.DataDir`）。Windows 上 `LAMPLIGHTER_DATA_DIR` 或 `XDG_STATE_HOME` 是 `D:`、`D:state` 这类只有盘符、没有根目录的路径时，程序报错退出：这类路径相对于该盘的当前目录，每个进程各有一个，插件外壳可能在另一个目录中找 `api-token`（外壳的 `dataDir` 拒绝同样的路径，见“插件外壳”）。目录中有：
 
-- `config.json`：配置，权限 600。文件不存在时使用默认值；存在但无法解析时程序退出并报告文件路径，不覆盖它。手工写入、`PATCH /api/config` 会拒绝的设置在启动时照常加载：`timezone` 无效（包括 `Local`）时记一条警告日志，按 `timezone` 为空处理，即使用 `timezone_offset_hours`，没有时使用进程的时区；`admin_key` 与 `mcp_key` 相同时见“HTTP 接口”的“对外监听”。
+- `config.json`：配置，权限 600。文件不存在时使用默认值；开头的 UTF-8 BOM 读取时去掉，保存时不写；存在但无法解析时程序退出并报告文件路径，不覆盖它。手工写入、`PATCH /api/config` 会拒绝的设置在启动时照常加载：`timezone` 无效（包括 `Local`）时记一条警告日志，按 `timezone` 为空处理，即使用 `timezone_offset_hours`，没有时使用进程的时区；`admin_key` 与 `mcp_key` 相同时见“HTTP 接口”的“对外监听”。
 - `state.json`、`history/`、`instance.lock`、`api-token`：见下文“数据”。
 
 启动顺序（`main.go` 的 `run`）：检查 `-listen`，创建数据目录，取得 `instance.lock`，然后读取 `config.json`，生成接口令牌并写入 `api-token`，开内部监听，按配置开对外监听，最后启动后台循环（它读取 `state.json`）。`instance.lock` 是独占文件锁（Unix 上用 `flock`，Windows 上以不共享的方式打开文件），保证同一时间只有一个进程使用数据目录。Magpie 的 `plugin update` 等命令会另起一个插件宿主，它启动的程序使用另一个端口和同一个数据目录；这个程序拿不到锁时每秒重试一次（`lockRetry`），不读取数据目录中的文件，也不监听任何端口，收到 SIGINT 或 SIGTERM 时直接退出。每次重试前和拿到锁后都检查是否已收到退出信号，已收到时释放锁直接退出，不读配置、不写 `api-token`、不绑定端口。拿到锁时前一个进程已经退出，所以从磁盘读到的是它最后写入的配置和状态。等待期间插件宿主调用 tool 连不上内部监听，约 10 秒后报错。
 
-退出顺序（`main.go` 的 `shutdown`）：先调用 `server.Server.Shutdown`（步骤见“HTTP 接口”的“对外监听”中的“关闭”），它返回后不再写 `config.json`；再关闭内部监听，等其中的请求最多 5 秒（`shutdownTimeout`），超时时关闭连接；最后释放锁，`main` 随即返回，进程退出。后台循环 10 秒内没有结束时照样释放锁，它随进程结束；`state.json` 先写临时文件再改名（`store.StateFile.Save`），不会留下写了一半的文件。
+退出顺序（`main.go` 的 `shutdown`）：先调用 `server.Server.Shutdown`（步骤见“HTTP 接口”的“对外监听”中的“关闭”），它返回后不再写 `config.json`；再关闭内部监听，等其中的请求最多 5 秒（`shutdownTimeout`），超时时关闭连接；最后释放锁，`main` 随即返回，进程退出。后台循环 10 秒内没有结束时照样释放锁，它随进程结束；`state.json` 先写临时文件并落盘再改名（`store.StateFile.Save`），不会留下写了一半的文件。
 
 ## 插件外壳
 
@@ -47,7 +47,7 @@ npm 包 `magpie-lamplighter` 是 Go 程序在 Magpie 中的外壳，源码在 `n
 
 - 宿主的工作目录就是 Magpie 的配置目录（便携模式也是），环境中没有 `MAGPIE_CONFIG_DIR` 时把它设为宿主的工作目录。
 - `MAGPIE_ADDR` 原样传递。网关不要求回环地址上的请求带密钥，因此不传密钥。
-- Magpie 把宿主环境中的 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`、`NO_PROXY` 改名为 `MAGPIE_` 开头的同名变量（Magpie 源码 `internal/plugin/host.go` 的 `hostEnv`）。这些变量的值是 Magpie 自己的请求所用的代理（`netproxy.Env`：Magpie 中设置的代理，否则是系统代理；设为直连时没有；SOCKS5 代理已桥接为 HTTP 代理）。改名是因为 Bun 只在启动时读一次 `*_PROXY`，之后所有 fetch 都经过它，按服务设置的直连就无法生效；改名后由 `host.js` 为每个 fetch 单独选择代理，并没有禁止插件使用代理的意图。`host.js` 也按同样的方式把代理传给插件启动的程序（`proxied`），所以 `childEnv` 把 `MAGPIE_HTTPS_PROXY`、`MAGPIE_HTTP_PROXY`（缺少时用 `MAGPIE_ALL_PROXY` 代替）和 `MAGPIE_NO_PROXY` 映射回 `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`；环境中已有同名变量（不区分大小写）时保留原值。Go 的代理设置不作用于回环地址，所以访问网关时不经过代理；账号自己的代理见“网络出口”。
+- Magpie 把宿主环境中的 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`、`NO_PROXY` 改名为 `MAGPIE_` 开头的同名变量（Magpie 源码 `internal/plugin/host.go` 的 `hostEnv`）。这些变量的值是 Magpie 自己的请求所用的代理（`netproxy.Env`：Magpie 中设置的代理，否则是系统代理；设为直连时没有；SOCKS5 代理已桥接为 HTTP 代理）。改名是因为 Bun 只在启动时读一次 `*_PROXY`，之后所有 fetch 都经过它，按服务设置的直连就无法生效；改名后由 `host.js` 为每个 fetch 单独选择代理，并没有禁止插件使用代理的意图。`host.js` 也按同样的方式把代理传给插件启动的程序（`proxied`），所以 `childEnv` 把 `MAGPIE_HTTPS_PROXY`、`MAGPIE_HTTP_PROXY`（缺少时用 `MAGPIE_ALL_PROXY` 代替）和 `MAGPIE_NO_PROXY` 映射回 `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`；环境中已有同名变量（不区分大小写）且值不为空时保留原值；值为空的同名变量与 Go 读代理变量时一样视为没有设置，先删去再写入映射的值。Windows 上变量名不区分大小写，所以 `MAGPIE_CONFIG_DIR` 和 `MAGPIE_*_PROXY` 也不区分大小写地读取，不会多出一个只差大小写的同名变量。Go 的代理设置不作用于回环地址，所以访问网关时不经过代理；账号自己的代理见“网络出口”。
 
 **生命周期**：`Supervisor` 让程序保持运行。程序自行退出时，先等 1 秒再重新启动；每次快速退出后等待时间加倍，最长 30 秒；程序连续运行 60 秒以上再退出时，等待时间回到 1 秒。快速退出通常是因为端口被占用：Magpie 换下内存占用过高的宿主时，新宿主开始接收调用，旧宿主及其程序要等调用结束才退出。宿主退出时（`process` 的 `exit` 事件），外壳向程序发送 SIGTERM（Windows 上直接结束进程），程序收到后正常关闭。此外，Magpie 停止宿主时会结束整个进程树（Unix 上是宿主所在的会话，Windows 上是作业对象），程序不会残留。程序的标准输入为空，标准输出和标准错误输出交给宿主，Magpie 把宿主的标准错误输出写入日志。
 
@@ -154,7 +154,7 @@ Lamplighter 不按插件为 agy 自己的账号保留的登录（状态目录的
 
 剩余额度为 `100 - used`。文字行（`text`）、无限额度（`unlimited`）、其他通道（`lane`）、钱包余额（`balance`）和其他名称的窗口（如 `Allowance`、`Extra usage`）不输出。Magpie 为还没有开始 5 小时窗口的 Claude 账号补一个没有重置时间、用量为 0 的 `5 hours` 窗口；读数之后窗口已过了重置时间时，Magpie 也这样显示（Magpie `internal/provider/subscription_usage.go` 的 `elapsed`）。Claude 的这种窗口表示额度是满的，按剩余 100、没有重置时间输出（`counted`）；已用过（`used` 大于 0）却没有重置时间的窗口照样输出，没有重置时间，引擎不把它当作没有开始的窗口；没有用量、没有重置时间的窗口也可能是 Magpie 没有读出重置时间，引擎按这个窗口上次读到的重置时间区分（见“点火”的“时间”）；Codex 的额度接口总给出重置时间，这种窗口不输出。参与转换的窗口缺少 `used` 时返回 `host.ErrFormat`。
 
-agy-cli 的卡（Magpie `internal/provider/google.go` 的 `PooledWindows`）每个额度池有一个 5 小时窗口和一个 7 天窗口，窗口名为 `<池> · <n> hours` 或 `<池> · <n> days`，带 `pool` 和 `aside`。`keptAgy` 按 `pool`（不区分大小写，`AntigravityPoolOf`）把窗口归入额度组，窗口名去掉池名之后必须是 5 小时或 7 天，否则返回 `host.ErrFormat`：不认得的池、池名与 `pool` 不一致、其他长度的窗口和重复的窗口都算格式错误，不猜测。剩余额度为 `100 - used`；没有用量、没有重置时间的窗口是 Magpie 显示的还没开始的窗口，按剩余 100、没有重置时间输出。读数之后过了重置的窗口，Magpie 显示为没有用量、没有重置时间，并带 `notReadSince`（过了的那个重置时间，Magpie `internal/provider/subscription_usage.go` 的 `elapsed`）：它按剩余 100、没有重置时间输出，`notReadSince` 存进 `quota.Window.Elapsed`；带 `notReadSince` 却有用量或重置时间的窗口返回 `host.ErrFormat`。卡上没有读取时间、没有窗口，错误是以 `not read yet` 开头的（Magpie `internal/provider/agy_asked.go` 的 `errAgyNotAsked`：Magpie 只在被要求时读取）时，输出为 `NotRead` 的 `KeptQuota`，表示 Magpie 还没读过这个账号；其他错误（如 agy 没有登录这个账号）照常标明读取失败。有窗口却没有读取时间的卡不算没读过：窗口照样按上面的规则检查，格式不对时返回 `host.ErrFormat`；窗口没有问题时，卡上标明读取失败的输出为没有额度组的读取失败，否则同样返回 `host.ErrFormat`。
+agy-cli 的卡（Magpie `internal/provider/google.go` 的 `PooledWindows`）每个额度池有一个 5 小时窗口和一个 7 天窗口，窗口名为 `<池> · <n> hours` 或 `<池> · <n> days`，带 `pool` 和 `aside`。文字行、无限额度、其他通道和钱包余额不是读数，`keptAgy` 先跳过它们（`noReading`），不检查它们的 `pool` 和名称；其余窗口按 `pool`（不区分大小写，`AntigravityPoolOf`）归入额度组，窗口名去掉池名之后必须是 5 小时或 7 天，否则返回 `host.ErrFormat`：不认得的池、池名与 `pool` 不一致、其他长度的窗口和重复的窗口都算格式错误，不猜测。剩余额度为 `100 - used`；没有用量、没有重置时间的窗口是 Magpie 显示的还没开始的窗口，按剩余 100、没有重置时间输出。读数之后过了重置的窗口，Magpie 显示为没有用量、没有重置时间，并带 `notReadSince`（过了的那个重置时间，Magpie `internal/provider/subscription_usage.go` 的 `elapsed`）：它按剩余 100、没有重置时间输出，`notReadSince` 存进 `quota.Window.Elapsed`；带 `notReadSince` 却有用量或重置时间的窗口返回 `host.ErrFormat`。卡上没有读取时间、没有窗口，错误是以 `not read yet` 开头的（Magpie `internal/provider/agy_asked.go` 的 `errAgyNotAsked`：Magpie 只在被要求时读取）时，输出为 `NotRead` 的 `KeptQuota`，表示 Magpie 还没读过这个账号；其他错误（如 agy 没有登录这个账号）照常标明读取失败。有窗口却没有读取时间的卡不算没读过：窗口照样按上面的规则检查，格式不对时返回 `host.ErrFormat`；窗口没有问题时，卡上标明读取失败的输出为没有额度组的读取失败，否则同样返回 `host.ErrFormat`。
 
 Magpie 从 v0.1.5042 起不读取已撤下的 `antigravity` 插件账号的额度（`providers.UsageWithheld`）。旧版 Magpie 仍给出的这种卡由 `decodeCards` 在解码之前跳过，不解码、不转换，也不算错误；`keptOf` 只转换 Codex、Claude 和 agy-cli 的卡。`RefreshKept` 先读取账号列表（`/v1/magpie/accounts`），发现账号属于这个服务时返回 `usage_withheld`，不读取额度记录，也不发送刷新。Lamplighter 不加载这种账号（见“服务”），agy-tui 插件的账号也不加载。
 
@@ -529,11 +529,12 @@ token 来自 `host.Credential`。Codex 的 token 由 Magpie 或 Codex CLI 刷新
 2. 否则 `settings.json` 的全局代理 `proxy`。Magpie 的 `netproxy.For` 对发往厂商的所有请求都使用它，不看 `NO_PROXY`，所以照原样返回。
 3. 都没有时为空，交给环境变量代理。这时 Magpie 自己使用环境变量或系统代理及其例外列表，并把它们作为 `MAGPIE_HTTPS_PROXY`、`MAGPIE_HTTP_PROXY`、`MAGPIE_NO_PROXY` 传给插件宿主（`netproxy.Env`），npm 外壳再映射成 `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`（见“插件外壳”），所以 `NO_PROXY` 中的例外同样生效。`internal/magpie` 不把 `MAGPIE_*_PROXY` 当作账号的代理。
 
-`direct` 表示直连。`@<id>` 是 Settings 中保存的代理，换成 `settings.json` 的 `proxies` 中该代理的地址和登录信息；这个代理已不存在或是 SSH 服务器时返回错误，不改用其他出口。只写 `host:port` 时按 HTTP 代理处理。`egress` 按以下规则使用 `ProxyURL`：
+`direct` 表示直连。`@<id>` 是 Settings 中保存的代理，换成 `settings.json` 的 `proxies` 中该代理的地址和登录信息；这个代理已不存在、是 SSH 服务器或是代理组（`members` 非空）时返回错误，不改用其他出口。Magpie 按成员的健康状况和延迟选用代理组中的一个成员（`netproxy.groupMember`），Lamplighter 无法确定它当前用哪个，所以不取组条目中复制的第一个成员的地址。只写 `host:port` 时按 HTTP 代理处理。`egress` 按以下规则使用 `ProxyURL`：
 
 - 支持 `http`、`https`、`socks5`、`socks5h` 代理；`direct` 或 `none` 表示直连。无法解析的地址返回错误（错误中隐藏用户名和密码），不退回其他出口。
 - 为空时使用环境变量代理（`HTTPS_PROXY` 等），没有时直连。
 - 每个请求的超时为 `request_timeout_seconds`。
+- 只跟随同一主机（主机名和端口）的重定向（`egress.SameHostRedirect`）；重定向到另一个主机时不跟随，返回这个重定向响应。Go 跨主机重定向时只去掉 `Authorization` 和 Cookie，`Chatgpt-Account-Id` 等请求头会带到另一个主机。
 
 ### 套餐
 
@@ -583,7 +584,7 @@ Antigravity 的响应头里没有额度，被动数据只有 Magpie 的额度记
 
 **计划不往前提**：主循环算出一个还没到的发送时间时，把这个时刻和这个时间记在 `state.json` 中这个目标的 `plan_slot_epoch`、`plan_due_epoch`（`ignite.Schedule.Plan`）。同一个时刻里，发送时间取新算出的和记下的两者中较晚的一个，只能维持或推后，不会往前提：例如 12:05 重置、`grace_seconds` 为 60 时计划在 12:06，12:05:10 的读数里这个重置没有了（`renewElapsed` 换上的回满窗口，Magpie 暂存的满额卡，或 Codex 重置后的滑动占位），请求仍等到 12:06，不在 12:05:10 发出。记录在重启后仍有效，换到下一个时刻就不再用。自动点火只在当前时间不早于发送时间时发出，不提前。
 
-**找不到时刻**：`Due` 从当前时间往后找，范围覆盖最长的保持期：到 `HeldUntil` 那天之后再 3 天，所以很长的成功后保持期（`post_success_hold_seconds` 没有上限）也找得到它之后的第一个时刻。失败不会让目标等过下一个时刻（见“失败分类和保护”）。找不到时返回零值，表示未知（合法配置下不会出现）：不再用第二天的 `start_hour` 代替，`next_due` 和 MCP 的 `next_ignition` 为空，失败事件写“重试时间未知”（参数 `retry_unknown`，页面 `ev_retry_unknown`）。
+**找不到时刻**：`Due` 从当前时间往后找，范围覆盖最长的保持期：到 `HeldUntil` 那天之后再 3 天，所以很长的成功后保持期（`post_success_hold_seconds` 最大 86400 秒，`config.MaxIgnitionWaitSeconds`）也找得到它之后的第一个时刻。失败不会让目标等过下一个时刻（见“失败分类和保护”）。找不到时返回零值，表示未知（合法配置下不会出现）：不再用第二天的 `start_hour` 代替，`next_due` 和 MCP 的 `next_ignition` 为空，失败事件写“重试时间未知”（参数 `retry_unknown`，页面 `ev_retry_unknown`）。
 
 **一个时刻一次**：一个时刻有了成功的点火（`last_success_epoch` 不早于这个时刻，手动点火也算），这个时刻就结束，等下一个时刻。上次成功的时间是成功的那次请求发出的时间（`sentResponse.sentAt`，窗口从这时开始计时），不是流和确认结束的时间，所以“上次点火成功加 5 小时”与那个窗口的重置一致，不会每格往后推几秒到几十秒；没有发送时间时用记录成功时的时间。上次成功存在 `state.json` 中，所以重启后同一个时刻不重复点火。一轮点火中每个目标点完就保存一次 `state.json`（`performDue`），不等整轮结束：后面的目标确认期间进程崩溃或主循环 panic 时，前面目标的成功已经写下，重启后不会在同一个时刻再点它。
 
@@ -755,7 +756,7 @@ Magpie 对带 `X-Magpie-Account` 的请求，在账号不能接受时自己回�
 
 ### 凭证问题
 
-`failure.Diagnose` 从错误中读出 HTTP 状态码、错误代码（Google `details` 中的 `reason` 优先，其次是 `code`、`type`、`status`）、申诉链接（`metadata.appeal_url`）和一句话摘要（上游 message 的第一句，没有 JSON 时为错误文字的第一行，最多 160 个字符），并分成三类。响应在 4096 字节处截断、JSON 解析不了时，仍从中取完整的 `message` 字符串。取不到可读的说明时（JSON 没有 message、结构未知、截断在 message 中间，或只剩状态码），摘要为固定的“HTTP 状态码 · 错误代码”（缺少的部分省略，两者都没有时为 `upstream error`），`SummaryFallback` 为真，绝不回退到完整 JSON。凭证事件的 `summary` 和凭证通知已经单独写出状态码和代码，这时不再重复，`summary` 为空。
+`failure.Diagnose` 从错误中读出 HTTP 状态码、错误代码（Google `details` 中的 `reason` 优先，其次是 `code`、`type`、`status`）、申诉链接（`metadata.appeal_url`，去掉查询参数后只保留白名单中的地址，见下文）和一句话摘要（上游 message 的第一句，没有 JSON 时为错误文字的第一行，最多 160 个字符），并分成三类。响应在 4096 字节处截断、JSON 解析不了时，仍从中取完整的 `message` 字符串。取不到可读的说明时（JSON 没有 message、结构未知、截断在 message 中间，或只剩状态码），摘要为固定的“HTTP 状态码 · 错误代码”（缺少的部分省略，两者都没有时为 `upstream error`），`SummaryFallback` 为真，绝不回退到完整 JSON。凭证事件的 `summary` 和凭证通知已经单独写出状态码和代码，这时不再重复，`summary` 为空。
 
 | 类别 | 判断依据 |
 | --- | --- |
@@ -767,7 +768,7 @@ Magpie 对带 `X-Magpie-Account` 的请求，在账号不能接受时自己回�
 
 - **点火发现**：自动点火在发出请求前读一次凭证指纹。读不到时，这次失败的指纹记为未知，不在失败后补读：请求在途时用户可能已经换了凭证，补读到的是没用过的新凭证。agy-cli 账号的请求由 agy 用它当前登录的 Google 账号发出，pin 不能说明是哪个账号，所以自动和手动点火都先核对身份（`identityChecked`、`ignitionCredential`），每个候选模型的请求发出前再核对一次（`execute`）：读取模型列表最多要 20 秒，候选模型被拒后紧接着发下一个，期间 agy 可能已改登其他账号。核对（`confirmIdentity`）只用 `host.IdentityChecker`，它只读本地文件，不发请求；`Credential` 读得到凭证也不能说明网关会用这个账号自己的登录，所以宿主没有实现 `host.IdentityChecker` 时，agy-cli 账号一律不发请求。只要没有核对成功就不发请求（agy 已改登其他账号、无法确认身份、凭证在系统钥匙串中，以及读不到文件、宿主不支持核对等其他错误），错误包装 `host.ErrIdentity`，按 `auth` 处理，指纹记为未知。还没有发出请求时，错误以“没有发送点火请求：”开头；前面的候选模型已经发出、第 n 个候选模型发出前核对失败时，以“第 n 个候选模型未发送：”开头。之后的原因只用固定的类别（`identityReason`）：身份错误（`host.ErrIdentity`）用宿主给出的原因，如 agy 已改登其他账号（邮箱只留用户名末两位）、无法确认 agy 当前登录的账号、凭证在系统钥匙串中，引擎再遮掉其中的邮箱、引号中的值和类 token 字符串（`redactDetail`）；其他错误写成“无法确认账号身份：”加凭证文件格式不对、找不到凭证文件、读取凭证失败或宿主不支持核对 agy 账号的身份，不带宿主错误的原文，因为其中可能有凭证文件的字段值。宿主错误经 `redactDetail` 处理后记一条 debug 日志，日志在出口再脱敏一次（见“错误文本的脱敏”）。核对成功、请求发出后被拒时，agy-cli 账号记下的指纹是最后一个发出的请求之前核对得到的指纹（`sentResponse.fingerprint`）：第一次核对之后 agy 可能已经重新登录，记下第一次的指纹会让下一轮查询把已被拒的登录当成新凭证。核对失败时，自动点火照下文暂停到凭证变化，不计临时失败、不算限流，原因写在 `ignite_paused` 和 `credential_invalid` 事件的 `summary` 及目标的 `last_error` 中；手动点火只记 `ignite_failed`。Codex 和 Claude 的请求用账号自己的凭证，手动点火不读；Claude 账号没有可读的凭证，自动点火时指纹也为空（`ignitionCredential`）。遇到 `auth` 或 `suspended` 时，`ignite.RecordCredentialFailure` 记下失败但不设重试时间，记录不带 `until`、带 `reason` 的 `ignite_paused` 事件，账号进入问题状态。之后定时点火和下次点火时间的计算跳过这个账号的所有额度组（`credentialBlocked`），状态页不显示下次点火时间，也不再每天重试。手动点火不受影响。
 - **查询发现**：Claude 账号的查询只读 Magpie，不会遇到下面的 HTTP 错误；Magpie 的卡说需要重新登录时按查询发现的 `auth` 处理，见“额度记录”的“需要重新登录”。额度查询遇到 `suspended` 时立即进入问题状态。遇到 `auth` 时先计数（`query_reason`、`query_since`、`query_count`），连续至少 3 次、持续至少 30 分钟（`queryProblemCount`、`queryProblemAge`）才进入：access token 刚过期、Magpie 或 Codex CLI 还没刷新时也可能返回 401，Lamplighter 不自己刷新这些 token，刷新的时间由它们决定，持续这么久的 401 才按凭证失效处理。已知过期的 token（`Expired`）不发给厂商，见“与 Magpie 的接口”的“额度记录”。其他结果清零计数。已处于同一类问题、凭证在这之后变了（`changed`）时，查询再发现同一问题，按上面的规则确认后记下新指纹、重新暂停点火，不再通知（`noteQueryFailure`）。
-- **通知**：进入问题状态时记录 `credential_invalid` 事件，并发送一次通知：`auth` 为“🔑 … 凭证失效”，`suspended` 为“⛔ … 账号已停用”（有申诉链接时附上，https 链接同时作为 Bark 的跳转链接）。同一账号已处于同一类问题时，点火和查询再发现都只更新指纹，不再记事件或通知；点火发现或以同一原因再次确认过的问题（例如查询发现、换凭证后点火又失败）记为点火确认（`ignited`），只有点火成功才能结束。之后查询发现另一种原因（例如停用后查询又连续 401 满 30 分钟）时，事件和通知按新原因和来源照常发出，点火确认继续保留；只有凭证指纹变化后，新原因的问题才不带点火确认；状态在 `state.json` 中，插件重启后也不重复。发送失败时随之后每轮查询重试，每轮最多发一次：查询发现问题的那一轮已经发过，轮末的 `flushCredentialNotices` 跳过本轮发过或试过的通知（`credNoticeTried`）；1 小时（`credentialNoticeAge`）后放弃；没有推送渠道时不发送，这个问题也就不发恢复通知。
+- **通知**：进入问题状态时记录 `credential_invalid` 事件，并发送一次通知：`auth` 为“🔑 … 凭证失效”，`suspended` 为“⛔ … 账号已停用”（有申诉链接时附上，同时作为 Bark 的跳转链接）。同一账号已处于同一类问题时，点火和查询再发现都只更新指纹，不再记事件或通知；点火发现或以同一原因再次确认过的问题（例如查询发现、换凭证后点火又失败）记为点火确认（`ignited`），只有点火成功才能结束。之后查询发现另一种原因（例如停用后查询又连续 401 满 30 分钟）时，事件和通知按新原因和来源照常发出，点火确认继续保留；只有凭证指纹变化后，新原因的问题才不带点火确认；状态在 `state.json` 中，插件重启后也不重复。发送失败时随之后每轮查询重试，每轮最多发一次：查询发现问题的那一轮已经发过，轮末的 `flushCredentialNotices` 跳过本轮发过或试过的通知（`credNoticeTried`）；1 小时（`credentialNoticeAge`）后放弃；没有推送渠道时不发送，这个问题也就不发恢复通知。
 - **凭证变化**：进入问题状态时记下凭证指纹（`host.Credential.Fingerprint`，由 `internal/magpie` 计算：refresh token 的 SHA-256 前 8 字节，没有 refresh token 时用 API key，再没有时用 access token；agy-cli 账号由 `ConfirmIdentity` 从 agy 的登录文件算出，规则相同）。每次主动查询读凭证文件时比较指纹，不同则标记 `changed`，点火按日程恢复；agy-cli 账号没有额度查询，带跟踪的查询（定时查询和手动刷新，`queryCredWith`）只调用 `ConfirmIdentity` 读指纹（`noteSignIn`），核对没有通过时什么都不改。再次失败且原因相同时记下新指纹、重新暂停，不再通知。agy-cli 账号的新额度读数不标记 `changed`，只看 agy 的登录指纹。Claude 账号没有指纹可比：问题为 `auth` 时，Magpie 在问题开始之后有了这个账号的新读数（`noteKeptReading`），说明 Claude Code 又能用它的登录，同样标记 `changed`，点火按日程再试；再次失败且原因相同时重新暂停，不再通知。`suspended` 仍要等点火成功，厂商对停用的账号也可能照常报告用量。进入问题状态时读不到凭证文件，指纹记为空；之后第一次读到非空指纹也标记 `changed`，点火再试一次，失败后记下这次的指纹。这样不会因为没有指纹可比而永远暂停，重启后同样适用，代价是可能多一次点火尝试。Magpie 和代理 CLI 会改写凭证文件：每次刷新 token 都替换 access token，上游返回 TOS_VIOLATION 后还会写入 `tos_appeal_url`，所以不能用修改时间或整个文件判断重新登录。每次刷新都换 refresh token 的服务，只有刷新成功时指纹才变，代价是每次刷新后多一次点火尝试。
 - **恢复**：点火成功（含手动点火）结束任何凭证问题；额度查询成功只结束没有点火确认的问题。2026-11-16 Antigravity 账号因 TOS_VIOLATION 点火被拒后，额度查询仍然成功，查询成功不能说明停用已解除。结束时记录 `credential_restored` 事件；问题通知已送达时发送“✅ … 凭证已恢复”。
 
@@ -779,7 +780,7 @@ Magpie 对带 `X-Magpie-Account` 的请求，在账号不能接受时自己回�
 
 - `config.Parse` 将阈值限幅到 0–100，依次约束 `low_threshold ≤ notice_threshold`、`critical_threshold ≤ low_threshold`；NaN 使用对应默认值，调整写入标准日志。有效配置始终满足 `notice ≥ low ≥ critical`。
 - 等级为 normal、notice（≤50%）、low（≤20%）、critical（≤10%）、exhausted（≤0.01%）。等级变差时推送；critical 和 exhausted 使用 `timeSensitive`。
-- 只有真正恢复才算等级变好：重置时间换到了新窗口，或者比上次读数高出 5 个百分点及以上（`RecoveryJump`）。主动查询和响应头的数值可能差 1 个百分点，同一窗口内的小幅回升不改变已通知等级，所以读数在阈值附近来回跳时只提醒一次。等级变好时只静默更新基线，否则下一轮的下降不会再提醒。
+- 只有真正恢复才算等级变好：重置时间换到了新窗口，或者比上次读数高出 5 个百分点及以上（`RecoveryJump`）。主动查询和响应头的数值可能差 1 个百分点，同一窗口内的小幅回升不改变已通知等级，所以读数在阈值附近来回跳时只提醒一次。等级变好时只静默更新基线，否则下一轮的下降不会再提醒。周期切换（`cycleEnded`，见下文恢复通知一条）时已通知等级先归为 normal，再与当前读数比较：新周期的第一个读数已低于某个阈值时（例如插件停止或读数间隔较长，上一周期已推送过用完），按新周期推送一次；推送失败时下一次检查重试。
 - 恢复通知和重置前提醒按窗口类别取 `recovery_notify`、`reset_reminder` 中的模式。`notify.SevenDayClass` 按窗口种类（`quota.Kind`）识别 5 小时和 7 天窗口；其他窗口在距离重置超过 1 天时被看到过（`state.json` 的 `long`）就算 7 天窗口，否则算 5 小时窗口。
 - 恢复通知只看周期切换（`cycleEnded`）：两个重置时间都已知时，重置时间必须换到新周期，并且旧重置时间已过或额度回升了 `RecoveryJump`。Codex 未使用的窗口每次查询都返回向后顺延的重置时间，只看重置时间是否变化会把每次查询都当成重置。新读数没有重置时间时，旧重置时间已过或额度回升 `RecoveryJump` 即算切换。
 - 用量记录在请求结束时才到达，重置前开始的长请求会在重置后带回上一周期的响应头。同一周期内早于当前读数的被动数据已在 `applyGroups` 丢弃，见“被动数据”。重置时间已过、并且属于已结束周期（`ended_reset`）或早于当前周期的读数直接忽略，否则会把状态拉回上一周期并再次触发恢复。
@@ -804,7 +805,7 @@ Bark 请求为 `GET {bark_url}/{标题}/{正文}?group&level&icon&url`，标题�
 
 每条消息按位置转义占位符：地址中用与 Bark 相同的百分号编码，请求体按 `Content-Type` 做 JSON 字符串转义或表单编码，其他类型原样填入，请求头中把换行换成空格。没有写 `Content-Type` 时，把占位符换成一个单词后是合法 JSON 的请求体按 JSON 发送，其余按纯文本发送，所以 `[Lamplighter] {{text}}` 这样的文本不会被当成 JSON；请求体为空时发送内置 JSON（`source` 加上全部占位符，字段顺序固定）。`{{priority}}` 由 Bark 的级别换算：`timeSensitive` 为 `high`，其余为 `normal`；`{{kind}}` 取自 `Message.Kind`。
 
-webhook 响应最多读 64 KB。非 2xx 视为失败；设置了 `success_json` 时，响应还必须是 JSON 对象，并且其中每个指定的顶层字段都等于期望值。期望值先经过一次 JSON 编码和解码再比较，所以 YAML 中的整数 `0` 与响应中的 `0.0` 相等。错误和测试结果中的响应文字会去掉 `*url.Error` 带的请求地址，并把地址、较长的路径段和查询参数值、请求头的值，以及 JSON 请求体中较长的字符串（例如 ntfy 的 topic）替换为 `[redacted]`，因为这些位置常带有 token。
+Bark 和 webhook 只跟随同一主机的重定向，重定向到另一个主机时推送失败（`egress.SameHostRedirect`）：自定义请求头（如 `X-Api-Key`）和地址中的密钥会带到重定向的目标。webhook 响应最多读 64 KB。非 2xx 视为失败；设置了 `success_json` 时，响应还必须是 JSON 对象（`null` 不算），并且其中每个指定的顶层字段都存在且等于期望值，期望值为 `null` 时字段也必须存在。期望值先经过一次 JSON 编码和解码再比较，所以 YAML 中的整数 `0` 与响应中的 `0.0` 相等。错误和测试结果中的响应文字会去掉 `*url.Error` 带的请求地址，并把地址、地址中的用户名（3 个字符以上）和密码、较长的路径段和查询参数值、请求头的值，以及 JSON 请求体中较长的字符串（例如 ntfy 的 topic）替换为 `[redacted]`，因为这些位置常带有 token。
 
 通知文字在 `internal/notify/text.go` 中，中文和英文各一列，按 `state.json` 的 `language` 选择。语言由管理页面上报：推送时没有打开的页面，所以使用最近一次上报的语言，没有上报过时使用中文。窗口名在通知中始终写作 `5h`、`7d`。日期时间都由 `notify.FormatTime` 按配置的时区和通知语言写成“月/日 星期 时:分”，如 `11/23 周一 03:00`、`11/23 Mon 03:00`，与页面一致。Did Codex Reset 的跳转链接按语言指向中文版或英文版的历史页面。
 
@@ -822,7 +823,7 @@ Did Codex Reset 每 `poll_seconds` 秒（最少 300 秒，对齐时间边界）�
 
 - 带协议的网址（`scheme://…`）保留协议、主机和路径，去掉用户信息、查询参数和片段。
 - 邮箱（`@` 之后的域名带点）只留用户名的最后两个字符，如 `***rk`，引号去掉，不显示域名和用户名长度（`redact.Email`，MCP 的账号标识和 `shortReason` 用同一写法）。`claude-sonnet-4@20250514` 这类 `@` 后没有点的模型名不算邮箱。
-- `Bearer`、`Basic` 之后的凭证，`eyJ` 开头的 JWT，名为 `access_token`、`refresh_token`、`id_token`、`client_secret`、`api_key`（`api-key`、`apikey`）、`private_key`、`password`、`secret`、`token` 的字段的值，以及 32 个字符以上的连续 base64url 或十六进制字符，换成 `…`。
+- `Bearer`、`Basic` 之后的凭证，`eyJ` 开头的 JWT，名为 `access_token`、`refresh_token`、`id_token`、`client_secret`、`api_key`（`api-key`、`apikey`）、`private_key`、`password`、`secret`、`token` 的字段的值，以及 32 个字符以上的连续 base64url 或十六进制字符，换成 `…`。字段的值带引号时（包括 JSON 正文被引在字符串中时转义的 `\"`，以及其中的反斜杠转义）整个字符串换成 `…`，引号保留；双引号字段名之后不带引号的值（如数字）换成带同样引号的 `"…"`，`null`、`true`、`false` 不变；值是对象或数组时不处理这个字段，交给其中各字段的规则。
 - 其余文字不变，包括换行和 JSON 的引号，所以脱敏后的 JSON 错误正文仍能解析；处理过的文字再处理一次结果不变。
 
 出口：
@@ -836,7 +837,7 @@ Did Codex Reset 每 `poll_seconds` 秒（最少 300 秒，对齐时间边界）�
 | 历史接口和读回的事件 | `HistoryRange` 和启动时的 `loadRecentEvents` 处理读到的事件，覆盖脱敏之前写入的记录 |
 | HTTP 接口的错误 | `server.writeError`；`/api/refresh`、`/api/ignite` 等操作的 `error`（`action`）；`POST /api/tools/{name}` 的 `error`（`writeToolError`）；`/api/test-notify` 每个渠道的 `error` 和 `response` |
 | MCP | `refresh_quotas` 的 `error`；工具执行错误（`isError` 结果的文字）和参数错误 |
-| 推送 | 暂停通知和凭证通知中的一句话摘要，以及凭证通知的申诉链接和 Bark 跳转链接（`notify.CircuitMessage`、`notify.CredentialMessage`）。申诉链接来自上游的错误，按同样的规则处理；`forms.gle` 和 `support.google.com` 的表单地址没有查询参数，不受影响 |
+| 推送 | 暂停通知和凭证通知中的一句话摘要，以及凭证通知的错误代码、申诉链接和 Bark 跳转链接（`notify.CircuitMessage`、`notify.CredentialMessage`）。错误代码和申诉链接来自上游的错误，按同样的规则处理；申诉链接处理后还要在白名单中（`host.AllowedAppealURL`：`https://forms.gle/…` 或 `https://support.google.com/…`，没有查询参数和片段，与流式错误的 `streamAppealURL` 相同），否则不显示也不作为跳转链接。`failure.Diagnose` 从错误中取申诉链接时按同一白名单过滤 |
 
 脱敏只处理出口的文字，不包装、不改写错误对象，所以 `errors.Is`、`errors.As`、`failure.Diagnose` 和 `ignite.Classify` 读到的仍是原文。来源处已有的打码保留：`shortReason`、webhook 响应中的 `[redacted]`、MCP 的账号标识。上述规则认不出、又可能是任意文字的值不写进错误，例如额度卡中 Lamplighter 不认得的窗口名。
 
@@ -848,7 +849,7 @@ Did Codex Reset 每 `poll_seconds` 秒（最少 300 秒，对齐时间边界）�
 
 | 文件 | 内容 |
 | --- | --- |
-| `state.json` | `groups`：每个窗口的通知基线和最近一次成功主动查询确认的窗口集合；`scheduler`：每个额度组的点火状态，包括上次成功、失败和熔断、滑动占位的观测、这个时刻计划的发送时间（`plan_slot_epoch`、`plan_due_epoch`）和对这个目标关闭的时刻（`closed_slot_epoch`，见“点火”的“时间”）；旧文件没有后三项时照常加载（没有 `closed_slot_epoch` 时按上次失败补记当前时刻，见“点火”的“时间”），0.1.17 发布前写入的 `known_reset_epoch` 读取时忽略。账号不在 Magpie 的账号列表中（删除、在 Magpie 中关闭或服务不监控）时清掉这三项（`clearUnloadedPlans`），上次成功等其余状态保留：只按最近一次成功读到的账号列表判断，账号在列表中、只是没有读数（如重启后第一次查询失败）时保留，列表为空时全部清掉，还没读到列表时不清；`codex_reset_updates`：已见记录和已推送的排期；`language`：通知语言；`plans`：各账号的原始套餐值、上次主动查询的窗口和待发送的套餐变化通知，0.1.12 及更早版本写入的 `checked`、`recheck_until` 读取时忽略；`credentials`：各账号的凭证问题、指纹和通知状态（见“凭证问题”）；`kept_refresh`：各 Claude 账号请 Magpie 刷新的记录，用于刷新间隔和退避（见“额度记录”的“Claude 的读取”）。写入临时文件后替换 |
+| `state.json` | `groups`：每个窗口的通知基线和最近一次成功主动查询确认的窗口集合；`scheduler`：每个额度组的点火状态，包括上次成功、失败和熔断、滑动占位的观测、这个时刻计划的发送时间（`plan_slot_epoch`、`plan_due_epoch`）和对这个目标关闭的时刻（`closed_slot_epoch`，见“点火”的“时间”）；旧文件没有后三项时照常加载（没有 `closed_slot_epoch` 时按上次失败补记当前时刻，见“点火”的“时间”），0.1.17 发布前写入的 `known_reset_epoch` 读取时忽略。账号不在 Magpie 的账号列表中（删除、在 Magpie 中关闭或服务不监控）时清掉这三项（`clearUnloadedPlans`），上次成功等其余状态保留：只按最近一次成功读到的账号列表判断，账号在列表中、只是没有读数（如重启后第一次查询失败）时保留，列表为空时全部清掉，还没读到列表时不清；`codex_reset_updates`：已见记录和已推送的排期；`language`：通知语言；`plans`：各账号的原始套餐值、上次主动查询的窗口和待发送的套餐变化通知，0.1.12 及更早版本写入的 `checked`、`recheck_until` 读取时忽略；`credentials`：各账号的凭证问题、指纹和通知状态（见“凭证问题”）；`kept_refresh`：各 Claude 账号请 Magpie 刷新的记录，用于刷新间隔和退避（见“额度记录”的“Claude 的读取”）。写入临时文件、落盘（`Sync`）后改名替换（`store.StateFile.Save`）。读取时（`store.StateFile.Load`）文件不存在给出空状态；读取出错（不是文件不存在）时不给出状态，错误包装 `store.ErrStateUnreadable`，调用方不能写回；无法解析时先把原文件改名为 `state.json.corrupt-<YYYYMMDD-HHMMSS>`，再给出空状态，错误包装 `store.ErrStateCorrupt` 并写明改名后的路径，改名失败时按读取出错处理，原文件不动 |
 | `history/YYYY-MM-DD.jsonl` | 按 UTC 日期分文件的额度样本和事件 |
 | `instance.lock` | 实例锁 |
 | `api-token` | 持有实例锁的进程的接口令牌，每次启动时替换，见“HTTP 接口”的“内部监听” |

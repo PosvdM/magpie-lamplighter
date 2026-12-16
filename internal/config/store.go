@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,6 +86,9 @@ func Open(path string) (*Store, Config, error) {
 	if err != nil {
 		return nil, Default(), err
 	}
+	// A file saved by an editor that writes a UTF-8 byte order mark, as
+	// old Notepad does, is read without it; saving writes no mark.
+	data = bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))
 	if err := json.Unmarshal(data, &s.raw); err != nil {
 		return nil, Default(), fmt.Errorf("parse %s: %w", path, err)
 	}

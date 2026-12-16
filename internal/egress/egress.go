@@ -5,12 +5,15 @@
 // else Magpie's global proxy. An empty proxy uses the environment proxy
 // (HTTPS_PROXY and the rest), and "direct" or "none" a direct connection.
 // A proxy that cannot be parsed fails the request instead of falling back
-// to another exit.
+// to another exit. A redirect is followed only on the same host
+// (SameHostRedirect); a redirect to another host is returned as the
+// response.
 package egress
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -60,7 +63,14 @@ func (e *Egress) Do(ctx context.Context, proxyURL string, req quota.Request) (qu
 	if req.Header != nil {
 		httpReq.Header = req.Header.Clone()
 	}
-	resp, err := (&http.Client{Transport: transport}).Do(httpReq)
+	client := &http.Client{Transport: transport, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		if err := SameHostRedirect(next, via); errors.Is(err, ErrRedirectAway) {
+			return http.ErrUseLastResponse
+		} else {
+			return err
+		}
+	}}
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		return quota.Response{}, err
 	}
@@ -101,6 +111,25 @@ func (e *Egress) transport(proxyURL string) (*http.Transport, error) {
 	}
 	e.transports[proxyURL] = transport
 	return transport, nil
+}
+
+// ErrRedirectAway is the error of SameHostRedirect for a redirect to
+// another host.
+var ErrRedirectAway = errors.New("拒绝重定向到另一个主机")
+
+// SameHostRedirect is an http.Client CheckRedirect that follows a redirect
+// only to the host and port of the first request, at most 10 times. Go
+// drops Authorization and cookies on a redirect to another host, but keeps
+// other headers, such as Chatgpt-Account-Id or a webhook's API key header.
+// The error names the other host alone: the URL may hold a key.
+func SameHostRedirect(next *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if !strings.EqualFold(next.URL.Host, via[0].URL.Host) {
+		return fmt.Errorf("%w %s", ErrRedirectAway, next.URL.Hostname())
+	}
+	return nil
 }
 
 // Redact hides the user name and password of a proxy address.

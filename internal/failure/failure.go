@@ -13,6 +13,7 @@ import (
 
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
+	"github.com/PosvdM/magpie-lamplighter/internal/redact"
 )
 
 // Reasons of a credential problem.
@@ -134,7 +135,7 @@ func Diagnose(err error) Diagnosis {
 			}
 		}
 		if info.appeal == "" {
-			info.appeal = hostErr.AppealURL
+			info.appeal = allowedAppeal(hostErr.AppealURL)
 		}
 	}
 	if d.Status == 0 {
@@ -274,7 +275,7 @@ func parseJSON(text string) errorInfo {
 				detail, _ := item.(map[string]any)
 				add(stringOf(detail["reason"]))
 				if metadata, ok := detail["metadata"].(map[string]any); ok && info.appeal == "" {
-					info.appeal = stringOf(metadata["appeal_url"])
+					info.appeal = allowedAppeal(stringOf(metadata["appeal_url"]))
 				}
 			}
 		}
@@ -350,4 +351,13 @@ func summarize(message, text string) string {
 func isStatusOnly(text string) bool {
 	_, err := strconv.Atoi(strings.TrimSpace(text))
 	return err == nil
+}
+
+// allowedAppeal is url without query and fragment when that is an
+// allowlisted appeal form (host.AllowedAppealURL), otherwise "".
+func allowedAppeal(url string) string {
+	if url = redact.Text(strings.TrimSpace(url)); host.AllowedAppealURL(url) {
+		return url
+	}
+	return ""
 }

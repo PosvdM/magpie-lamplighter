@@ -32,3 +32,28 @@ func TestNotificationSummariesAreRedacted(t *testing.T) {
 		}
 	}
 }
+
+// Only allowlisted appeal forms (host.AllowedAppealURL) appear in the body
+// and become the jump link; others are left out.
+func TestCredentialMessageAppealAllowlist(t *testing.T) {
+	for _, bad := range []string{"https://evil.example/phish", "http://forms.gle/abc", "https://forms.gle.evil.example/x"} {
+		msg := CredentialMessage("en", "A", Problem{Kind: KindSuspended, Status: "403", AppealURL: bad}, time.UTC)
+		if msg.JumpURL != "" || strings.Contains(msg.Body, "evil") || strings.Contains(msg.Body, "http://") {
+			t.Errorf("%q: %+v", bad, msg)
+		}
+	}
+}
+
+// The error code comes from the provider's error, like the summary, and is
+// redacted too.
+func TestCredentialMessageRedactsCode(t *testing.T) {
+	code := "account_deactivated:alice@corp.example:token=supersecret123456"
+	for _, kind := range []string{KindCredential, KindSuspended, KindRateLimited} {
+		msg := CredentialMessage("en", "A", Problem{Kind: kind, Status: "403", Code: code}, time.UTC)
+		for _, part := range []string{"alice@", "corp.example", "supersecret"} {
+			if strings.Contains(msg.Body, part) {
+				t.Errorf("%s: %q shows %q", kind, msg.Body, part)
+			}
+		}
+	}
+}

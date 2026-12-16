@@ -53,12 +53,32 @@ test("childEnv takes ALL_PROXY for a missing one and keeps the host's own", () =
   assert.equal(all.HTTPS_PROXY, "http://127.0.0.1:1080")
   assert.equal(all.HTTP_PROXY, "http://h:1")
   assert.equal(all.NO_PROXY, undefined)
-  const own = childEnv({ MAGPIE_HTTPS_PROXY: "http://m:1", https_proxy: "http://own:2", MAGPIE_NO_PROXY: "x", NO_PROXY: "" }, "/c")
+  const own = childEnv({ MAGPIE_HTTPS_PROXY: "http://m:1", https_proxy: "http://own:2", MAGPIE_NO_PROXY: "x" }, "/c")
   assert.equal(own.HTTPS_PROXY, undefined)
   assert.equal(own.https_proxy, "http://own:2")
-  assert.equal(own.NO_PROXY, "")
+  assert.equal(own.NO_PROXY, "x")
   // "direct" in Magpie: no proxy at all
   assert.deepEqual(childEnv({ MAGPIE_HTTPS_PROXY: "" }, "/c"), { MAGPIE_HTTPS_PROXY: "", MAGPIE_CONFIG_DIR: "/c" })
+})
+
+test("childEnv takes an empty variable as unset, as the program reads it", () => {
+  for (const platform of ["linux", "win32"]) {
+    const env = childEnv({ HTTPS_PROXY: "", no_proxy: "", MAGPIE_HTTPS_PROXY: "http://127.0.0.1:7890", MAGPIE_NO_PROXY: "corp.example" }, "/c", platform)
+    assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:7890", platform)
+    assert.equal(env.NO_PROXY, "corp.example", platform)
+    assert.equal("no_proxy" in env, false, `${platform}: the empty variable of another case is dropped`)
+  }
+})
+
+test("childEnv reads the variables in any case on Windows", () => {
+  const env = childEnv({ magpie_config_dir: "C:\\custom\\magpie", MAGPIE_Https_Proxy: "http://m:1" }, "C:\\host\\cwd", "win32")
+  assert.equal(env.magpie_config_dir, "C:\\custom\\magpie")
+  assert.equal("MAGPIE_CONFIG_DIR" in env, false, "no second variable of the same name")
+  assert.equal(env.HTTPS_PROXY, "http://m:1")
+  const empty = childEnv({ Magpie_Config_Dir: "" }, "C:\\host\\cwd", "win32")
+  assert.deepEqual(empty, { MAGPIE_CONFIG_DIR: "C:\\host\\cwd" })
+  // Elsewhere a name is in one case: the program reads MAGPIE_CONFIG_DIR.
+  assert.equal(childEnv({ magpie_config_dir: "/custom" }, "/cwd", "linux").MAGPIE_CONFIG_DIR, "/cwd")
 })
 
 test("makeExecutable adds the execute bits a package manager left off", { skip: process.platform === "win32" }, () => {

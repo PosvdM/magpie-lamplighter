@@ -1,6 +1,7 @@
 package magpie
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -408,13 +409,19 @@ func notReadYet(err string) bool {
 // tells that the whole quota is there; for Codex, whose usage API always
 // gives a reset, it is left out.
 func counted(w keptWindow, idle bool) (bool, error) {
-	if w.Text || w.Unlimited || w.Lane != "" || w.Balance != nil {
+	if noReading(w) {
 		return false, nil
 	}
 	if w.Used == nil {
 		return false, fmt.Errorf("%w: %s has no used", host.ErrFormat, windowName(w.Name))
 	}
 	return idle || w.ResetsAt != nil || *w.Used != 0, nil
+}
+
+// noReading reports whether w is a row that holds no reading: a text row,
+// an unlimited allowance, another lane or a wallet.
+func noReading(w keptWindow) bool {
+	return w.Text || w.Unlimited || w.Lane != "" || w.Balance != nil
 }
 
 // windowName names the window called name in an error: by its name when
@@ -437,8 +444,12 @@ func keptWindowOf(w keptWindow, id, label string, period time.Duration) quota.Wi
 }
 
 // remaining is 100 minus used, kept within 0–100 and rounded as the
-// providers round theirs.
+// providers round theirs. JSON gives no NaN; one would read as nothing left
+// rather than reach state.json, which cannot store it.
 func remaining(used float64) float64 {
+	if math.IsNaN(used) {
+		return 0
+	}
 	v := math.Round((100-used)*1e6) / 1e6
 	return min(max(v, 0), 100)
 }
@@ -547,13 +558,17 @@ var agySpans = map[string]struct {
 // Lamplighter does not know, of another name or length, or given twice
 // is an error that wraps host.ErrFormat, and none of the card is read.
 // A text row, an unlimited allowance, another lane or a wallet is no
-// reading, and is left out (counted). A window with nothing used and no
+// reading, and is left out (noReading) before its pool and name are
+// checked. A window with nothing used and no
 // reset is full: one that has not started, or whose reset has passed
 // since Magpie read it (notReadSince).
 func keptAgy(ws []keptWindow) ([]quota.RawGroup, error) {
 	var groups []quota.RawGroup
 	index := map[string]int{}
 	for _, w := range ws {
+		if noReading(w) {
+			continue
+		}
 		pool := strings.Join(strings.Fields(w.Pool), " ")
 		if pool == "" {
 			return nil, fmt.Errorf("%w: a window has no pool", host.ErrFormat)
@@ -570,12 +585,8 @@ func keptAgy(ws []keptWindow) ([]quota.RawGroup, error) {
 		if !known {
 			return nil, fmt.Errorf("%w: pool %q has a window of unknown length %q", host.ErrFormat, pool, clip(name))
 		}
-		ok, err := counted(w, true)
-		if err != nil {
+		if _, err := counted(w, true); err != nil {
 			return nil, fmt.Errorf("%w: pool %q window %q has no used", host.ErrFormat, pool, name)
-		}
-		if !ok {
-			continue
 		}
 		id := g.FiveHour
 		if span.weekly {
@@ -600,7 +611,7 @@ func keptAgy(ws []keptWindow) ([]quota.RawGroup, error) {
 		groups[i].Windows = append(groups[i].Windows, out)
 	}
 	for i := range groups {
-		slices.SortStableFunc(groups[i].Windows, func(a, b quota.Window) int { return int(a.Period - b.Period) })
+		slices.SortStableFunc(groups[i].Windows, func(a, b quota.Window) int { return cmp.Compare(a.Period, b.Period) })
 	}
 	return groups, nil
 }

@@ -113,8 +113,8 @@ func run(ctx context.Context, listen, dataDir string, h host.Host) error {
 
 	cfgStore, cfg, parseErr := config.Open(filepath.Join(dataDir, config.FileName))
 	if cfgStore == nil {
-		// The file exists but does not parse. Keep it for the user to fix
-		// and run on the defaults without saving over it.
+		// The file exists but does not parse. Exit without saving over it,
+		// so that the user can fix or remove it.
 		return fmt.Errorf("%w; fix or remove the file", parseErr)
 	}
 	// The token is in the file before the listener accepts a connection:

@@ -21,8 +21,12 @@ export const GOOGLE_WORDS = new RegExp(
   "i",
 )
 
-export function problems(root) {
+// problems lists what is wrong with the build in root. Paths are written
+// with "/" on every platform. The execute bits are checked except on
+// Windows, which has none.
+export function problems(root, platform = process.platform) {
   const out = []
+  const name = (file) => path.relative(root, file).split(path.sep).join("/")
   const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version
   const bin = path.join(root, "dist", "bin")
   let built = ""
@@ -38,16 +42,16 @@ export function problems(root) {
     try {
       st = fs.statSync(file)
     } catch {
-      out.push(`${path.relative(root, file)} is missing`)
+      out.push(`${name(file)} is missing`)
       continue
     }
     if (!st.isFile() || st.size === 0) {
-      out.push(`${path.relative(root, file)} is empty`)
+      out.push(`${name(file)} is empty`)
       continue
     }
-    if (!p.startsWith("windows-") && (st.mode & 0o111) === 0) out.push(`${path.relative(root, file)} is not executable`)
+    if (platform !== "win32" && !p.startsWith("windows-") && (st.mode & 0o111) === 0) out.push(`${name(file)} is not executable`)
     const word = fs.readFileSync(file).toString("latin1").match(GOOGLE_WORDS)
-    if (word) out.push(`${path.relative(root, file)} contains "${word[0]}"`)
+    if (word) out.push(`${name(file)} contains "${word[0]}"`)
   }
   return out
 }

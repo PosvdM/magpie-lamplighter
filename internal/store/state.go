@@ -436,14 +436,23 @@ func (s *State) Target(id string) *TargetState {
 	return target
 }
 
-// StateFile reads and writes state.json. Writes go to a temporary file that
-// replaces the old file, so a crash never leaves a partly written state.
+// StateFile reads and writes state.json. Writes go to a synced temporary file
+// that replaces the old file, so a crash never leaves a partly written state.
 type StateFile struct {
 	Path string
 	mu   sync.Mutex
 }
 
+// renameFile is os.Rename; tests replace it to make moving a corrupt file fail.
+var renameFile = os.Rename
+
 // Load reads the state. A missing file yields an empty state and fresh=true.
+// A file that cannot be read yields a nil state and an error wrapping
+// ErrStateUnreadable: the caller must not save over it. A file that cannot be
+// parsed is renamed to <path>.corrupt-<YYYYMMDD-HHMMSS> and yields an empty
+// state, fresh=true and an error wrapping ErrStateCorrupt that names the
+// copy; when the rename fails the file is left in place and the error wraps
+// ErrStateUnreadable.
 func (f *StateFile) Load() (state *State, fresh bool, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -452,11 +461,15 @@ func (f *StateFile) Load() (state *State, fresh bool, err error) {
 		return NewState(), true, nil
 	}
 	if err != nil {
-		return NewState(), true, err
+		return nil, false, fmt.Errorf("读取状态文件失败: %w: %w", ErrStateUnreadable, err)
 	}
 	state = NewState()
 	if err := json.Unmarshal(raw, state); err != nil {
-		return NewState(), true, fmt.Errorf("状态文件损坏，已重建: %w", err)
+		backup := f.Path + ".corrupt-" + time.Now().Format("20060102-150405")
+		if renameErr := renameFile(f.Path, backup); renameErr != nil {
+			return nil, false, fmt.Errorf("状态文件无法解析（%v），改名为 %s 也失败: %w: %w", err, backup, ErrStateUnreadable, renameErr)
+		}
+		return NewState(), true, fmt.Errorf("状态文件无法解析，原文件已改名为 %s，已重建: %w: %w", backup, ErrStateCorrupt, err)
 	}
 	state.ensure()
 	state.restoreActiveWindows()
@@ -511,12 +524,28 @@ func (f *StateFile) Save(state *State) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
+	dir := filepath.Dir(f.Path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := f.Path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, ".state-*.json")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, f.Path)
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), f.Path)
 }
