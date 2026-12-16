@@ -190,7 +190,7 @@
             <summary data-i18n="ignition_advanced">高级：重置后延迟、失败重试间隔和临时错误上限</summary>
             <div class="grid-3">
               <label><span data-i18n="grace">重置后延迟（秒）</span><input name="ignition.grace_seconds" type="number" min="0" max="300"></label>
-              <label><span data-i18n="failure_retry">失败重试间隔（秒）</span><input name="ignition.failure_retry_seconds" type="number" min="60"></label>
+              <label><span data-i18n="failure_retry">失败重试间隔（秒）</span><input name="ignition.failure_retry_seconds" type="number" min="60" max="86400"></label>
               <label><span data-i18n="max_transient">临时错误上限（次）</span><input name="ignition.max_transient_failures" type="number" min="1" max="10"></label>
             </div>
           </details>

@@ -307,6 +307,17 @@ test("all settings resolve to section headings or their own advanced legends", (
   assert.doesNotMatch(html, /data-save-in/);
 });
 
+test("the failure retry field stops at the backend's cap", () => {
+  const html = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
+  const config = fs.readFileSync(path.join(__dirname, "..", "config", "config.go"), "utf8");
+  const cap = config.match(/const MaxIgnitionWaitSeconds = (\d+)/)[1];
+  // post_success_hold_seconds, the other wait under the cap, has no field
+  // on the page.
+  const input = html.match(/<input name="ignition\.failure_retry_seconds"[^>]*>/);
+  assert.ok(input);
+  assert.match(input[0], new RegExp('\\smax="' + cap + '"'));
+});
+
 test("ordinary settings keep A's failure through B's save and reject stale replies after editing", () => {
   const ctx = stateContext(), heading = saveNode("H2");
   const a = saveNode("INPUT", { name: "a" }), b = saveNode("INPUT", { name: "b" });
