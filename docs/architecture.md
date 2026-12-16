@@ -529,7 +529,7 @@ token 来自 `host.Credential`。Codex 的 token 由 Magpie 或 Codex CLI 刷新
 2. 否则 `settings.json` 的全局代理 `proxy`。Magpie 的 `netproxy.For` 对发往厂商的所有请求都使用它，不看 `NO_PROXY`，所以照原样返回。
 3. 都没有时为空，交给环境变量代理。这时 Magpie 自己使用环境变量或系统代理及其例外列表，并把它们作为 `MAGPIE_HTTPS_PROXY`、`MAGPIE_HTTP_PROXY`、`MAGPIE_NO_PROXY` 传给插件宿主（`netproxy.Env`），npm 外壳再映射成 `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`（见“插件外壳”），所以 `NO_PROXY` 中的例外同样生效。`internal/magpie` 不把 `MAGPIE_*_PROXY` 当作账号的代理。
 
-`direct` 表示直连。`@<id>` 是 Settings 中保存的代理，换成 `settings.json` 的 `proxies` 中该代理的地址和登录信息；这个代理已不存在或是 SSH 服务器时返回错误，不改用其他出口。只写 `host:port` 时按 HTTP 代理处理。`egress` 按以下规则使用 `ProxyURL`：
+`direct` 表示直连。`@<id>` 是 Settings 中保存的代理，换成 `settings.json` 的 `proxies` 中该代理的地址和登录信息；这个代理已不存在、是 SSH 服务器或是代理组（`members` 非空）时返回错误，不改用其他出口。Magpie 按成员的健康状况和延迟选用代理组中的一个成员（`netproxy.groupMember`），Lamplighter 无法确定它当前用哪个，所以不取组条目中复制的第一个成员的地址。只写 `host:port` 时按 HTTP 代理处理。`egress` 按以下规则使用 `ProxyURL`：
 
 - 支持 `http`、`https`、`socks5`、`socks5h` 代理；`direct` 或 `none` 表示直连。无法解析的地址返回错误（错误中隐藏用户名和密码），不退回其他出口。
 - 为空时使用环境变量代理（`HTTPS_PROXY` 等），没有时直连。

@@ -24,8 +24,10 @@ import (
 // the npm shell starts Lamplighter with them as HTTPS_PROXY, HTTP_PROXY
 // and NO_PROXY, so the exceptions apply here too. "direct" means a
 // direct connection. A saved proxy ("@<id>") is replaced by its address
-// with its login. A saved proxy that is gone or is an SSH server is an
-// error: the request must not take another way out.
+// with its login. A saved proxy that is gone, is an SSH server or is a
+// proxy group is an error: the request must not take another way out.
+// Magpie picks the member of a group by health and latency
+// (netproxy.groupMember), which Lamplighter cannot know.
 func (h *Host) proxyFor(provider, user string) (string, error) {
 	var file struct {
 		Providers []struct {
@@ -77,6 +79,9 @@ func (h *Host) proxyFor(provider, user string) (string, error) {
 			return "", fmt.Errorf("Magpie 为 %s 账号设置的代理 %s 已不存在", provider, choice)
 		}
 		p := settings.Proxies[i]
+		if len(p.Members) > 0 {
+			return "", fmt.Errorf("Magpie 为 %s 账号设置的代理 %q 是代理组，Lamplighter 无法确定 Magpie 当前使用的成员", provider, p.Name)
+		}
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.URL)), "ssh://") {
 			return "", fmt.Errorf("Magpie 为 %s 账号设置的代理 %q 是 SSH 服务器，Lamplighter 不支持", provider, p.Name)
 		}
@@ -103,6 +108,9 @@ type savedProxy struct {
 	URL  string `json:"url"`
 	User string `json:"user"`
 	Pass string `json:"pass"`
+	// Members are the saved proxies of a proxy group, by id; url then
+	// holds a copy of the first member's address.
+	Members []string `json:"members"`
 }
 
 // withScheme reads a bare host:port as an HTTP proxy, as Magpie does.
