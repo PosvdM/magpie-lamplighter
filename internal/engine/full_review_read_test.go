@@ -518,3 +518,58 @@ func TestSingleAccountListFailureKeepsOtherErrors(t *testing.T) {
 		t.Fatalf("errors %v", errs)
 	}
 }
+
+// A sample keeps the time of its reading when it is written later: an
+// active sample whose write failed, written once the history works again,
+// and a passive sample that waited for its minute.
+func TestLateSampleKeepsItsTime(t *testing.T) {
+	ctx := context.Background()
+	t0 := round3At(12, 0, 0, 0)
+	c := &clock{t: t0}
+	e, _ := newTestEngine(t, standardHost(c), c)
+	if _, err := e.loadCreds(ctx, e.config()); err != nil {
+		t.Fatal(err)
+	}
+	cred := e.creds["1"]
+	reset := t0.Add(3 * time.Hour)
+	reading := func(remaining float64) []quota.RawGroup {
+		return []quota.RawGroup{{Key: "codex:main", SourceLabel: "GPT", Windows: []quota.Window{{
+			ID: quota.WindowFiveHour, Label: quota.LabelFiveHour, Period: quota.FiveHours, Remaining: remaining, Reset: reset}}}}
+	}
+	times := func() []time.Time {
+		records, err := e.history.Query(t0.Add(-time.Hour), t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []time.Time
+		for _, r := range records {
+			if r.Kind == "s" && r.Group == "codex:1:codex:main" {
+				out = append(out, time.Unix(r.Time, 0))
+			}
+		}
+		return out
+	}
+	// A directory in place of the day file fails the write.
+	day := filepath.Join(e.history.Dir, t0.UTC().Format("2006-01-02")+".jsonl")
+	if err := os.MkdirAll(day, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.applyGroups(ctx, e.config(), cred, reading(80), quota.SourceActive, t0, t0, false)
+	if err := os.Remove(day); err != nil {
+		t.Fatal(err)
+	}
+	c.add(20 * time.Minute)
+	e.flushSamples(c.t, false)
+	if got := times(); len(got) != 1 || !got[0].Equal(t0) {
+		t.Errorf("retried active sample at %v, want %v", got, t0)
+	}
+
+	c.add(10 * time.Second)
+	read := c.t
+	e.applyGroups(ctx, e.config(), cred, reading(70), quota.SourcePassive, read, read, false)
+	c.add(2 * time.Minute)
+	e.flushSamples(c.t, false)
+	if got := times(); len(got) != 2 || !got[1].Equal(read) {
+		t.Errorf("samples at %v, want the passive one at %v", got, read)
+	}
+}

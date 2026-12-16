@@ -2814,8 +2814,8 @@ func (e *Engine) recordSamples(group *GroupView, source quota.Source, now time.T
 	e.writeSamples(records, now)
 }
 
-// writeSamples writes records, passive and active samples timed now, to
-// the history. Once written, each counts as the last sample of its window
+// writeSamples writes records, passive and active samples timed by their
+// reading, to the history at now. Once written, each counts as the last sample of its window
 // (lastSample); when the write fails, each waits in pendingSamp, unless a
 // newer sample of its window waits there already, and flushSamples writes
 // it again.
@@ -2926,21 +2926,26 @@ func (e *Engine) writeAsked() {
 	e.askedUnwritten = nil
 }
 
-// flushSamples writes pending passive samples whose minute has passed, or
-// all of them when force is set, and the samples of accounts read only
-// when asked still to be written (writeAsked). Samples whose write fails
-// stay pending (writeSamples).
+// flushSamples writes pending samples whose minute has passed, or all of
+// them when force is set, and the samples of accounts read only when asked
+// still to be written (writeAsked). Each keeps the time of its reading; one
+// before the oldest day the history keeps (historyCutoff) is dropped, so
+// that no pruned day file is made again. Samples whose write fails stay
+// pending (writeSamples).
 func (e *Engine) flushSamples(now time.Time, force bool) {
 	e.writeAsked()
+	cutoff := historyCutoff(e.config(), now).Unix()
 	var records []store.Record
 	for key, record := range e.pendingSamp {
 		last := e.lastSample[key]
 		if !force && now.Sub(last.at) < time.Minute {
 			continue
 		}
-		record.Time = now.Unix()
-		records = append(records, record)
 		delete(e.pendingSamp, key)
+		if record.Time < cutoff {
+			continue
+		}
+		records = append(records, record)
 	}
 	e.writeSamples(records, now)
 }
