@@ -70,9 +70,10 @@ func TestUnsentClaudeRefreshTakesNoTurn(t *testing.T) {
 			cfg := e.config()
 			sh := &sendHost{renewHost: renew, c: c, dir: e.dataDir}
 			e.host = sh
-			blocked := e.stateFile.Path + ".tmp"
+			blocked := e.stateFile.Path
+			_ = os.Remove(blocked)
 			if name == "save" {
-				if err := os.MkdirAll(blocked, 0o755); err != nil {
+				if err := os.MkdirAll(blocked+"/keep", 0o755); err != nil {
 					t.Fatal(err)
 				}
 			} else {
