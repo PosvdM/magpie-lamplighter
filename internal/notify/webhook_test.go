@@ -453,3 +453,18 @@ func TestWebhookErrorsHideURLLogin(t *testing.T) {
 		}
 	}
 }
+
+// A null in success_json asks for that field to be there and be null: a
+// response of null, or one without the field, is a failure.
+func TestWebhookSuccessJSONNull(t *testing.T) {
+	for response, ok := range map[string]bool{`{"err":null}`: true, `{"err":null,"id":1}`: true, `null`: false, `{}`: false, `{"err":"x"}`: false} {
+		server, _ := captureServer(t, 200, response)
+		w, err := webhookFromYAML(t, "webhook:\n  url: "+server.URL+"\n  success_json:\n    err: null\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Deliver(context.Background(), testMessage); (err == nil) != ok {
+			t.Errorf("%s: err %v", response, err)
+		}
+	}
+}

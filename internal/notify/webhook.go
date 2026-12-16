@@ -184,7 +184,7 @@ func (w *Webhook) Deliver(ctx context.Context, msg Message) (string, error) {
 	}
 	if w.Checked() {
 		var got map[string]any
-		if json.Unmarshal(raw, &got) != nil {
+		if json.Unmarshal(raw, &got) != nil || got == nil {
 			return snippet, fmt.Errorf("Webhook 响应不是 JSON 对象，无法检查 success_json: %s", snippet)
 		}
 		keys := make([]string, 0, len(w.SuccessJSON))
@@ -193,7 +193,8 @@ func (w *Webhook) Deliver(ctx context.Context, msg Message) (string, error) {
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			if !reflect.DeepEqual(got[key], w.SuccessJSON[key]) {
+			// A field that is missing is not null.
+			if value, ok := got[key]; !ok || !reflect.DeepEqual(value, w.SuccessJSON[key]) {
 				return snippet, fmt.Errorf("Webhook 响应不符合 success_json（%s）: %s", key, snippet)
 			}
 		}
