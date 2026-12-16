@@ -687,6 +687,11 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 			delete(e.keptNotRead, pin)
 		}
 	}
+	for pin := range e.keptLimited {
+		if byIndex[pin] == nil {
+			delete(e.keptLimited, pin)
+		}
+	}
 	for key, group := range e.groups {
 		cred, ok := byIndex[group.AuthIndex]
 		if !ok || cred.Provider != group.Provider {
@@ -1010,7 +1015,7 @@ func (e *Engine) keptRefreshOwed(pin string, now time.Time) bool {
 	if at := e.keptAt[pin]; !at.IsZero() && now.Sub(at) < keptRefreshAge {
 		return false
 	}
-	if now.Before(e.keptLimited[pin]) {
+	if within(now, e.keptLimited[pin], keptSendGap) {
 		return false
 	}
 	r := e.keptRecord(pin)

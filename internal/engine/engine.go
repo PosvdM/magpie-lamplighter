@@ -216,12 +216,13 @@ type Engine struct {
 	roundRenewed       bool
 	keptRoundRefreshed bool
 	keptRefreshWanted  bool
-	// keptLimited is when the host lets a scheduled refresh of each
-	// account whose quota comes only from Magpie be sent again, after it
-	// refused one because the account was refreshed within its gap
-	// (host.ErrRefreshLimited). It is kept in memory only, as the host
+	// keptLimited is when, in Unix seconds, the host last refused a
+	// scheduled refresh of each account whose quota comes only from Magpie
+	// because the account was refreshed within its gap
+	// (host.ErrRefreshLimited); the account is not picked within
+	// keptSendGap of it (within). It is kept in memory only, as the host
 	// keeps that gap.
-	keptLimited map[string]time.Time
+	keptLimited map[string]int64
 	// keptJob is the scheduled refresh in progress, nil for none.
 	keptJob *keptJob
 	// storesErr is the error of the last run that could not open the

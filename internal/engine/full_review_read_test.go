@@ -213,6 +213,44 @@ func TestLimitedClaudeRefreshIsNoFailure(t *testing.T) {
 	}
 }
 
+// An account whose scheduled refresh the host refused for its gap
+// (host.ErrRefreshLimited) is picked again once the clock is set back by
+// more than the gap: the time of the refusal counts only within the gap
+// on either side, as the times of sending and trying do.
+func TestLimitedClaudeRefreshAfterClockSetBack(t *testing.T) {
+	ctx := context.Background()
+	var calls []string
+	var c *clock
+	e, h, _, c := jobEngine(t, func(ctx context.Context, pin string) (host.KeptQuota, bool, error) {
+		calls = append(calls, pin)
+		if pin == "3" && len(calls) == 1 {
+			return host.KeptQuota{}, false, fmt.Errorf("%w: %w", host.ErrRefreshUnsent,
+				fmt.Errorf("%w：3 在 9m0s 后才能再次刷新", host.ErrRefreshLimited))
+		}
+		if err := beforeSend(ctx); err != nil {
+			return host.KeptQuota{}, false, err
+		}
+		return claudeCard(pin, c.t, c.t.Add(time.Hour), 75), true, nil
+	})
+	// Magpie's reading of account 3 stays keptRefreshAge old after the
+	// clock is set back.
+	old := c.t.Add(-24 * time.Hour)
+	h.kept[0] = claudeCard("3", old, c.t.Add(time.Hour), 40)
+	e.keptAt["3"] = old
+	cfg := e.config()
+	e.runKeptRefresh(ctx, cfg)
+	e.runKeptRefresh(ctx, cfg)
+	if got := strings.Join(calls, ","); got != "3,6" {
+		t.Fatalf("refreshed %s", got)
+	}
+	c.add(-2 * time.Hour)
+	e.poll(ctx, cfg, c.t, "", false)
+	e.runKeptRefresh(ctx, cfg)
+	if got := strings.Join(calls, ","); got != "3,6,3" {
+		t.Fatalf("refreshed %s after the clock was set back", got)
+	}
+}
+
 // The code of a credential problem is redacted and cut before state.json
 // and the notification get it.
 func TestCredentialCodeIsRedacted(t *testing.T) {

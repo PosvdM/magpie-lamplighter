@@ -359,8 +359,8 @@ func (j *keptJob) untry() { j.record.Tried = j.tried }
 // refused because the account was refreshed within its gap
 // (host.ErrRefreshLimited), as by a refresh Lamplighter did not record,
 // is no failure either: it is not recorded as tried, shows no error and
-// asks for another refresh, and the account is not picked again until
-// keptSendGap has passed (keptLimited), the gap the host keeps for a
+// asks for another refresh, and the account is not picked again within
+// keptSendGap of the refusal (keptLimited), the gap the host keeps for a
 // Claude account. One not sent for
 // another reason, as when state.json cannot be saved before it
 // (prewriteKeptSent) or the host refuses it (host.ErrRefreshUnsent), such
@@ -443,9 +443,9 @@ func (e *Engine) finishKeptJob(ctx context.Context, cfg config.Config, r refresh
 		return out
 	case !r.sent && errors.Is(r.err, host.ErrRefreshLimited):
 		if e.keptLimited == nil {
-			e.keptLimited = map[string]time.Time{}
+			e.keptLimited = map[string]int64{}
 		}
-		e.keptLimited[pin] = time.Unix(job.at, 0).Add(keptSendGap)
+		e.keptLimited[pin] = job.at
 		e.keptRefreshWanted = true
 		e.logf("debug", "%s 刚刷新过，这次没有刷新：%v", label, r.err)
 		return out
