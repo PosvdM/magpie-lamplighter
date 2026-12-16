@@ -5471,6 +5471,35 @@ test("status refreshes that fail twice in a row show since when the data stands,
   assert.match(source.match(/  function renderStatus\([^]*?\n  }/)[0], /renderStale\(\);/);
 });
 
+test("a status taken from any answer ends the connection notice, and the poll after a save does not count its failures", async () => {
+  const nodes = {};
+  const ctx = context(["loadStatus", "useStatus", "statusNewer", "renderStale", "parseTime"], {
+    statusFailures: 0, STATUS_FAILURES_STALE: 2, contentReady: true,
+    status: { now: "2026-12-16T06:30:00Z" },
+    $: (id) => nodes[id] || (nodes[id] = Object.assign(saveNode("DIV", { id }), { hidden: true })),
+    el: (tag, attrs = {}) => Object.assign(saveNode(tag.toUpperCase(), attrs), { text: attrs.text || "" }),
+    clear: node => { node.textContent = ""; }, translate: (key, value) => value === undefined ? key : key + ": " + value,
+    fmtClock: (t) => t.toISOString().slice(11, 16), renderHeader: () => {}, reportLanguage: () => {},
+    renderStatus: () => ctx.renderStale(),
+    fetchStatus: () => Promise.reject(new TypeError("Failed to fetch")),
+  });
+  // The poll after a save gives up after 4 seconds; a slow plugin is no
+  // broken connection.
+  await assert.rejects(ctx.loadStatus(4000, true), /Failed to fetch/);
+  await assert.rejects(ctx.loadStatus(4000, true), /Failed to fetch/);
+  assert.equal(ctx.statusFailures, 0);
+  assert.equal(nodes["stale-notice"].hidden, true);
+  assert.match(source.match(/  function pollApplied\([^]*?\n  }/)[0], /loadStatus\(POLL_TIMEOUT, true\)/);
+  // Periodic refreshes count.
+  await assert.rejects(ctx.loadStatus(), /Failed to fetch/);
+  await assert.rejects(ctx.loadStatus(), /Failed to fetch/);
+  assert.equal(nodes["stale-notice"].hidden, false);
+  // The status of an action's answer ends the notice at once.
+  assert.equal(ctx.useStatus({ now: "2026-12-16T06:35:00Z" }), true);
+  assert.equal(ctx.statusFailures, 0);
+  assert.equal(nodes["stale-notice"].hidden, true);
+});
+
 test("masking covers the names of Magpie's warm-up notice, account names and the pins of history series", () => {
   const element = (tag, attrs = {}, children = []) => ({ tag, ...attrs, children: (children || []).filter(Boolean) });
   const ctx = context(["accountSecrets", "maskedNodes", "warmupAccounts", "warmupNotice", "providerList", "providerTitle"], {

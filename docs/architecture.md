@@ -303,7 +303,7 @@ Magpie 的桌面窗口和 `magpie web` 总是把插件页面放进 `sandbox allo
 - 页面在沙箱中、且在 iframe 中（`window.parent !== window`）加载时向父窗口发送 `{magpie: 1, id, method: "hello"}`（`magpieHello`），Magpie 答复 `{dark, lang, tokens, context, service, visible}`。答复到达后 `magpie.ready` 为真。
 - Magpie 在主题或语言变化时发送 `{magpie: 1, event: "theme", data: {dark, lang, tokens}}`，在读者离开和回到页面时发送 `{magpie: 1, event: "visibility", data: {visible}}`。页面只处理来自 `window.parent`、带 `magpie: 1` 的消息（`magpieMessage`）。
 - 离开页面期间跳过每 30 秒一次的状态刷新，回到页面时立即刷新。
-- 读状态连续失败 2 次（`STATUS_FAILURES_STALE`，401 不计）时，页顶的 `#stale-notice` 提示与插件的连接中断、数据停在状态的 `now` 时刻，并给出“重新加载”按钮；页面不自动重新加载，以免无限重复。插件进程重启后页面令牌换新，已打开的页面要重新加载才能读到新令牌，在此之前所有请求都失败。读状态失败时页头的相对时间照常更新，连接中断期间不显示下次查询时间。
+- 定时读状态（每 30 秒一次，以及回到页面时）连续失败 2 次（`STATUS_FAILURES_STALE`，401 不计）时，页顶的 `#stale-notice` 提示与插件的连接中断、数据停在状态的 `now` 时刻，并给出“重新加载”按钮；页面不自动重新加载，以免无限重复。保存后等待生效的轮询（`pollApplied`）超时或失败不计入：它的单次超时只有 4 秒，插件回答慢不等于连接中断。任何请求读到状态并采用时（包括“刷新”“立即点火”等操作的回答，`useStatus`），计数清零，提示立即消失。插件进程重启后页面令牌换新，已打开的页面要重新加载才能读到新令牌，在此之前所有请求都失败。读状态失败时页头的相对时间照常更新，连接中断期间不显示下次查询时间。
 - 读状态的请求可能同时进行（定时刷新、保存后的轮询、操作和语言上报返回的状态），后发的可能先到。`useStatus` 按状态的 `now` 只采用不早于当前状态的响应；早 5 分钟及以上时视为插件的时钟被调回，照常采用。
 - 页面不发送 `error` 方法：Magpie 收到后会用“页面出错”替换整个插件页面。
 - hello 答复和 `theme` 事件中的 `tokens`（`bg`、`card`、`fg`、`fg-2`、`muted`、`faint`、`line`、`accent`、`accent-soft`、`accent-fg`、`green`、`red`、`amber`、`font`、`code`，`MAGPIE_TOKENS`）由 `themeTokens` 筛选后，`applyTokens` 设为根元素上的 `--magpie-<键>` 变量。`tokenValue` 只接受不会加载任何资源的值：颜色类的键要求 `CSS.supports("color", 值)` 为真，且不含 `url`、`image`（如 `image-set()`）、`var(`、`env(`、`attr(` 和 `;{}\<>@`；`font` 和 `code` 只接受字体族列表，不能含括号、`;{}\<>@`；超过 300 个字符的值也不接受。不符合的值按缺少这个键处理，之后的主题缺少的键随之删除。配色见下文“页面功能”。`page.css` 中用到这些颜色的纯色背景都写成 `background-color`，不用 `background` 简写。

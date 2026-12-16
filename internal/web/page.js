@@ -2442,9 +2442,11 @@
   }
 
   // Takes a status, unless it is older than the one shown; returns whether
-  // it took it.
+  // it took it. A status taken, from any answer, ends the connection
+  // notice (statusFailures).
   function useStatus(data) {
     if (!statusNewer(data)) return false;
+    statusFailures = 0;
     status = data;
     renderStatus();
     reportLanguage();
@@ -2460,14 +2462,18 @@
   var statusFailures = 0;
   var STATUS_FAILURES_STALE = 2;
 
-  function loadStatus(timeout) {
+  // Reads the status. A failure counts in statusFailures, unless it is one
+  // of the poll after a save (poll), which gives up after POLL_TIMEOUT: a
+  // plugin slow to answer is no broken connection. Any status read ends
+  // the count.
+  function loadStatus(timeout, poll) {
     return fetchStatus(timeout).then(function (data) {
       statusFailures = 0;
       useStatus(data);
       renderStale();
     }, function (err) {
       // A 401 asks for the key instead.
-      if (err.message !== "unauthorized") statusFailures++;
+      if (!poll && err.message !== "unauthorized") statusFailures++;
       // The relative times of the header move on.
       if (contentReady && status) { renderHeader(); renderStale(); }
       throw err;
@@ -5889,7 +5895,7 @@
   function pollApplied() {
     if (applyTimer || !applyWaits.length) return;
     applyTimer = setTimeout(function () {
-      loadStatus(POLL_TIMEOUT).catch(function () {}).then(function () {
+      loadStatus(POLL_TIMEOUT, true).catch(function () {}).then(function () {
         applyTimer = null;
         checkApplied();
         pollApplied();
