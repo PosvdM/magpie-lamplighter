@@ -309,7 +309,11 @@ func (e *Engine) noteSignIn(ctx context.Context, cred *Cred) {
 
 // noteQueryFailure handles a failed quota query of cred. A suspended account
 // is a problem right away, a rejected credential once it lasts; see
-// queryProblemAge.
+// queryProblemAge. A problem of the same reason already recorded is left
+// as it is, unless the credential has changed since (Changed): the same
+// problem found on the new credential, once confirmed as above, records
+// its fingerprint and holds ignition again, without another
+// notification (noteCredentialProblem).
 func (e *Engine) noteQueryFailure(ctx context.Context, cred *Cred, fingerprint string, err error) {
 	if e.state == nil {
 		return
@@ -325,7 +329,7 @@ func (e *Engine) noteQueryFailure(ctx context.Context, cred *Cred, fingerprint s
 		e.forgetEmptyCredential(cred.AuthIndex)
 		return
 	}
-	if st.Reason == d.Reason {
+	if st.Reason == d.Reason && !st.Changed {
 		return
 	}
 	if st.QueryReason != d.Reason {
@@ -360,7 +364,7 @@ func (e *Engine) noteCredentialProblem(ctx context.Context, cred *Cred, group st
 	ignited := source == sourceIgnite || st.Reason != "" && !st.Changed && ignitionConfirmed(st)
 	now := e.now()
 	*st = store.CredentialState{
-		Reason: d.Reason, Status: d.StatusText(), Code: d.Code, Summary: credentialSummary(d), AppealURL: redact.Text(d.AppealURL),
+		Reason: d.Reason, Status: d.StatusText(), Code: credentialCode(d), Summary: credentialSummary(d), AppealURL: redact.Text(d.AppealURL),
 		Source: source, Group: group, Since: now.Unix(), Fingerprint: fingerprint, Ignited: ignited,
 		Notice: noticeProblem, NoticeAt: now.Unix(),
 	}
@@ -385,18 +389,34 @@ func (e *Engine) credentialEvent(cred *Cred, group string, d failure.Diagnosis, 
 		failure.ReasonSuspended:   "账号已停用",
 		failure.ReasonRateLimited: "被限流",
 	}[d.Reason]
-	detail := joinParts(" · ", d.StatusText(), d.Code, description)
+	detail := joinParts(" · ", d.StatusText(), credentialCode(d), description)
 	if summary := credentialSummary(d); summary != "" {
 		detail += "：" + summary
 	}
 	params := map[string]string{
-		"reason": d.Reason, "status": d.StatusText(), "code": d.Code, "summary": credentialSummary(d),
+		"reason": d.Reason, "status": d.StatusText(), "code": credentialCode(d), "summary": credentialSummary(d),
 		"appeal_url": d.AppealURL, "source": source,
 	}
 	if !until.IsZero() {
 		params["until"] = eventTime(until)
 	}
 	e.addAccountEvent(cred.AuthIndex, "error", "credential_invalid", group, label, detail, label+" "+detail, params)
+}
+
+// credentialCodeLimit bounds the code of a credential problem
+// (credentialCode).
+const credentialCodeLimit = 80
+
+// credentialCode returns the code of d for state.json, credential events
+// and notifications: redacted, as the provider's error body may put an
+// email or a token in it, and cut to credentialCodeLimit characters, with
+// "…" for the rest.
+func credentialCode(d failure.Diagnosis) string {
+	code := redact.Text(strings.TrimSpace(d.Code))
+	if runes := []rune(code); len(runes) > credentialCodeLimit {
+		code = string(runes[:credentialCodeLimit]) + "…"
+	}
+	return code
 }
 
 // credentialSummary returns the summary of d for credential events and
@@ -548,7 +568,7 @@ func joinParts(sep string, parts ...string) string {
 // rate limit until the next daily start.
 func rateLimitedNotice(lang, label string, d failure.Diagnosis, until time.Time, loc *time.Location) notify.Message {
 	return notify.CredentialMessage(lang, label, notify.Problem{
-		Kind: notify.KindRateLimited, Status: d.StatusText(), Code: d.Code, Summary: credentialSummary(d),
+		Kind: notify.KindRateLimited, Status: d.StatusText(), Code: credentialCode(d), Summary: credentialSummary(d),
 		Ignition: true, Until: until,
 	}, loc)
 }
