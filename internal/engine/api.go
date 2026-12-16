@@ -80,8 +80,8 @@ func (e *Engine) addAccountEvent(account, level, kind, group, label, detail, mes
 // history. They replace the events the engine holds: a loop restarted
 // after a panic (supervise) holds the ones it wrote to the history
 // already. Only a held event the history lacks, such as one recorded
-// before the history was opened, is kept after them. At most maxEvents
-// remain.
+// before the history was opened, is kept with them. The events are put in
+// time order, and the newest maxEvents remain.
 func (e *Engine) loadRecentEvents() {
 	now := e.now()
 	records, err := e.history.Query(now.Add(-7*24*time.Hour), now)
@@ -115,6 +115,8 @@ func (e *Engine) loadRecentEvents() {
 			events = append(events, ev)
 		}
 	}
+	// An event only in memory can be older than the stored ones.
+	sort.SliceStable(events, func(i, j int) bool { return events[i].Time.Before(events[j].Time) })
 	if len(events) > maxEvents {
 		events = events[len(events)-maxEvents:]
 	}
