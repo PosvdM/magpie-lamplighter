@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 )
@@ -26,10 +27,7 @@ func send(ctx context.Context, doer quota.Doer, cred Credential, req quota.Reque
 	// OpenAI's account_deactivated. errors.Is(err, quota.ErrUnauthorized)
 	// still holds.
 	if resp.Status < 200 || resp.Status >= 300 {
-		body := strings.TrimSpace(string(resp.Body))
-		if len(body) > maxErrorBodyLength {
-			body = body[:maxErrorBodyLength]
-		}
+		body := cutText(strings.TrimSpace(string(resp.Body)), maxErrorBodyLength)
 		return nil, &quota.HTTPError{Status: resp.Status, Body: body}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(resp.Body))
@@ -109,4 +107,16 @@ func field(obj map[string]any, names ...string) any {
 		}
 	}
 	return nil
+}
+
+// cutText is s cut to at most n bytes on a character boundary, so that a
+// cut does not leave half a UTF-8 character at the end.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for i := 0; i < utf8.UTFMax && n > 0 && !utf8.RuneStart(s[n]); i++ {
+		n--
+	}
+	return s[:n]
 }

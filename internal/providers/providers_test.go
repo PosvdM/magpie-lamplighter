@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 )
@@ -301,4 +302,23 @@ func TestNonFiniteNumbersAreNoReading(t *testing.T) {
 			t.Errorf("clampPercent(%v) = %v", v, got)
 		}
 	}
+}
+
+// An error body cut at maxErrorBodyLength ends on a whole character.
+func TestErrorBodyCutsWholeCharacters(t *testing.T) {
+	body := strings.Repeat("a", maxErrorBodyLength-1) + "账号已停用"
+	doer := doerFunc(func(context.Context, string, quota.Request) (quota.Response, error) {
+		return quota.Response{Status: 403, Body: []byte(body)}, nil
+	})
+	_, err := send(context.Background(), doer, Credential{}, quota.Request{})
+	var httpErr *quota.HTTPError
+	if !errors.As(err, &httpErr) || !utf8.ValidString(httpErr.Body) || len(httpErr.Body) != maxErrorBodyLength-1 {
+		t.Fatalf("%v", err)
+	}
+}
+
+type doerFunc func(context.Context, string, quota.Request) (quota.Response, error)
+
+func (f doerFunc) Do(ctx context.Context, proxy string, req quota.Request) (quota.Response, error) {
+	return f(ctx, proxy, req)
 }

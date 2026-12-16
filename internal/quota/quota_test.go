@@ -2,8 +2,10 @@ package quota
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestParseTime(t *testing.T) {
@@ -62,5 +64,14 @@ func TestParseTimeRejectsOutOfRange(t *testing.T) {
 	}
 	if got := ParseTime("9999-12-31T00:00:00Z"); got.IsZero() {
 		t.Error("year 9999 rejected")
+	}
+}
+
+// The error text cut at errorTextLength ends on a whole character.
+func TestHTTPErrorCutsWholeCharacters(t *testing.T) {
+	body := strings.Repeat("a", errorTextLength-1) + "账号已停用"
+	text := (&HTTPError{Status: 403, Body: body}).Error()
+	if !utf8.ValidString(text) || !strings.HasSuffix(text, strings.Repeat("a", 10)) {
+		t.Fatalf("%q", text[len(text)-12:])
 	}
 }
