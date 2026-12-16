@@ -786,10 +786,15 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 	}
 	if err != nil {
 		d := failure.Diagnose(err)
-		if errors.Is(err, host.ErrIdentity) {
+		switch {
+		case errors.Is(err, host.ErrIdentity):
 			// A credential problem: retrying cannot help until the account
 			// can be confirmed, and no provider limited anything.
 			d.Reason = failure.ReasonAuth
+		case errors.Is(err, errModelList):
+			// The gateway's answer to Lamplighter, which says nothing of
+			// the account's credential or limits.
+			d.Reason = ""
 		}
 		if manual {
 			// Keep the automatic retry, circuit and credential state
@@ -912,6 +917,12 @@ func (e *Engine) group(key string) (GroupView, bool) {
 	return snapshot, true
 }
 
+// errModelList wraps the error of a model list that could not be read
+// when no model was left to try: a problem between Lamplighter and Magpie,
+// which finishIgnition does not take as the account's credential problem
+// or rate limit.
+var errModelList = errors.New("读取模型列表失败")
+
 // execute sends the ignition request with the newest candidate model. It
 // tries the next candidate when Magpie refuses a model for the pinned
 // account, and once per ignition when the provider refuses a model. The
@@ -950,7 +961,7 @@ func (e *Engine) execute(ctx context.Context, cfg config.Config, t target, manua
 		// Keep igniting with the last working model while the list is unavailable.
 		candidates = []string{ts.LastModel}
 	case err != nil:
-		return "", empty, err
+		return "", empty, fmt.Errorf("%w：%w", errModelList, err)
 	default:
 		// Candidates are picked by model name and sent by gateway id.
 		own := credModels(available, t.cred)

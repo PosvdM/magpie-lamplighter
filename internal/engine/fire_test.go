@@ -193,3 +193,36 @@ func TestSuccessIsRecordedWhenTheRequestWasSent(t *testing.T) {
 		}
 	}
 }
+
+// A model list that fails, even with 401, is a problem between
+// Lamplighter and Magpie: the account is not marked as having a bad
+// credential.
+func TestModelListFailureIsNoCredentialProblem(t *testing.T) {
+	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, shanghai)}
+	h := claudeIgnitionHost(c, nil)
+	h.listModels = func() ([]string, error) {
+		return nil, &host.Error{Method: "GET /v1/models", Code: "gateway_http_error", Message: `{"error":{"type":"authentication_error","message":"invalid x-api-key"}}`, Status: 401}
+	}
+	e, _ := newTestEngine(t, h, c)
+	ctx := context.Background()
+	cfg := e.config()
+	cfg.Providers["codex"] = config.Provider{Monitor: false}
+	e.Configure(cfg, nil)
+	e.poll(ctx, cfg, c.t, "", false)
+	e.performDue(ctx, cfg)
+	key := "claude:3:claude:main"
+	if len(h.executed) != 0 {
+		t.Fatalf("executed %+v", h.executed)
+	}
+	for _, ev := range e.Status().Events {
+		if ev.Group == key && (ev.Params["reason"] == "auth" || ev.Kind == "credential_invalid") {
+			t.Fatalf("model list failure taken as a credential problem: %+v", ev)
+		}
+	}
+	if e.credentialBlocked("3") {
+		t.Fatal("account blocked as a credential problem")
+	}
+	if ts := e.state.Target(key); ts.ConsecutiveFailures != 1 || ts.RetryAtEpoch == 0 {
+		t.Fatalf("target state %+v", ts)
+	}
+}

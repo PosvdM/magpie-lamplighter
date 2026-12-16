@@ -742,7 +742,7 @@ Magpie 对带 `X-Magpie-Account` 的请求，在账号不能接受时自己回�
 | --- | --- | --- |
 | 换模型 | Magpie 本地回答的 400 `plan doesn't list`、404 `serves this model` | 换下一个候选 |
 | 上游拒绝模型 | 高风险错误中的 HTTP 400/404（`ignite.ModelRejected`） | 每次点火换一次候选，之后按高风险处理 |
-| 凭证失效、账号停用 | `failure.Diagnose` 给出 `auth` 或 `suspended`，或 agy-cli 账号的凭证无法确认身份（`host.ErrIdentity`，不发请求），见下文“凭证问题” | 暂停到凭证变化或手动点火成功 |
+| 凭证失效、账号停用 | `failure.Diagnose` 给出 `auth` 或 `suspended`，或 agy-cli 账号的凭证无法确认身份（`host.ErrIdentity`，不发请求），见下文“凭证问题”。模型列表读取失败、又没有可试的模型时（`errModelList`）是 Lamplighter 与 Magpie 之间的问题，即使是 401 也不算账号的凭证问题或限流，按状态码归入下面两类 | 暂停到凭证变化或手动点火成功 |
 | 高风险 | `ErrNotConfirmed`、`ErrNoModel`，HTTP 400/401/403/404/409/422/429；没有状态码的错误中出现 `not found`、`unsupported` 等说法 | 立即暂停到下一个时刻；429 发送限流通知 |
 | 临时 | Magpie 本地回答的 429（账号休息或达到上限）、点火超时，其他状态码（如 5xx，不看正文中的说法），其他错误 | 按 `failure_retry_seconds × multiplier^(n-1)` 重试，最晚到下一个时刻；连续失败达到 `max_transient_failures` 次起暂停到下一个时刻 |
 
