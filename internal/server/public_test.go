@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -180,5 +181,31 @@ func TestPublicPatchMovesListener(t *testing.T) {
 	}
 	if code, _ := request(t, http.MethodGet, "http://"+moved+"/api/status", "k", ""); code != http.StatusOK {
 		t.Fatalf("new address: %d", code)
+	}
+}
+
+// The page of the public listener may be framed only by itself; the
+// internal listener's page has no such rule, as Magpie frames it.
+func TestOnlyThePublicPageRefusesForeignFrames(t *testing.T) {
+	s, _ := newServer(t)
+	addr := freeAddr(t)
+	patch := fmt.Sprintf(`{"public_listen":%q,"web_enabled":true,"admin_key":"k"}`, addr)
+	if code, _ := do(t, s.Handler(), http.MethodPatch, "/api/config", patch); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://" + addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := resp.Header.Get("Content-Security-Policy"); resp.StatusCode != http.StatusOK || got != "frame-ancestors 'self'" {
+		t.Fatalf("public page: %d, CSP %q", resp.StatusCode, got)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "127.0.0.1:8317"
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Security-Policy") != "" || rec.Header().Get("X-Frame-Options") != "" {
+		t.Fatalf("internal page: %d, %v", rec.Code, rec.Header())
 	}
 }

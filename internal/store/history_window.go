@@ -21,12 +21,14 @@ type HistoryWindow struct {
 func (h *History) QueryWindow(ctx context.Context, from, to time.Time, accept func(Record) bool) (HistoryWindow, error) {
 	out := HistoryWindow{Before: map[string]Record{}, KnownReset: map[string]bool{}}
 	err := h.Scan(ctx, time.Time{}, to, func(record Record) error {
-		if accept != nil && !accept(record) {
+		// Only samples and events with a time are records; any other line
+		// that parses as JSON, such as {}, is skipped.
+		if record.Kind != "s" && record.Kind != "e" || record.Time <= 0 || accept != nil && !accept(record) {
 			return nil
 		}
-		if record.Kind != "e" {
+		if record.Kind == "s" {
 			key := record.Group + "|" + record.Window
-			if record.Kind == "s" && record.Reset != 0 {
+			if record.Reset != 0 {
 				out.KnownReset[key] = true
 			}
 			if record.Time < from.Unix() {

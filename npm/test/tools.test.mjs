@@ -55,3 +55,9 @@ test("toolArguments keeps strings, writes limit as digits and leaves out absent 
   assert.throws(() => toolArguments("list_quotas", { limit: 5 }), /^Error: Unknown argument: limit$/)
   assert.throws(() => toolArguments("refresh_quotas", { provider: "codex" }), /Unknown argument: provider/)
 })
+
+test("no description names a state the engine never returns", () => {
+  // The engine has no disabled state: Magpie stops a disabled plugin.
+  for (const [name, def] of Object.entries(TOOLS)) assert.ok(!/disabled/.test(def.description), name)
+  assert.ok(!/state=disabled|disabled plugin/.test(server))
+})

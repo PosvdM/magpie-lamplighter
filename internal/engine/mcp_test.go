@@ -270,3 +270,29 @@ func TestMCPRefreshFailureIsSanitized(t *testing.T) {
 		t.Fatalf("failed refresh must consume the limit: %#v, %v", value, err)
 	}
 }
+
+// A query error names a rejected credential or a rate limit by its HTTP
+// status or error code, not by digits that happen to read 401 or 429.
+func TestQueryErrorReadsTheStatus(t *testing.T) {
+	for _, c := range []struct {
+		text, want string
+		invalid    bool
+	}{
+		{"上游 HTTP 401: {\"error\":{\"message\":\"token expired\"}}", "credential authentication failed", true},
+		{`{"error":{"code":"invalid_grant","message":"refresh failed"}}`, "credential authentication failed", true},
+		{"上游 HTTP 429: {\"error\":{\"message\":\"slow down\"}}", "quota query rate limited", false},
+		{"status 429", "quota query rate limited", false},
+		{"上游 HTTP 502: retry in 1429 seconds", "quota query failed", false},
+		{"上游 HTTP 500: request req_4011a7 failed", "quota query failed", false},
+		{"dial tcp 127.0.0.1:8401: connect: connection refused", "quota query failed", false},
+		{"Magpie 刷新额度失败：上游 HTTP 503: upstream port 4290 busy", "quota query failed", false},
+	} {
+		a := AccountStatus{Error: c.text}
+		if got := safeQueryError(a); got != c.want {
+			t.Errorf("%q: %q, want %q", c.text, got, c.want)
+		}
+		if got := credentialInvalid(a); got != c.invalid {
+			t.Errorf("%q: credential_invalid %v", c.text, got)
+		}
+	}
+}

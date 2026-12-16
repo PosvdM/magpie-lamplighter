@@ -756,15 +756,17 @@ func (e *Engine) igniteTarget(ctx context.Context, cfg config.Config, t target, 
 		// confirmed sign-in counts as changed (noteFingerprint).
 		fingerprint = ""
 	}
-	return e.finishIgnition(ctx, cfg, t, manual, model, fingerprint, err)
+	return e.finishIgnition(ctx, cfg, t, manual, model, fingerprint, resp.sentAt, err)
 }
 
 // finishIgnition records the outcome of the ignition of t: err is the
 // error of its request or confirmation, nil for a confirmed window, or for
 // an account whose usage Magpie withholds or that Magpie reads only when
-// asked a request that worked. It
-// returns the error shown for a manual ignition.
-func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target, manual bool, model, fingerprint string, err error) error {
+// asked a request that worked. sent is when the request that worked was
+// sent, zero when unknown: a success counts from then, when the window
+// started, not from the end of its stream and confirmation. It returns the
+// error shown for a manual ignition.
+func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target, manual bool, model, fingerprint string, sent time.Time, err error) error {
 	ts := e.state.Target(t.group.Key)
 	schedule := e.schedule(cfg)
 	now := e.now()
@@ -784,10 +786,15 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 	}
 	if err != nil {
 		d := failure.Diagnose(err)
-		if errors.Is(err, host.ErrIdentity) {
+		switch {
+		case errors.Is(err, host.ErrIdentity):
 			// A credential problem: retrying cannot help until the account
 			// can be confirmed, and no provider limited anything.
 			d.Reason = failure.ReasonAuth
+		case errors.Is(err, errModelList):
+			// The gateway's answer to Lamplighter, which says nothing of
+			// the account's credential or limits.
+			d.Reason = ""
 		}
 		if manual {
 			// Keep the automatic retry, circuit and credential state
@@ -867,7 +874,11 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 		}
 		return err
 	}
-	ignite.RecordSuccess(ts, model, now)
+	succeeded := now
+	if !sent.IsZero() && sent.Before(now) {
+		succeeded = sent
+	}
+	ignite.RecordSuccess(ts, model, succeeded)
 	e.dirty = true
 	e.noteCredentialOK(ctx, t.cred, sourceIgnite)
 	kind := "ignite"
@@ -905,6 +916,12 @@ func (e *Engine) group(key string) (GroupView, bool) {
 	snapshot.Windows = append([]WindowView(nil), group.Windows...)
 	return snapshot, true
 }
+
+// errModelList wraps the error of a model list that could not be read
+// when no model was left to try: a problem between Lamplighter and Magpie,
+// which finishIgnition does not take as the account's credential problem
+// or rate limit.
+var errModelList = errors.New("读取模型列表失败")
 
 // execute sends the ignition request with the newest candidate model. It
 // tries the next candidate when Magpie refuses a model for the pinned
@@ -944,7 +961,7 @@ func (e *Engine) execute(ctx context.Context, cfg config.Config, t target, manua
 		// Keep igniting with the last working model while the list is unavailable.
 		candidates = []string{ts.LastModel}
 	case err != nil:
-		return "", empty, err
+		return "", empty, fmt.Errorf("%w：%w", errModelList, err)
 	default:
 		// Candidates are picked by model name and sent by gateway id.
 		own := credModels(available, t.cred)

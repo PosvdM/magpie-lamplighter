@@ -76,6 +76,12 @@ func (e *Engine) addAccountEvent(account, level, kind, group, label, detail, mes
 	e.logf(level, "%s", message)
 }
 
+// loadRecentEvents reads the events of the last 7 days back from the
+// history. They replace the events the engine holds: a loop restarted
+// after a panic (supervise) holds the ones it wrote to the history
+// already. Only a held event the history lacks, such as one recorded
+// before the history was opened, is kept after them. At most maxEvents
+// remain.
 func (e *Engine) loadRecentEvents() {
 	now := e.now()
 	records, err := e.history.Query(now.Add(-7*24*time.Hour), now)
@@ -99,12 +105,27 @@ func (e *Engine) loadRecentEvents() {
 			Account: record.Account,
 		}))
 	}
+	stored := make(map[string]bool, len(events))
+	for _, ev := range events {
+		stored[eventIdentity(ev)] = true
+	}
+	e.mu.Lock()
+	for _, ev := range e.events {
+		if !stored[eventIdentity(ev)] {
+			events = append(events, ev)
+		}
+	}
 	if len(events) > maxEvents {
 		events = events[len(events)-maxEvents:]
 	}
-	e.mu.Lock()
-	e.events = append(events, e.events...)
+	e.events = events
 	e.mu.Unlock()
+}
+
+// eventIdentity tells an event apart as the history keeps it: to the
+// second, and redacted, as addAccountEvent holds it.
+func eventIdentity(ev Event) string {
+	return fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%s\x00%s", ev.Time.Unix(), ev.Kind, ev.Group, ev.Account, ev.Level, ev.Message)
 }
 
 type command struct {
@@ -796,11 +817,25 @@ func RangeSpan(name string, now time.Time, loc *time.Location) time.Duration {
 // the windows of one kind, see History. The scan of the history files ends
 // with ctx, the context of the page's request.
 func (e *Engine) HistoryRange(ctx context.Context, name, kind string) (HistoryResponse, error) {
-	return e.historyContext(ctx, RangeSpan(name, e.now(), e.config().Location()), kind, false, nil)
+	return e.historyContext(ctx, RangeSpan(name, e.now(), e.config().Location()), kind, historyMode{}, nil)
 }
 
 func (e *Engine) mcpHistoryRange(ctx context.Context, name, kind string, accept func(store.Record) bool) (HistoryResponse, error) {
-	return e.historyContext(ctx, RangeSpan(name, e.now(), e.config().Location()), kind, true, accept)
+	return e.historyContext(ctx, RangeSpan(name, e.now(), e.config().Location()), kind, historyMode{bounded: true}, accept)
+}
+
+// historyMode says how historyContext reads the history files.
+type historyMode struct {
+	// bounded reads them for MCP: store.History.QuerySampled keeps the
+	// last sample of each bucket, within its memory limit, and the history
+	// keeps the groups the engine does not know.
+	bounded bool
+	// bucket, for a bounded read, is the bucket length in seconds; zero
+	// takes the larger of historyBucket and 1/2000 of the span. A given
+	// bucket is the response's only reduction: Bucket is zero.
+	bucket int64
+	// noLead reads no sample before the span.
+	noLead bool
 }
 
 // historyBucket returns the bucket length in seconds for a span. Spans up to
@@ -850,10 +885,11 @@ const historyLead = 24 * time.Hour
 // them, named by the group key, for get_quota_history to report as a
 // retired account or quota pool.
 func (e *Engine) History(span time.Duration, kind string) (HistoryResponse, error) {
-	return e.historyContext(context.Background(), span, kind, false, nil)
+	return e.historyContext(context.Background(), span, kind, historyMode{}, nil)
 }
 
-func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind string, bounded bool, accept func(store.Record) bool) (HistoryResponse, error) {
+func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind string, mode historyMode, accept func(store.Record) bool) (HistoryResponse, error) {
+	bounded := mode.bounded
 	if err := ctx.Err(); err != nil {
 		return HistoryResponse{}, err
 	}
@@ -870,6 +906,10 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	e.mu.Unlock()
 	now := e.now().UTC()
 	resp := HistoryResponse{From: now.Add(-span), To: now, Bucket: historyBucket(span), Series: []Series{}, Events: []Event{}}
+	lead := resp.From.Add(-historyLead)
+	if mode.noLead {
+		lead = resp.From
+	}
 	if dataDir == "" {
 		return resp, nil
 	}
@@ -888,8 +928,12 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	var err error
 	if bounded {
 		// MCP 保留有限桶用于预测及响应，不构造管理图表的重置事件。
+		// 范围前的样本每个系列只保留一条前驱。
 		bucket := max(resp.Bucket, max(1, int64(span.Seconds())/2000))
-		records, err = history.QuerySampled(ctx, resp.From.Add(-historyLead), now, bucket, keep)
+		if mode.bucket > 0 {
+			bucket, resp.Bucket = mode.bucket, 0
+		}
+		records, err = history.QuerySampled(ctx, lead, resp.From, now, bucket, keep)
 	} else {
 		window, err = history.QueryWindow(ctx, resp.From, now, keep)
 		records = window.Records
@@ -965,7 +1009,7 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 				resetEvents[key] = changes
 			}
 		}
-		if record.Time < resp.From.Add(-historyLead).Unix() {
+		if record.Time < lead.Unix() {
 			return nil
 		}
 		passive := 0.0
