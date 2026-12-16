@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/config"
+	"github.com/PosvdM/magpie-lamplighter/internal/host"
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 	"github.com/PosvdM/magpie-lamplighter/internal/redact"
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
@@ -729,14 +730,19 @@ type Problem struct {
 // (KindCredential), account disabled by the provider (KindSuspended) or
 // rate limited during ignition (KindRateLimited).
 func CredentialMessage(lang, label string, p Problem, loc *time.Location) Message {
-	head := joinNonEmpty(" · ", p.Status, p.Code)
+	// The code comes from the provider's error, like the summary.
+	head := joinNonEmpty(" · ", p.Status, redact.Text(p.Code))
 	source := T(lang, "source_query")
 	if p.Ignition {
 		source = T(lang, "source_ignite")
 	}
 	summary := truncate(redact.Text(p.Summary), 220)
-	// The appeal link comes from the provider's error, like the summary.
+	// The appeal link comes from the provider's error, like the summary;
+	// only an allowlisted appeal form is shown and used as the jump link.
 	appeal := redact.Text(p.AppealURL)
+	if !host.AllowedAppealURL(appeal) {
+		appeal = ""
+	}
 	var title string
 	var lines []string
 	switch p.Kind {
@@ -764,7 +770,7 @@ func CredentialMessage(lang, label string, p Problem, loc *time.Location) Messag
 			msg.Body = joinNonEmpty("\n", msg.Body, line)
 		}
 	}
-	if p.Kind == KindSuspended && strings.HasPrefix(appeal, "https://") {
+	if p.Kind == KindSuspended && appeal != "" {
 		msg.JumpURL = appeal
 	}
 	return msg
