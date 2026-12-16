@@ -48,6 +48,8 @@
     <button id="mask-toggle" class="btn btn-ghost btn-icon mask-toggle" type="button" aria-pressed="false" title="打码账号" aria-label="打码账号"></button>
   </nav>
 
+  <!-- Shown while the status cannot be read; see renderStale in page.js. -->
+  <div id="stale-notice" class="notice notice-stale" role="alert" hidden></div>
   <div id="notices"></div>
 
   <div id="view-quota">
@@ -103,7 +105,7 @@
       <span data-i18n="legend_reset">↻ 重置</span>
       <span><i class="swatch pace"></i><span data-i18n="pace_reference">匀速参考</span></span>
       <span id="legend-pace-extended" hidden><i class="swatch pace-extended"></i><span data-i18n="legend_pace_extended">匀速参考往回延长到周期起点，起点未知时按重置时间倒推</span></span>
-      <span><i class="swatch projection"></i><span id="legend-projection">按当前速度的延长线</span></span>
+      <span><i class="swatch projection"></i><span id="legend-projection" data-i18n="legend_projection_5h">按当前速度的延长线</span></span>
       <span id="legend-band" hidden><i class="swatch band"></i><span data-i18n="legend_band">阴影：账号间的最低到最高</span></span>
       <span id="legend-estimated" hidden><i class="swatch estimated"></i><span data-i18n="legend_estimated">缺数据的时段按已有的读数和重置时间估算</span></span>
       <span class="muted" data-i18n="legend_inactive">已停用：账号不再报告这个窗口，保留到最后一个数据点移出所选范围</span>
