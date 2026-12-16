@@ -38,7 +38,8 @@ type Error struct {
 var appealURL = regexp.MustCompile(`^https://(?:forms\.gle/[A-Za-z0-9]{1,64}|support\.google\.com/[A-Za-z0-9/_-]{1,128})$`)
 
 // AllowedAppealURL reports whether url is an allowlisted appeal form: an
-// https link to forms.gle or support.google.com without query or fragment.
+// https link to a forms.gle form or a Google support page (appealURL),
+// without query or fragment.
 // Appeal links from a provider's error are shown and sent as jump links only
 // when allowed.
 func AllowedAppealURL(url string) bool { return appealURL.MatchString(url) }
