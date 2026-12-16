@@ -245,17 +245,20 @@ func (u *unreachable) Unwrap() []error {
 }
 
 // gatewayError turns an error response into a host.Error. Message keeps
-// the first errorBodyLimit bytes of the body, which is the error object in
+// at most the first errorBodyLimit bytes of the body, cut at the start of
+// a character, which is the error object in
 // the client's format: {"type":"error","error":{"type","message"}} on
 // /v1/messages, {"error":{"message","type","code","param"}} elsewhere
 // (Magpie's writeErrorAs). failure.Diagnose and ignite.Classify read it
 // from there.
 func gatewayError(method string, status int, body []byte) error {
-	if len(body) > errorBodyLimit {
-		body = body[:errorBodyLimit]
-		for len(body) > 0 && !utf8.Valid(body) {
-			body = body[:len(body)-1]
+	if n := errorBodyLimit; len(body) > n {
+		// Cut back to the start of a character only; an invalid byte
+		// before the cut stays, with the text after it.
+		for i := 0; i < utf8.UTFMax && n > 0 && !utf8.RuneStart(body[n]); i++ {
+			n--
 		}
+		body = body[:n]
 	}
 	message := strings.TrimSpace(string(body))
 	if message == "" {
