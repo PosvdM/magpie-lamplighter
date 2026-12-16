@@ -600,6 +600,13 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 			old.Long = true
 		}
 		sevenDay := SevenDayClass(w, old)
+		ended := cycleEnded(old, w, now)
+		if ended {
+			// A new cycle is notified on its own: its first reading may
+			// already be below a threshold that the ended cycle was
+			// notified for, or below a lower one.
+			old.NotifiedSeverity = SeverityNormal
+		}
 		notified := old.NotifiedSeverity
 		if notified == "" {
 			notified = SeverityNormal
@@ -614,7 +621,7 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 			old.NotifiedSeverity = current
 		}
 
-		if cycleEnded(old, w, now) {
+		if ended {
 			if !unusedCycle(old) {
 				old.PendingRecovery = &store.PendingRecovery{At: now.Unix(), Previous: endedCycle(old, now), Lowest: old.Lowest}
 			}
