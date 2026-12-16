@@ -52,9 +52,12 @@ func FetchResetRecords(ctx context.Context, client *http.Client, userAgent strin
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("Did Codex Reset HTTP %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("读取 Did Codex Reset 的响应失败: %w", err)
 	}
 	var payload struct {
 		OK   bool `json:"ok"`
