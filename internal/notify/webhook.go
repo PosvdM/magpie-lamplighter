@@ -168,11 +168,7 @@ func (w *Webhook) Deliver(ctx context.Context, msg Message) (string, error) {
 	if w.UserAgent != "" && req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", w.UserAgent)
 	}
-	client := w.Client
-	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
-	}
-	resp, err := client.Do(req)
+	resp, err := sameHostClient(w.Client, 20*time.Second).Do(req)
 	if err != nil {
 		return "", w.redactErr(fmt.Errorf("Webhook 推送失败: %w", unwrapURLError(err)))
 	}

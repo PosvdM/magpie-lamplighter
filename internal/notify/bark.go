@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/PosvdM/magpie-lamplighter/internal/egress"
 )
 
 // Levels accepted by Bark.
@@ -105,11 +107,7 @@ func (b *Bark) Send(ctx context.Context, msg Message) error {
 	if b.UserAgent != "" {
 		req.Header.Set("User-Agent", b.UserAgent)
 	}
-	client := b.Client
-	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
-	}
-	resp, err := client.Do(req)
+	resp, err := sameHostClient(b.Client, 20*time.Second).Do(req)
 	if err != nil {
 		// The *url.Error text holds the request URL with the device key.
 		return fmt.Errorf("Bark 推送失败: %w", unwrapURLError(err))
@@ -144,4 +142,21 @@ func truncate(text string, n int) string {
 		return text
 	}
 	return string(runes[:n])
+}
+
+// sameHostClient is client, or a client with timeout when nil, that follows
+// a redirect only on the same host (egress.SameHostRedirect): a redirect to
+// another host would take the custom headers and the key in the URL along.
+// A client with its own CheckRedirect is used as it is; client itself does
+// not change.
+func sameHostClient(client *http.Client, timeout time.Duration) *http.Client {
+	if client == nil {
+		client = &http.Client{Timeout: timeout}
+	}
+	if client.CheckRedirect != nil {
+		return client
+	}
+	c := *client
+	c.CheckRedirect = egress.SameHostRedirect
+	return &c
 }
