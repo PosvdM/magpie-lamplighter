@@ -82,10 +82,6 @@ var claudeUsageLimitBare = regexp.MustCompile(`(?i)^\s*Claude AI usage limit rea
 // not match.
 var magpieHeldOpening = regexp.MustCompile(`^(?:X-Magpie-Account: )?(usage cap reached|spend cap reached|usage limit reached): every (?:account|key) `)
 
-// streamAppealURL allowlists the appeal forms of suspended accounts kept from
-// a stream error, such as Google's https://forms.gle/... link.
-var streamAppealURL = regexp.MustCompile(`^https://(?:forms\.gle/[A-Za-z0-9]{1,64}|support\.google\.com/[A-Za-z0-9/_-]{1,128})$`)
-
 var streamErrorStatusPrefix = regexp.MustCompile(`(?i)^(?:http(?: status)?|status(?: code)?)[: ]+([0-9]{3})\b`)
 
 func allowedStreamStatus(v any) int {
@@ -202,7 +198,7 @@ func streamError(v map[string]any) error {
 	details, _ := detail["details"].([]any)
 	for _, item := range details {
 		addSuspended(str(object(item)["reason"]))
-		if url := str(object(object(item)["metadata"])["appeal_url"]); appeal == "" && streamAppealURL.MatchString(url) {
+		if url := str(object(object(item)["metadata"])["appeal_url"]); appeal == "" && host.AllowedAppealURL(url) {
 			appeal = url
 		}
 	}

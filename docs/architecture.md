@@ -839,7 +839,7 @@ Did Codex Reset 每 `poll_seconds` 秒（最少 300 秒，对齐时间边界）�
 | 历史接口和读回的事件 | `HistoryRange` 和启动时的 `loadRecentEvents` 处理读到的事件，覆盖脱敏之前写入的记录 |
 | HTTP 接口的错误 | `server.writeError`；`/api/refresh`、`/api/ignite` 等操作的 `error`（`action`）；`POST /api/tools/{name}` 的 `error`（`writeToolError`）；`/api/test-notify` 每个渠道的 `error` 和 `response` |
 | MCP | `refresh_quotas` 的 `error`；工具执行错误（`isError` 结果的文字）和参数错误 |
-| 推送 | 暂停通知和凭证通知中的一句话摘要，以及凭证通知的错误代码、申诉链接和 Bark 跳转链接（`notify.CircuitMessage`、`notify.CredentialMessage`）。错误代码和申诉链接来自上游的错误，按同样的规则处理；申诉链接处理后还要在白名单中（`host.AllowedAppealURL`：`https://forms.gle/…` 或 `https://support.google.com/…`，没有查询参数和片段，与流式错误的 `streamAppealURL` 相同），否则不显示也不作为跳转链接。`failure.Diagnose` 从错误中取申诉链接时按同一白名单过滤 |
+| 推送 | 暂停通知和凭证通知中的一句话摘要，以及凭证通知的错误代码、申诉链接和 Bark 跳转链接（`notify.CircuitMessage`、`notify.CredentialMessage`）。错误代码和申诉链接来自上游的错误，按同样的规则处理；申诉链接处理后还要在白名单中（`host.AllowedAppealURL`：`https://forms.gle/…` 或 `https://support.google.com/…`，没有查询参数和片段），否则不显示也不作为跳转链接。`failure.Diagnose` 从错误中取申诉链接、流式错误保留申诉链接时都按同一白名单过滤 |
 
 脱敏只处理出口的文字，不包装、不改写错误对象，所以 `errors.Is`、`errors.As`、`failure.Diagnose` 和 `ignite.Classify` 读到的仍是原文。来源处已有的打码保留：`shortReason`、webhook 响应中的 `[redacted]`、MCP 的账号标识。上述规则认不出、又可能是任意文字的值不写进错误，例如额度卡中 Lamplighter 不认得的窗口名。
 
