@@ -1015,7 +1015,21 @@ func windowKind(w quota.Window, ws *store.WindowState) string {
 // reading the alerts accepted. A reading that bounced back to the cycle
 // that ended (notify.Bounced) records nothing, and the reading after it is
 // compared with that baseline instead of the bounced reading.
+//
+// The reset of a placeholder of agy's 5-hour window that has not started
+// (askedPlaceholder) is made up, 5 hours after the reading: it counts as
+// unknown, in the comparison and in the event. Two placeholders are no
+// reset, nor is a window that starts after one.
 func (e *Engine) recordQuotaTransitions(group *GroupView, previous []WindowView, now time.Time) {
+	var last time.Time
+	if e.state != nil && group.asked {
+		if ts := e.state.Scheduler[group.Key]; ts != nil {
+			last = epochTime(ts.LastSuccessEpoch)
+		}
+	}
+	placeholder := func(w WindowView) bool {
+		return group.asked && quota.IsFiveHour(w.Window) && askedPlaceholder(w, last)
+	}
 	for _, w := range group.Windows {
 		if !w.ObservedAt.Equal(now) {
 			continue
@@ -1035,6 +1049,15 @@ func (e *Engine) recordQuotaTransitions(group *GroupView, previous []WindowView,
 			}
 			if notify.Bounced(ws, old.Window) {
 				old.Remaining, old.Reset = ws.Remaining, quota.ParseTime(ws.Reset)
+			}
+			if placeholder(w) && placeholder(old) {
+				break
+			}
+			if placeholder(old) {
+				old.Reset = time.Time{}
+			}
+			if placeholder(w) {
+				w.Reset = time.Time{}
 			}
 			kind := ""
 			rise := w.Remaining-old.Remaining >= notify.RecoveryJump
