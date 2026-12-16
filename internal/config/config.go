@@ -444,7 +444,7 @@ func (c *Config) normalize() {
 	c.CriticalThreshold = threshold(c.CriticalThreshold, 10, c.LowThreshold)
 	after := [3]float64{c.NoticeThreshold, c.LowThreshold, c.CriticalThreshold}
 	if before != after {
-		log.Printf("lamplighter: normalized notice/low/critical thresholds from %v to %v", before, after)
+		log.Printf("normalized notice/low/critical thresholds from %v to %v", before, after)
 	}
 	c.Timezone = strings.TrimSpace(c.Timezone)
 	if c.TimezoneOffsetHours != nil && !(*c.TimezoneOffsetHours >= -14 && *c.TimezoneOffsetHours <= 14) {
@@ -457,7 +457,7 @@ func (c *Config) normalize() {
 	c.Ignition.StartHour = clamp(c.Ignition.StartHour, 0, 23)
 	c.Ignition.EndHour = clamp(c.Ignition.EndHour, 0, 23)
 	if c.Ignition.GraceSeconds > MaxGraceSeconds {
-		log.Printf("lamplighter: ignition.grace_seconds %d is above %d, using %d", c.Ignition.GraceSeconds, MaxGraceSeconds, MaxGraceSeconds)
+		log.Printf("ignition.grace_seconds %d is above %d, using %d", c.Ignition.GraceSeconds, MaxGraceSeconds, MaxGraceSeconds)
 	}
 	c.Ignition.GraceSeconds = clamp(c.Ignition.GraceSeconds, 0, MaxGraceSeconds)
 	for _, wait := range []struct {
