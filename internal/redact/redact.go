@@ -37,12 +37,14 @@ var (
 	// as in a body cut off, with the word after it.
 	//
 	// A string in escaped double quotes is a string of a JSON body quoted
-	// in a string, so its escapes are escaped once more: \\\" and \\\\ are
-	// an escaped quote and backslash of the inner body, \\ before another
-	// character any other escape of it, and \ before a character other than
-	// a quote or backslash an escape of the outer string. \" alone ends it.
+	// in a string, so its escapes are escaped once more: \\\ before any
+	// character is an escape of the inner body whose character the outer
+	// string escapes too, as \\\", \\\\ and, from an encoder that escapes
+	// "/", \\\/; \\ before another character any other escape of it; and \
+	// before a character other than a quote or backslash an escape of the
+	// outer string. \" alone ends it.
 	fieldPattern = regexp.MustCompile(`(?i)\b(access_token|refresh_token|id_token|client_secret|api[_-]?key|private_key|password|secret|token)((?:\\?["'])?\s*[:=]\s*)` +
-		`(?:\\"((?:[^\\]|\\\\\\["\\]|\\\\[^"\\]|\\[^"\\])*)\\"|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s"'&,;}\]{\[\\][^\s"'&,;}\]\\]*)|(\\?["'])[^\s"'&,;}\]\\]+)`)
+		`(?:\\"((?:[^\\]|\\\\\\.|\\\\[^"\\]|\\[^"\\])*)\\"|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s"'&,;}\]{\[\\][^\s"'&,;}\]\\]*)|(\\?["'])[^\s"'&,;}\]\\]+)`)
 	// separators is the text between two strings of a JSON body: what a
 	// quoted value holds when its first quote closes the string the name
 	// is in.

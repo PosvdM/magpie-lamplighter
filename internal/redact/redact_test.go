@@ -156,6 +156,8 @@ func TestTextLeavesOutANestedValueWithEscapes(t *testing.T) {
 		{`{"msg":"{\"password\":\"a\\\"secret_tail\"}"}`, `{"msg":"{\"password\":\"…\"}"}`},
 		{`{"msg":"{\"password\":\"a\\\\\",\"n\":1}"}`, `{"msg":"{\"password\":\"…\",\"n\":1}"}`},
 		{`{"msg":"{\"token\":\"a\\nb\\\\\\\"c\",\"n\":1}"}`, `{"msg":"{\"token\":\"…\",\"n\":1}"}`},
+		{`{"msg":"{\"password\":\"ab\\\/cd tail\"}"}`, `{"msg":"{\"password\":\"…\"}"}`},
+		{`{"msg":"{\"token\":\"x\\\/secret_tail\",\"n\":1}"}`, `{"msg":"{\"token\":\"…\",\"n\":1}"}`},
 	} {
 		got := Text(c.in)
 		if got != c.want {
