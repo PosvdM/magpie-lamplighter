@@ -109,3 +109,18 @@ func TestToolDescriptionsNameOnlyRealStates(t *testing.T) {
 		}
 	}
 }
+
+// list_quotas names history_unavailable, which it sets when the history
+// cannot be read.
+func TestListQuotasDescriptionNamesHistoryUnavailable(t *testing.T) {
+	for _, tool := range toolDefinitions() {
+		def := tool.(map[string]any)
+		if def["name"] == "list_quotas" {
+			if text := def["description"].(string); !strings.Contains(text, "history_unavailable=true") {
+				t.Error(text)
+			}
+			return
+		}
+	}
+	t.Fatal("no list_quotas")
+}
