@@ -2,9 +2,11 @@ package store
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -208,27 +210,69 @@ func (h *History) Scan(ctx context.Context, from, to time.Time, visit func(Recor
 				return err
 			}
 			defer file.Close()
-			scanner := bufio.NewScanner(file)
-			scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-			for scanner.Scan() {
+			reader := bufio.NewReaderSize(file, 64*1024)
+			var line []byte
+			for {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
+				var err error
+				line, err = readHistoryLine(reader, line[:0])
+				if err == io.EOF {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
 				var record Record
-				if json.Unmarshal(scanner.Bytes(), &record) != nil || !from.IsZero() && record.Time < from.Unix() || record.Time > to.Unix() {
+				if line == nil || json.Unmarshal(line, &record) != nil || !from.IsZero() && record.Time < from.Unix() || record.Time > to.Unix() {
 					continue
 				}
 				if err := visit(record); err != nil {
 					return err
 				}
 			}
-			return scanner.Err()
 		}()
 		if err != nil {
 			return err
 		}
 	}
 	return ctx.Err()
+}
+
+// maxHistoryLine bounds one line of a history file. A record is far
+// shorter; a longer line, such as a block of zero bytes a crash left, is
+// skipped like any line that is no record.
+const maxHistoryLine = 1 << 20
+
+// readHistoryLine reads the next line of r into buf, without its newline.
+// A line longer than maxHistoryLine is read to its end and returned as
+// nil. A last line without a newline is returned too; io.EOF comes only
+// after it.
+func readHistoryLine(r *bufio.Reader, buf []byte) ([]byte, error) {
+	overlong := false
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if !overlong {
+			if len(buf)+len(chunk) > maxHistoryLine+1 {
+				overlong, buf = true, buf[:0]
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		switch {
+		case err == bufio.ErrBufferFull:
+			continue
+		case err == io.EOF && (overlong || len(buf) > 0):
+			// The last line, without its newline.
+		case err != nil:
+			return nil, err
+		}
+		if overlong {
+			return nil, nil
+		}
+		return bytes.TrimSuffix(bytes.TrimSuffix(buf, []byte("\n")), []byte("\r")), nil
+	}
 }
 
 // QuerySampled 在扫描时仅保留每桶的最后一个样本，内存最多容纳 20000 个桶。
