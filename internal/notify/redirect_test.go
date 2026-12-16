@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,5 +63,47 @@ func TestNotifyRejectsRedirectToAnotherHost(t *testing.T) {
 	}
 	if client.CheckRedirect != nil {
 		t.Fatal("the caller's client changed")
+	}
+}
+
+// plainRedirect answers a request for an HTTPS URL with a redirect to the
+// same URL over plain HTTP, and a request over plain HTTP with ok; plain
+// reports whether a request went over plain HTTP.
+type plainRedirect struct {
+	ok    string
+	plain bool
+}
+
+func (p *plainRedirect) RoundTrip(r *http.Request) (*http.Response, error) {
+	header := http.Header{}
+	status := http.StatusOK
+	if r.URL.Scheme == "https" {
+		next := *r.URL
+		next.Scheme = "http"
+		header.Set("Location", next.String())
+		status = http.StatusTemporaryRedirect
+	} else {
+		p.plain = true
+	}
+	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(p.ok)), Request: r}, nil
+}
+
+// Webhook and Bark do not follow a redirect from HTTPS to plain HTTP on
+// the same host, which would send the headers and the key in the URL
+// unencrypted.
+func TestNotifyRejectsRedirectToPlainHTTP(t *testing.T) {
+	rt := &plainRedirect{ok: `{"code":200}`}
+	client := &http.Client{Transport: rt, Timeout: 5 * time.Second}
+	w, err := webhookFromYAML(t, "webhook:\n  url: https://hooks.example/push\n  headers:\n    X-Api-Key: k-123456789\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Client = client
+	if _, err := w.Deliver(context.Background(), testMessage); err == nil || rt.plain {
+		t.Fatalf("webhook: err %v, sent over plain HTTP %v", err, rt.plain)
+	}
+	b := &Bark{URL: "https://bark.example/devicekey", Client: client}
+	if err := b.Send(context.Background(), testMessage); err == nil || rt.plain || strings.Contains(err.Error(), "devicekey") {
+		t.Fatalf("bark: err %v, sent over plain HTTP %v", err, rt.plain)
 	}
 }

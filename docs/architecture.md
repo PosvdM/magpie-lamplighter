@@ -536,7 +536,7 @@ token 来自 `host.Credential`。Codex 的 token 由 Magpie 或 Codex CLI 刷新
 - 支持 `http`、`https`、`socks5`、`socks5h` 代理；`direct` 或 `none` 表示直连。无法解析的地址返回错误（错误中隐藏用户名和密码），不退回其他出口。
 - 为空时使用环境变量代理（`HTTPS_PROXY` 等），没有时直连。
 - 每个请求的超时为 `request_timeout_seconds`。
-- 只跟随同一主机（主机名和端口）的重定向（`egress.SameHostRedirect`）；重定向到另一个主机时不跟随，返回这个重定向响应。Go 跨主机重定向时只去掉 `Authorization` 和 Cookie，`Chatgpt-Account-Id` 等请求头会带到另一个主机。
+- 只跟随同一主机（主机名和端口）的重定向，且不从 HTTPS 跟随到其他协议（`egress.SameHostRedirect`）；其他重定向不跟随，返回这个重定向响应。Go 跨主机重定向时只去掉 `Authorization` 和 Cookie，`Chatgpt-Account-Id` 等请求头会带到另一个主机；从 HTTPS 重定向到 HTTP 时这些请求头和地址会明文发出。
 
 ### 套餐
 
@@ -807,7 +807,7 @@ Bark 请求为 `GET {bark_url}/{标题}/{正文}?group&level&icon&url`，标题�
 
 每条消息按位置转义占位符：地址中用与 Bark 相同的百分号编码，请求体按 `Content-Type` 做 JSON 字符串转义或表单编码，其他类型原样填入，请求头中把换行换成空格。没有写 `Content-Type` 时，把占位符换成一个单词后是合法 JSON 的请求体按 JSON 发送，其余按纯文本发送，所以 `[Lamplighter] {{text}}` 这样的文本不会被当成 JSON；请求体为空时发送内置 JSON（`source` 加上全部占位符，字段顺序固定）。`{{priority}}` 由 Bark 的级别换算：`timeSensitive` 为 `high`，其余为 `normal`；`{{kind}}` 取自 `Message.Kind`。
 
-Bark 和 webhook 只跟随同一主机的重定向，重定向到另一个主机时推送失败（`egress.SameHostRedirect`）：自定义请求头（如 `X-Api-Key`）和地址中的密钥会带到重定向的目标。webhook 响应最多读 64 KB。非 2xx 视为失败；设置了 `success_json` 时，响应还必须是 JSON 对象（`null` 不算），并且其中每个指定的顶层字段都存在且等于期望值，期望值为 `null` 时字段也必须存在。期望值先经过一次 JSON 编码和解码再比较，所以 YAML 中的整数 `0` 与响应中的 `0.0` 相等。错误和测试结果中的响应文字会去掉 `*url.Error` 带的请求地址，并把地址、地址中的用户名（3 个字符以上）和密码、较长的路径段和查询参数值、请求头的值，以及 JSON 请求体中较长的字符串（例如 ntfy 的 topic）替换为 `[redacted]`，因为这些位置常带有 token。
+Bark 和 webhook 只跟随同一主机的重定向，重定向到另一个主机或从 HTTPS 重定向到 HTTP 时推送失败（`egress.SameHostRedirect`）：自定义请求头（如 `X-Api-Key`）和地址中的密钥会带到重定向的目标。webhook 响应最多读 64 KB。非 2xx 视为失败；设置了 `success_json` 时，响应还必须是 JSON 对象（`null` 不算），并且其中每个指定的顶层字段都存在且等于期望值，期望值为 `null` 时字段也必须存在。期望值先经过一次 JSON 编码和解码再比较，所以 YAML 中的整数 `0` 与响应中的 `0.0` 相等。错误和测试结果中的响应文字会去掉 `*url.Error` 带的请求地址，并把地址、地址中的用户名（3 个字符以上）和密码、较长的路径段和查询参数值、请求头的值，以及 JSON 请求体中较长的字符串（例如 ntfy 的 topic）替换为 `[redacted]`，因为这些位置常带有 token。
 
 通知文字在 `internal/notify/text.go` 中，中文和英文各一列，按 `state.json` 的 `language` 选择。语言由管理页面上报：推送时没有打开的页面，所以使用最近一次上报的语言，没有上报过时使用中文。窗口名在通知中始终写作 `5h`、`7d`。日期时间都由 `notify.FormatTime` 按配置的时区和通知语言写成“月/日 星期 时:分”，如 `11/23 周一 03:00`、`11/23 Mon 03:00`，与页面一致。Did Codex Reset 的跳转链接按语言指向中文版或英文版的历史页面。
 

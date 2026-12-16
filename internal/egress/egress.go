@@ -5,9 +5,9 @@
 // else Magpie's global proxy. An empty proxy uses the environment proxy
 // (HTTPS_PROXY and the rest), and "direct" or "none" a direct connection.
 // A proxy that cannot be parsed fails the request instead of falling back
-// to another exit. A redirect is followed only on the same host
-// (SameHostRedirect); a redirect to another host is returned as the
-// response.
+// to another exit. A redirect is followed only on the same host and not
+// from HTTPS to plain HTTP (SameHostRedirect); another redirect is
+// returned as the response.
 package egress
 
 import (
@@ -64,7 +64,7 @@ func (e *Egress) Do(ctx context.Context, proxyURL string, req quota.Request) (qu
 		httpReq.Header = req.Header.Clone()
 	}
 	client := &http.Client{Transport: transport, CheckRedirect: func(next *http.Request, via []*http.Request) error {
-		if err := SameHostRedirect(next, via); errors.Is(err, ErrRedirectAway) {
+		if err := SameHostRedirect(next, via); errors.Is(err, ErrRedirectAway) || errors.Is(err, ErrRedirectInsecure) {
 			return http.ErrUseLastResponse
 		} else {
 			return err
@@ -117,17 +117,26 @@ func (e *Egress) transport(proxyURL string) (*http.Transport, error) {
 // another host.
 var ErrRedirectAway = errors.New("拒绝重定向到另一个主机")
 
+// ErrRedirectInsecure is the error of SameHostRedirect for a redirect
+// from HTTPS to another scheme.
+var ErrRedirectInsecure = errors.New("拒绝从 HTTPS 重定向到未加密的地址")
+
 // SameHostRedirect is an http.Client CheckRedirect that follows a redirect
-// only to the host and port of the first request, at most 10 times. Go
-// drops Authorization and cookies on a redirect to another host, but keeps
-// other headers, such as Chatgpt-Account-Id or a webhook's API key header.
-// The error names the other host alone: the URL may hold a key.
+// only to the host and port of the first request, at most 10 times, and
+// not from HTTPS to another scheme. Go drops Authorization and cookies on
+// a redirect to another host, but keeps other headers, such as
+// Chatgpt-Account-Id or a webhook's API key header, also when the
+// redirect leaves HTTPS. The error names the other host alone: the URL
+// may hold a key.
 func SameHostRedirect(next *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
 	if !strings.EqualFold(next.URL.Host, via[0].URL.Host) {
 		return fmt.Errorf("%w %s", ErrRedirectAway, next.URL.Hostname())
+	}
+	if strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(next.URL.Scheme, "https") {
+		return fmt.Errorf("%w %s", ErrRedirectInsecure, next.URL.Hostname())
 	}
 	return nil
 }
