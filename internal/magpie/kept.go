@@ -1,6 +1,7 @@
 package magpie
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -610,7 +611,7 @@ func keptAgy(ws []keptWindow) ([]quota.RawGroup, error) {
 		groups[i].Windows = append(groups[i].Windows, out)
 	}
 	for i := range groups {
-		slices.SortStableFunc(groups[i].Windows, func(a, b quota.Window) int { return int(a.Period - b.Period) })
+		slices.SortStableFunc(groups[i].Windows, func(a, b quota.Window) int { return cmp.Compare(a.Period, b.Period) })
 	}
 	return groups, nil
 }
