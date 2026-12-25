@@ -30,7 +30,7 @@ func (t cutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // that is wrong.
 func TestFetchResetRecordsReportsReadError(t *testing.T) {
 	client := &http.Client{Transport: cutTransport(`{"ok":true,"data":{"ite`)}
-	_, err := FetchResetRecords(context.Background(), client, "x")
+	_, err := FetchResetRecords(context.Background(), DidCodexReset, client, "x")
 	if err == nil || !strings.Contains(err.Error(), "connection reset") {
 		t.Fatalf("err = %v", err)
 	}

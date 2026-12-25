@@ -427,12 +427,12 @@ func TestNotificationsOffClearRecoveriesAndReminders(t *testing.T) {
 }
 
 func TestResetFeedKeepsRecordsWhileNotificationsAreOff(t *testing.T) {
-	st := store.NewState()
-	if sent := ProcessResetRecords(context.Background(), st, records(), true, &Fanout{}, time.UTC, LangZH, resetNow); sent != 0 {
+	st := &store.ResetFeedState{}
+	if sent := ProcessResetRecords(context.Background(), DidCodexReset, st, records(), true, &Fanout{}, time.UTC, LangZH, resetNow); sent != 0 {
 		t.Fatalf("sent %d with notifications off", sent)
 	}
 	sender := &fakeSender{}
-	if sent := ProcessResetRecords(context.Background(), st, records(), true, sender, time.UTC, LangZH, resetNow); sent != 1 {
+	if sent := ProcessResetRecords(context.Background(), DidCodexReset, st, records(), true, sender, time.UTC, LangZH, resetNow); sent != 1 {
 		t.Fatalf("the pending schedule must go out once a channel is set up, sent %d", sent)
 	}
 }

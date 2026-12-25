@@ -1088,7 +1088,7 @@ function eventContext(globals = {}) {
     },
     ...globals,
   });
-  vm.runInContext(["EVENT_TYPES", "NOTIFY_TRIGGERS", "NOTIFY_LAG", "PAUSE_PAIR", "ERROR_CHARS", "ACCOUNT_EVENTS", "ACCOUNT_NOTIFY_KINDS", "SERVICE_SHORT"].map(pageVar).join("\n"), ctx);
+  vm.runInContext(["EVENT_TYPES", "NOTIFY_TRIGGERS", "RESET_SITES", "NOTIFY_LAG", "PAUSE_PAIR", "ERROR_CHARS", "ACCOUNT_EVENTS", "ACCOUNT_NOTIFY_KINDS", "SERVICE_SHORT"].map(pageVar).join("\n"), ctx);
   return ctx;
 }
 
@@ -1684,6 +1684,24 @@ test("Did Codex Reset notifications join the event recorded after them", () => {
   const view = ctx.eventView(built.rows[1].event, built.rows[1].notifyKind);
   assert.equal(view.label, "Did Codex Reset");
   assert.equal(view.detail, "✅ Codex 全局重置已完成");
+});
+
+test("Agy Reset notifications join their own event, not one of Did Codex Reset", () => {
+  const ctx = eventContext();
+  const signal = (kind, label, at) => event(kind, at, { label, params: { count: "1" } });
+  const push = (kind, title, at) => event("notify", at, { params: { title, notify_kind: kind } });
+  const codex = push("codex_reset", "✅ Codex 全局重置已完成", 9);
+  const agy = push("agy_reset", "✅ Antigravity 全局重置已完成", 10);
+  let built = ctx.eventRows([signal("agy_reset", "Agy Reset", 12), signal("codex_reset", "Did Codex Reset", 11), agy, codex], false);
+  assert.deepEqual(built.rows.map((r) => [r.event.kind, r.pushes.length]).map(String), ["agy_reset,1", "codex_reset,1"]);
+  // Without an event of its own site the notification stays a row, under
+  // the site's label.
+  built = ctx.eventRows([signal("codex_reset", "Did Codex Reset", 11), agy], false);
+  assert.equal(built.rows.length, 2);
+  const row = built.rows.find((r) => r.event.kind === "notify");
+  const view = ctx.eventView(row.event, row.notifyKind);
+  assert.equal(view.label, "Agy Reset");
+  assert.equal(view.detail, "✅ Antigravity 全局重置已完成");
 });
 
 test("older failure events without params hide their whole detail when masked", () => {

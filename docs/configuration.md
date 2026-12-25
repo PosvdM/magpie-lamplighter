@@ -89,9 +89,9 @@
 | `groups` | 仅 Antigravity：允许点火的额度组，默认 `["Gemini"]`；空数组 `[]` 表示一个都不点，省略时使用默认值 |
 | `models` | 仅 Antigravity：按额度组指定模型，例如 `{"Gemini": "gemini-3-flash"}` |
 
-## Did Codex Reset
+## 重置信号转发
 
-`codex_reset_updates` 控制 [Did Codex Reset](https://didcodexreset.com/zh.html) 转发：
+`codex_reset_updates` 控制 [Did Codex Reset](https://didcodexreset.com/zh.html)（Codex）的转发，`agy_reset_updates` 控制 [Agy Reset](https://agyreset.com/zh)（Antigravity）的转发。两者互不影响，配置项相同：
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -99,7 +99,7 @@
 | `poll_seconds` | `300` | 查询间隔，最小 300 |
 | `notify_current_pending` | `true` | 第一次开启时推送当前尚未生效的排期 |
 
-只转发尚未到期的排期和 48 小时内的完成记录；同一次排期有多条帖子时，只在置信度、时间或范围变化时作为排期更新再推送。Did Codex Reset 是第三方监测站，它的信号不代表 OpenAI 官方确认。
+只转发尚未到期的排期和 48 小时内的完成记录；同一次排期有多条帖子时，只在时间或置信度变化时作为排期更新再推送，套餐范围或模型不同的帖子视为另一次排期。转发只发送通知，不影响额度查询和点火。两个网站都是第三方监测站，信号不代表 OpenAI 或 Google 官方确认，也不代表自己的账号已经重置。
 
 ## 对外监听
 
@@ -147,6 +147,7 @@ Bark 和 webhook 都配置时，每条通知同时发给两边；只要有一边
   "providers": {
     "antigravity": {"ignite": true, "groups": ["Gemini"]}
   },
-  "codex_reset_updates": {"enabled": true}
+  "codex_reset_updates": {"enabled": true},
+  "agy_reset_updates": {"enabled": true}
 }
 ```

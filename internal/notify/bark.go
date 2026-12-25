@@ -1,5 +1,5 @@
 // Package notify sends notifications for quota changes, ignition pauses and
-// Did Codex Reset signals through Bark and a user-defined webhook.
+// reset signals (ResetSource) through Bark and a user-defined webhook.
 package notify
 
 import (
@@ -30,6 +30,7 @@ const (
 	KindCircuit    = "circuit"
 	KindPlan       = "plan"
 	KindCodexReset = "codex_reset"
+	KindAgyReset   = "agy_reset"
 	KindTest       = "test"
 	// Credential problems and their end; see CredentialMessage.
 	KindCredential   = "credential"

@@ -279,7 +279,8 @@
       ignite_groups: "{0} 点火额度组", no_ignition: "不支持点火", list_or: " 或 ",
       shown_groups: "显示的额度组",
       codex_reset_enabled: "转发 Did Codex Reset 发布的 Codex 重置信号",
-      codex_reset_pending: "首次开启时推送当前待生效的排期",
+      agy_reset_enabled: "转发 Agy Reset 发布的 Antigravity 重置信号",
+      reset_pending: "首次开启时推送当前待生效的排期",
       chart_prefs: "额度图表", remember_chart_filters: "记住额度窗口、时间范围和排序",
       remember_chart_filters_hint: "“额度变化”上次选择的额度窗口、时间范围和排序存在服务器上，各设备共用；关闭后每次打开页面都使用默认选择。",
       remember_chart_expanded: "记住展开的分组",
@@ -334,7 +335,7 @@
       ignite_confirm_unread: "立即向 {0} 发送一次点火请求？Magpie 只在要求时读取这个账号，读数可能早于当前的 5 小时窗口：窗口已经开始时，这次请求不会开始新窗口。",
       ignited: "{0} 点火成功",
       ev_ignite: "点火成功", ev_ignite_manual: "手动点火", ev_ignite_failed: "点火失败", ev_ignite_paused: "点火暂停", ev_model_refused: "模型被拒",
-      ev_plan_change: "套餐变化", ev_notify: "已推送", ev_notify_failed: "推送失败", ev_codex_reset: "重置信号", ev_error: "错误",
+      ev_plan_change: "套餐变化", ev_notify: "已推送", ev_notify_failed: "推送失败", ev_codex_reset: "重置信号", ev_agy_reset: "重置信号", ev_error: "错误",
       ev_ignited: "{0} · 下次重置 {1}",
       ev_retry: "{0}后重试：{1}", ev_retry_cooldown: "冷却结束，{0}后重试：{1}", ev_retry_slot: "下一个点火时刻 {0} 重试：{1}", ev_retry_unknown: "重试时间未知：{1}",
       ev_seconds: "{0} 秒", ev_minutes: "{0} 分钟",
@@ -489,7 +490,8 @@
       ignite_groups: "{0} ignition groups", no_ignition: "No ignition", list_or: " or ",
       shown_groups: "Quota groups shown",
       codex_reset_enabled: "Forward Codex reset signals published by Did Codex Reset",
-      codex_reset_pending: "When first turned on, send the pending schedule",
+      agy_reset_enabled: "Forward Antigravity reset signals published by Agy Reset",
+      reset_pending: "When first turned on, send the pending schedule",
       chart_prefs: "Quota chart", remember_chart_filters: "Remember the window, range and order",
       remember_chart_filters_hint: "The quota window, time range and order last chosen in the quota history are kept on the server and shared by every device. When off, the page opens with the default choices.",
       remember_chart_expanded: "Remember expanded groups",
@@ -544,7 +546,7 @@
       ignite_confirm_unread: "Send an ignition request to {0} now? Magpie reads this account only when asked, so its reading may be older than the current 5-hour window: if it has already started, this request does not start a new one.",
       ignited: "{0} ignited",
       ev_ignite: "Ignited", ev_ignite_manual: "Manual ignition", ev_ignite_failed: "Ignition failed", ev_ignite_paused: "Ignition paused", ev_model_refused: "Model refused",
-      ev_plan_change: "Plan changed", ev_notify: "Notified", ev_notify_failed: "Notification failed", ev_codex_reset: "Reset signal", ev_error: "Error",
+      ev_plan_change: "Plan changed", ev_notify: "Notified", ev_notify_failed: "Notification failed", ev_codex_reset: "Reset signal", ev_agy_reset: "Reset signal", ev_error: "Error",
       ev_ignited: "{0} · next reset {1}",
       ev_retry: "Retrying in {0}: {1}", ev_retry_cooldown: "Retrying when the cooldown ends, in {0}: {1}", ev_retry_slot: "Retrying at the next ignition time, {0}: {1}", ev_retry_unknown: "Retry time unknown: {1}",
       ev_seconds: "{0} s", ev_minutes: "{0} min",
@@ -1820,7 +1822,7 @@
   // Badge style per event type; the label is ev_<kind> in the dictionary.
   var EVENT_TYPES = {
     ignite: "success", ignite_manual: "success", ignite_failed: "warning", ignite_paused: "failure", model_refused: "warning",
-    plan_change: "warning", notify: "muted", notify_failed: "warning", codex_reset: "muted", error: "failure",
+    plan_change: "warning", notify: "muted", notify_failed: "warning", codex_reset: "muted", agy_reset: "muted", error: "failure",
     reset: "success", exhausted: "warning", credential_invalid: "failure", credential_restored: "success"
   };
   var EVENTS_COLLAPSED = 12, EVENTS_MAX = 100;
@@ -1835,15 +1837,19 @@
   var NOTIFY_TRIGGERS = {
     recovery: ["reset"], circuit: ["ignite_paused"], plan: ["plan_change"],
     credential: ["credential_invalid"], suspended: ["credential_invalid"], rate_limited: ["credential_invalid"],
-    credential_ok: ["credential_restored"], codex_reset: ["codex_reset"]
+    credential_ok: ["credential_restored"], codex_reset: ["codex_reset"], agy_reset: ["agy_reset"]
   };
+  // The sites whose reset signals are forwarded, by the kind of their events
+  // and notifications, which concern no account.
+  var RESET_SITES = { codex_reset: "Did Codex Reset", agy_reset: "Agy Reset" };
   // How long, in seconds, a notification may follow its event, as [from,
   // to]. Notifications that failed are retried with later polls for up to
-  // an hour, so most kinds allow 70 minutes. Did Codex Reset records its
-  // event after sending, so its notifications come a little before it.
+  // an hour, so most kinds allow 70 minutes. Reset signals record their
+  // event after sending, so their notifications come a little before it.
   var NOTIFY_LAG = {
     recovery: [0, 4200], circuit: [0, 4200], plan: [0, 4200], credential: [0, 4200],
-    suspended: [0, 4200], rate_limited: [0, 4200], credential_ok: [0, 4200], codex_reset: [-300, 300]
+    suspended: [0, 4200], rate_limited: [0, 4200], credential_ok: [0, 4200], codex_reset: [-300, 300],
+    agy_reset: [-300, 300]
   };
   // An ignition pause this many seconds from a credential problem of the
   // same quota group is part of it and shares its row.
@@ -2066,9 +2072,9 @@
       var p = ev.params || {};
       var windows = row.notifyKind === "recovery" && p.windows ? p.windows.split(",").map(function (w) { return w.trim(); }) : null;
       var lag = NOTIFY_LAG[row.notifyKind];
-      // Did Codex Reset concerns no account: its events and notifications
+      // Reset signals concern no account: their events and notifications
       // have no quota group.
-      var global = row.notifyKind === "codex_reset";
+      var global = !!RESET_SITES[row.notifyKind];
       var hits = rows.filter(function (other) {
         var o = other.event, dt = row.t - other.t;
         if (triggers.indexOf(o.kind) < 0 || dt < lag[0] || dt > lag[1]) return false;
@@ -2183,7 +2189,7 @@
       case "notify": case "notify_failed":
         var kind = notifyKindOf || notifyKind(ev);
         if (ev.kind === "notify" && (kind === "quota" || kind === "reminder")) view.badge = translate("ev_notify_" + kind);
-        if (!view.label && kind === "codex_reset") view.label = "Did Codex Reset";
+        if (!view.label && RESET_SITES[kind]) view.label = RESET_SITES[kind];
         var title = notifyTitle(p.title, view.label);
         if (ev.kind === "notify") view.detail = title;
         else {
@@ -2194,7 +2200,7 @@
       case "plan_change":
         view.detail = p.from + " → " + p.to;
         break;
-      case "codex_reset":
+      case "codex_reset": case "agy_reset":
         view.detail = translate("ev_codex_sent", p.count);
         break;
       case "reset": case "exhausted":
