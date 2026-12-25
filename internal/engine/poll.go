@@ -2967,19 +2967,62 @@ func absInt64(v int64) int64 {
 	return v
 }
 
-func (e *Engine) pollResetFeed(ctx context.Context, cfg config.Config) {
-	records, err := notify.FetchResetRecords(ctx, &http.Client{Timeout: cfg.RequestTimeout()}, "magpie-lamplighter/"+e.version)
+// resetFeed is a site whose reset signals the loop reads and forwards.
+type resetFeed struct {
+	source notify.ResetSource
+	// updates returns the site's settings.
+	updates func(config.Config) config.ResetUpdates
+	// state returns where state.json keeps the site's records.
+	state func(*store.State) **store.ResetFeedState
+	// next is when the site is read next, if its forwarding is on.
+	next time.Time
+}
+
+// resetFeeds returns the sites, each to be read first at next.
+func resetFeeds(next time.Time) []*resetFeed {
+	return []*resetFeed{{
+		source:  notify.DidCodexReset,
+		updates: func(cfg config.Config) config.ResetUpdates { return cfg.CodexResetUpdates },
+		state:   func(st *store.State) **store.ResetFeedState { return &st.CodexReset },
+		next:    next,
+	}, {
+		source:  notify.AgyReset,
+		updates: func(cfg config.Config) config.ResetUpdates { return cfg.AgyResetUpdates },
+		state:   func(st *store.State) **store.ResetFeedState { return &st.AgyReset },
+		next:    next,
+	}}
+}
+
+// nextFeed is when the first of the sites whose forwarding is on is read
+// next, zero when all are off.
+func nextFeed(cfg config.Config, feeds []*resetFeed) time.Time {
+	var next time.Time
+	for _, feed := range feeds {
+		if feed.updates(cfg).Enabled && (next.IsZero() || feed.next.Before(next)) {
+			next = feed.next
+		}
+	}
+	return next
+}
+
+func (e *Engine) pollResetFeed(ctx context.Context, cfg config.Config, feed *resetFeed) {
+	name := feed.source.Name
+	records, err := notify.FetchResetRecords(ctx, feed.source, &http.Client{Timeout: cfg.RequestTimeout()}, "magpie-lamplighter/"+e.version)
 	if err != nil {
-		e.logf("warn", "Did Codex Reset 检查失败：%v", err)
+		e.logf("warn", "%s 检查失败：%v", name, err)
 		return
 	}
 	var sender notify.Sender
 	if e.alerts != nil && e.alerts.Sender != nil {
 		sender = recordingSender{e: e, next: e.alerts.Sender}
 	}
-	sent := notify.ProcessResetRecords(ctx, e.state, records, cfg.CodexResetUpdates.NotifyCurrentPending, sender, cfg.Location(), e.language(), e.now())
+	state := feed.state(e.state)
+	if *state == nil {
+		*state = &store.ResetFeedState{}
+	}
+	sent := notify.ProcessResetRecords(ctx, feed.source, *state, records, feed.updates(cfg).NotifyCurrentPending, sender, cfg.Location(), e.language(), e.now())
 	if sent > 0 {
-		e.addEventDetail("info", "codex_reset", "", "Did Codex Reset", fmt.Sprintf("已发送 %d 条通知", sent), fmt.Sprintf("Did Codex Reset：已发送 %d 条通知", sent),
+		e.addEventDetail("info", feed.source.Kind, "", name, fmt.Sprintf("已发送 %d 条通知", sent), fmt.Sprintf("%s：已发送 %d 条通知", name, sent),
 			map[string]string{"count": strconv.Itoa(sent)})
 	}
 	e.dirty = true

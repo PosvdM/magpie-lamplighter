@@ -338,31 +338,31 @@ var resetNow = time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
 
 func TestResetFeedFirstRunOnlyNotifiesPending(t *testing.T) {
 	sender := &fakeSender{}
-	st := store.NewState()
-	sent := ProcessResetRecords(context.Background(), st, records(), true, sender, time.UTC, LangZH, resetNow)
+	st := &store.ResetFeedState{}
+	sent := ProcessResetRecords(context.Background(), DidCodexReset, st, records(), true, sender, time.UTC, LangZH, resetNow)
 	if sent != 1 || sender.sent[0].Title != "📅 Codex 全局重置已排期" {
 		t.Fatalf("got %d %+v", sent, sender.sent)
 	}
 	if sender.sent[0].JumpURL != "https://didcodexreset.com/zh/history/1791028800000.html" {
 		t.Fatalf("jump url %q", sender.sent[0].JumpURL)
 	}
-	if again := ProcessResetRecords(context.Background(), st, records(), true, sender, time.UTC, LangZH, resetNow); again != 0 {
+	if again := ProcessResetRecords(context.Background(), DidCodexReset, st, records(), true, sender, time.UTC, LangZH, resetNow); again != 0 {
 		t.Fatal("seen records must not be sent again")
 	}
 }
 
 func TestResetFeedNewRecordAndManualIDRotation(t *testing.T) {
 	sender := &fakeSender{}
-	st := store.NewState()
+	st := &store.ResetFeedState{}
 	manual := ResetRecord{"id": "manual:a", "kind": "reset_completed", "resetType": "banked", "announcedAt": "2026-09-01T00:00:00Z"}
-	ProcessResetRecords(context.Background(), st, append(records(), manual), false, sender, time.UTC, LangZH, resetNow)
+	ProcessResetRecords(context.Background(), DidCodexReset, st, append(records(), manual), false, sender, time.UTC, LangZH, resetNow)
 	if len(sender.sent) != 0 {
 		t.Fatal("first run without pending notification sends nothing")
 	}
 	rotated := ResetRecord{"id": "manual:b", "kind": "reset_completed", "resetType": "banked", "announcedAt": "2026-09-01T00:00:00Z"}
 	fresh := ResetRecord{"id": "r4", "kind": "reset_completed", "resetType": "global", "effectiveAt": "2026-10-06T00:00:00Z"}
 	next := append([]ResetRecord{fresh}, append(records(), rotated)...)
-	if sent := ProcessResetRecords(context.Background(), st, next, false, sender, time.UTC, LangZH, resetNow); sent != 1 {
+	if sent := ProcessResetRecords(context.Background(), DidCodexReset, st, next, false, sender, time.UTC, LangZH, resetNow); sent != 1 {
 		t.Fatalf("only the new record is sent, got %d: %+v", sent, sender.sent)
 	}
 	if sender.sent[0].Title != "✅ Codex 全局重置已完成" {
@@ -385,9 +385,9 @@ func bankedSchedule(id, state, announced, start, end string, confidence float64)
 func TestResetFeedSendsLatestPostPerSchedule(t *testing.T) {
 	const start, end = "2026-10-07T07:00:00Z", "2026-10-08T07:00:00Z"
 	sender := &fakeSender{}
-	st := store.NewState()
+	st := &store.ResetFeedState{}
 	now := time.Date(2026, 10, 7, 19, 20, 0, 0, time.UTC)
-	ProcessResetRecords(context.Background(), st, nil, false, sender, time.UTC, LangZH, now)
+	ProcessResetRecords(context.Background(), DidCodexReset, st, nil, false, sender, time.UTC, LangZH, now)
 	shanghai := time.FixedZone("CST", 8*3600)
 	next := []ResetRecord{
 		bankedSchedule("post", "pending", "2026-10-07T19:19:17Z", start, end, 0.93),
@@ -396,7 +396,7 @@ func TestResetFeedSendsLatestPostPerSchedule(t *testing.T) {
 		bankedSchedule("fulfilled", "fulfilled", "2026-10-03T04:01:28Z", "2026-10-02T07:00:00Z", "2026-10-03T07:00:00Z", 0.9),
 		{"id": "old", "kind": "reset_completed", "resetType": "global", "announcedAt": "2026-10-03T04:26:28Z"},
 	}
-	if sent := ProcessResetRecords(context.Background(), st, next, false, sender, shanghai, LangZH, now); sent != 1 {
+	if sent := ProcessResetRecords(context.Background(), DidCodexReset, st, next, false, sender, shanghai, LangZH, now); sent != 1 {
 		t.Fatalf("only the latest post is sent, got %d: %+v", sent, sender.sent)
 	}
 	if want := "预计：10/07 周三 15:00～10/08 周四 15:00\n置信度：82%"; !strings.HasPrefix(sender.sent[0].Body, want) {
@@ -405,7 +405,7 @@ func TestResetFeedSendsLatestPostPerSchedule(t *testing.T) {
 	late := bankedSchedule("late", "pending", "2026-10-07T19:00:00Z", start, end, 0.9)
 	update := bankedSchedule("update", "pending", "2026-10-07T20:00:00Z", start, end, 0.95)
 	again := append([]ResetRecord{late, update}, next...)
-	if sent := ProcessResetRecords(context.Background(), st, again, false, sender, shanghai, LangZH, now.Add(time.Hour)); sent != 1 ||
+	if sent := ProcessResetRecords(context.Background(), DidCodexReset, st, again, false, sender, shanghai, LangZH, now.Add(time.Hour)); sent != 1 ||
 		sender.sent[1].Title != "📅 Codex 重置卡排期更新" || !strings.Contains(sender.sent[1].Body, "95%") {
 		t.Fatalf("a later post is sent as an update and an earlier one is not, got %+v", sender.sent)
 	}
@@ -416,18 +416,18 @@ func TestResetFeedSendsLatestPostPerSchedule(t *testing.T) {
 func TestResetFeedReplyInLaterPoll(t *testing.T) {
 	const start, end = "2026-10-07T07:00:00Z", "2026-10-08T07:00:00Z"
 	sender := &fakeSender{}
-	st := store.NewState()
+	st := &store.ResetFeedState{}
 	now := time.Date(2026, 10, 7, 19, 20, 0, 0, time.UTC)
-	ProcessResetRecords(context.Background(), st, nil, false, sender, time.UTC, LangZH, now)
+	ProcessResetRecords(context.Background(), DidCodexReset, st, nil, false, sender, time.UTC, LangZH, now)
 	post := bankedSchedule("post", "pending", "2026-10-07T19:19:17Z", start, end, 0.93)
 	repeat := bankedSchedule("repeat", "pending", "2026-10-07T19:19:33Z", start, end, 0.93)
 	reply := bankedSchedule("reply", "pending", "2026-10-07T19:19:50Z", start, end, 0.82)
-	ProcessResetRecords(context.Background(), st, []ResetRecord{post}, false, sender, time.UTC, LangZH, now)
-	ProcessResetRecords(context.Background(), st, []ResetRecord{repeat, post}, false, sender, time.UTC, LangZH, now.Add(10*time.Minute))
+	ProcessResetRecords(context.Background(), DidCodexReset, st, []ResetRecord{post}, false, sender, time.UTC, LangZH, now)
+	ProcessResetRecords(context.Background(), DidCodexReset, st, []ResetRecord{repeat, post}, false, sender, time.UTC, LangZH, now.Add(10*time.Minute))
 	if len(sender.sent) != 1 {
 		t.Fatalf("a reply with the same content must not be sent, got %+v", sender.sent)
 	}
-	ProcessResetRecords(context.Background(), st, []ResetRecord{reply, repeat, post}, false, sender, time.UTC, LangZH, now.Add(20*time.Minute))
+	ProcessResetRecords(context.Background(), DidCodexReset, st, []ResetRecord{reply, repeat, post}, false, sender, time.UTC, LangZH, now.Add(20*time.Minute))
 	if len(sender.sent) != 2 || !strings.Contains(sender.sent[1].Body, "82%") {
 		t.Fatalf("a reply with a new confidence is sent as an update, got %+v", sender.sent)
 	}
@@ -438,9 +438,9 @@ func TestResetFeedSupersedeRules(t *testing.T) {
 	now := time.Date(2026, 10, 7, 19, 20, 0, 0, time.UTC)
 	run := func(records ...ResetRecord) []Message {
 		sender := &fakeSender{}
-		st := store.NewState()
-		ProcessResetRecords(context.Background(), st, nil, false, sender, time.UTC, LangZH, now)
-		ProcessResetRecords(context.Background(), st, records, false, sender, time.UTC, LangZH, now)
+		st := &store.ResetFeedState{}
+		ProcessResetRecords(context.Background(), DidCodexReset, st, nil, false, sender, time.UTC, LangZH, now)
+		ProcessResetRecords(context.Background(), DidCodexReset, st, records, false, sender, time.UTC, LangZH, now)
 		return sender.sent
 	}
 	pending := bankedSchedule("a", "pending", "2026-10-07T19:00:00Z", start, end, 0.9)
@@ -464,7 +464,7 @@ func TestResetFeedFirstRunIgnoresKindCase(t *testing.T) {
 	r["kind"] = "RESET_SCHEDULED"
 	sender := &fakeSender{}
 	now := time.Date(2026, 10, 7, 19, 20, 0, 0, time.UTC)
-	if sent := ProcessResetRecords(context.Background(), store.NewState(), []ResetRecord{r}, true, sender, time.UTC, LangZH, now); sent != 1 {
+	if sent := ProcessResetRecords(context.Background(), DidCodexReset, &store.ResetFeedState{}, []ResetRecord{r}, true, sender, time.UTC, LangZH, now); sent != 1 {
 		t.Fatalf("got %d", sent)
 	}
 }
@@ -521,10 +521,10 @@ func TestFormatTime(t *testing.T) {
 // repeating the schedule is not taken for a change.
 func TestEventContentHasNoWeekday(t *testing.T) {
 	r := bankedSchedule("c", "pending", "", "2026-10-07T07:00:00Z", "2026-10-08T07:00:00Z", 0.9)
-	if got := eventContent(r); !strings.Contains(got, "10/07 07:00–10/08 07:00") || strings.Contains(got, "Wed") {
+	if got := eventContent(DidCodexReset, r); !strings.Contains(got, "10/07 07:00–10/08 07:00") || strings.Contains(got, "Wed") {
 		t.Fatalf("event content %q", got)
 	}
-	if got := ResetMessage(r, time.UTC, LangEN).Body; !strings.Contains(got, "10/07 Wed 07:00–10/08 Thu 07:00") {
+	if got := ResetMessage(DidCodexReset, r, time.UTC, LangEN).Body; !strings.Contains(got, "10/07 Wed 07:00–10/08 Thu 07:00") {
 		t.Fatalf("message body %q", got)
 	}
 }
@@ -551,7 +551,7 @@ func TestEnglishNotifications(t *testing.T) {
 	if got := CircuitMessage(LangEN, "Claude", now, "boom", time.UTC).Title; got != "⚠️ Claude ignition paused" {
 		t.Fatalf("circuit title %q", got)
 	}
-	msg := ResetMessage(records()[0], time.UTC, LangEN)
+	msg := ResetMessage(DidCodexReset, records()[0], time.UTC, LangEN)
 	if msg.Title != "📅 Codex global reset scheduled" || msg.JumpURL != "https://didcodexreset.com/history/1791028800000.html" {
 		t.Fatalf("reset message %+v", msg)
 	}

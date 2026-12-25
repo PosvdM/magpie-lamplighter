@@ -219,11 +219,11 @@ func TestPartialProviderBlockKeepsDefaults(t *testing.T) {
 }
 
 func TestParseClampsValues(t *testing.T) {
-	cfg, err := Parse([]byte("poll_interval_seconds: 5\nignition:\n  start_hour: 30\n  max_transient_failures: 50\ncodex_reset_updates:\n  poll_seconds: 10\n"))
+	cfg, err := Parse([]byte("poll_interval_seconds: 5\nignition:\n  start_hour: 30\n  max_transient_failures: 50\ncodex_reset_updates:\n  poll_seconds: 10\nagy_reset_updates:\n  poll_seconds: 10\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.PollIntervalSeconds != 60 || cfg.Ignition.StartHour != 23 || cfg.Ignition.MaxTransientFailures != 10 || cfg.CodexResetUpdates.PollSeconds != 300 {
+	if cfg.PollIntervalSeconds != 60 || cfg.Ignition.StartHour != 23 || cfg.Ignition.MaxTransientFailures != 10 || cfg.CodexResetUpdates.PollSeconds != 300 || cfg.AgyResetUpdates.PollSeconds != 300 {
 		t.Fatalf("not clamped: %+v", cfg)
 	}
 	if cfg.Ignition.EndHour != 22 {

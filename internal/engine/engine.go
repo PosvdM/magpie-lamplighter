@@ -771,7 +771,7 @@ func (e *Engine) run() {
 
 	now := e.now()
 	nextPoll := now
-	nextFeed := now
+	feeds := resetFeeds(now)
 	nextRelease := now
 	nextKept := now
 	nextPrune := now
@@ -785,9 +785,11 @@ func (e *Engine) run() {
 		}
 		appliedCfg = cfg
 		e.drainUsage(ctx)
-		if cfg.CodexResetUpdates.Enabled && !now.Before(nextFeed) {
-			e.pollResetFeed(ctx, cfg)
-			nextFeed = alignedAfter(e.now(), time.Duration(cfg.CodexResetUpdates.PollSeconds)*time.Second)
+		for _, feed := range feeds {
+			if updates := feed.updates(cfg); updates.Enabled && !now.Before(feed.next) {
+				e.pollResetFeed(ctx, cfg, feed)
+				feed.next = alignedAfter(e.now(), time.Duration(updates.PollSeconds)*time.Second)
+			}
 		}
 		e.maybeReadModels(ctx, !now.Before(nextPoll))
 		if !now.Before(nextPoll) {
@@ -809,7 +811,7 @@ func (e *Engine) run() {
 		}
 		// Last in the round: queries and ignitions that are due run first.
 		// The request still holds the loop for up to the request timeout
-		// when GitHub does not answer, like Did Codex Reset.
+		// when GitHub does not answer, like the reset signals (feeds).
 		if release.Comparable(e.version) && !now.Before(nextRelease) {
 			nextRelease = e.checkRelease(ctx, cfg)
 		}
@@ -824,7 +826,7 @@ func (e *Engine) run() {
 		e.mu.Unlock()
 
 		wakeAt := now.Add(maxSleep)
-		for _, candidate := range []time.Time{e.nextTimedWork(cfg, nextPoll, nextFeed, nextRelease), nextKept, nextPrune} {
+		for _, candidate := range []time.Time{e.nextTimedWork(cfg, nextPoll, nextFeed(cfg, feeds), nextRelease), nextKept, nextPrune} {
 			if !candidate.IsZero() && candidate.Before(wakeAt) {
 				wakeAt = candidate
 			}
@@ -870,8 +872,9 @@ func (e *Engine) run() {
 }
 
 // nextTimedWork is when the loop next has a scheduled round (nextPoll), a
-// reading of Did Codex Reset (nextFeed), a release check (nextRelease), an
-// ignition or a query around a reset (probes) due, as far as each is on;
+// reading of the reset signals (nextFeed, zero for none), a release check
+// (nextRelease), an ignition or a query around a reset (probes) due, as far
+// as each is on;
 // now when a query around a reset is due already, as one that came due
 // while the pass ran; zero for none. The readings of Magpie's kept
 // quotas and the pruning of the history are left out: they can wait.
@@ -882,9 +885,7 @@ func (e *Engine) nextTimedWork(cfg config.Config, nextPoll, nextFeed, nextReleas
 			next = t
 		}
 	}
-	if cfg.CodexResetUpdates.Enabled {
-		earlier(nextFeed)
-	}
+	earlier(nextFeed)
 	if release.Comparable(e.version) {
 		earlier(nextRelease)
 	}

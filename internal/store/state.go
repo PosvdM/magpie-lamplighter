@@ -230,8 +230,9 @@ type SentEvent struct {
 	Content string `json:"content"`
 }
 
-// CodexResetState deduplicates Did Codex Reset records.
-type CodexResetState struct {
+// ResetFeedState deduplicates the records of one site that publishes reset
+// signals.
+type ResetFeedState struct {
 	Initialized bool     `json:"initialized,omitempty"`
 	SeenKeys    []string `json:"seen_keys,omitempty"`
 	// SentEvents lists the scheduled resets already notified, newest first.
@@ -241,10 +242,12 @@ type CodexResetState struct {
 
 // State is the content of state.json.
 type State struct {
-	Version    int                     `json:"version"`
-	Groups     map[string]*GroupState  `json:"groups"`
-	Scheduler  map[string]*TargetState `json:"scheduler"`
-	CodexReset *CodexResetState        `json:"codex_reset_updates,omitempty"`
+	Version   int                     `json:"version"`
+	Groups    map[string]*GroupState  `json:"groups"`
+	Scheduler map[string]*TargetState `json:"scheduler"`
+	// CodexReset is of Did Codex Reset, AgyReset of Agy Reset.
+	CodexReset *ResetFeedState `json:"codex_reset_updates,omitempty"`
+	AgyReset   *ResetFeedState `json:"agy_reset_updates,omitempty"`
 	// Language is the notification language, the page language last
 	// reported by the management page.
 	Language string `json:"language,omitempty"`

@@ -19,7 +19,7 @@ The technical documents are in Chinese: [configuration](./docs/configuration.md)
 ## Features
 
 - **Quota monitoring**: queries the quota of Codex accounts on a schedule, reads the quota Magpie records for each account, and shows it in quota cards and charts. The quota of Claude accounts comes only from Magpie; see [Known limitations](#known-limitations).
-- **Notifications**: through Bark or a webhook. Alerts when the remaining quota falls to 50%, 20%, 10% and when it runs out; optional recovery notices, pre-reset reminders and forwarding of [Did Codex Reset](https://didcodexreset.com/) reset signals.
+- **Notifications**: through Bark or a webhook. Alerts when the remaining quota falls to 50%, 20%, 10% and when it runs out; optional recovery notices, pre-reset reminders and forwarding of [Did Codex Reset](https://didcodexreset.com/) and [Agy Reset](https://agyreset.com/) reset signals.
 - **Ignition** (off by default): sends every account a minimal request at fixed times of the day, so that 5-hour windows roll on back to back.
 - **MCP**: coding agents can read the quota, history and events, and refresh the quota.
 
@@ -199,9 +199,9 @@ The URL, headers and body may contain placeholders:
 | `{{title}}` | Notification title |
 | `{{body}}` | Notification body |
 | `{{text}}` | Title and body separated by a newline |
-| `{{url}}` | Link: the history page for Did Codex Reset notices, the https appeal link for suspension notices, empty otherwise |
+| `{{url}}` | Link: the history page for Did Codex Reset and Agy Reset notices, the https appeal link for suspension notices, empty otherwise |
 | `{{priority}}` | `high` when the quota falls to the third threshold or runs out, the plan changes, ignition pauses, the credential is invalid, the account is suspended or rate-limited; `normal` otherwise |
-| `{{kind}}` | Notification type: `quota` quota drop, `recovery` quota recovered, `reminder` reset reminder, `plan` plan changed, `circuit` ignition paused, `credential` credential invalid, `suspended` account suspended, `rate_limited` rate limited, `credential_ok` credential restored, `codex_reset` Did Codex Reset, `test` test notification |
+| `{{kind}}` | Notification type: `quota` quota drop, `recovery` quota recovered, `reminder` reset reminder, `plan` plan changed, `circuit` ignition paused, `credential` credential invalid, `suspended` account suspended, `rate_limited` rate limited, `credential_ok` credential restored, `codex_reset` Did Codex Reset, `agy_reset` Agy Reset, `test` test notification |
 | `{{label}}` | Quota group, such as `GPT#rk` or `GPT#main`; empty for notifications not tied to a quota group |
 | `{{time}}` | Send time in RFC 3339, in the plugin's time zone |
 
@@ -232,12 +232,13 @@ Formats for common services follow. They are based on each service's documentati
 
 ## Security and risk
 
+- Magpie's plugin page marks this plugin with a “Program file” warning, because the package contains compiled programs for each platform and Magpie's local check cannot read what is in them. The programs are built from source by this repository's GitHub Actions; the [provenance](https://www.npmjs.com/package/magpie-lamplighter#provenance) on npm lists the commit and the build.
 - The plugin reads the Codex account sign-ins, proxy settings and warm-up settings in Magpie's configuration directory. The Codex tokens are used only in memory, to query quotas, and never written to logs or disk. The plugin reads no token or credential file of Claude accounts. agy's sign-in files of an Antigravity account serve only to confirm the account and compute a fingerprint; their tokens serve no request and are never written to logs or disk. The files read are listed in [凭证](./docs/architecture.md#凭证), [网络出口](./docs/architecture.md#网络出口) and [Magpie 的预热](./docs/architecture.md#magpie-的预热) (Chinese).
 - The Codex quota is queried directly from OpenAI's quota endpoint, without going through the Magpie gateway, over the same proxy Magpie uses for that account; when the proxy cannot be resolved, the query is skipped instead of going direct.
 - The Claude quota and plan are read only through the Magpie gateway; the plugin sends nothing to Anthropic. Magpie may run Claude Code to read a Claude account again, so an idle Claude account runs Claude Code at most about every 6 hours.
 - The plugin only reads the Codex tokens and never refreshes them: refreshing replaces the refresh token, so a refresh by the plugin would sign Magpie out. When a token has expired, the plugin asks Magpie to read the account's quota again, at most once every 30 minutes per account in automatic queries.
 - The plugin sends nothing to Google. The Antigravity quota is read only through the Magpie gateway; the plugin asks Magpie to read an Antigravity account only when you refresh that account on the page, and each read by Magpie sends a request to Google through the official agy client.
-- External addresses the plugin connects to: `chatgpt.com` (Codex quota), `api.github.com` (update check), `didcodexreset.com` (when Did Codex Reset forwarding is on), the configured Bark and webhook addresses, and the configured proxy servers. Ignition requests and the reads of the Claude quota go only to the Magpie gateway. Requests for quotas, GitHub, Did Codex Reset, Bark and webhooks follow redirects; requests to the Magpie gateway do not.
+- External addresses the plugin connects to: `chatgpt.com` (Codex quota), `api.github.com` (update check), `didcodexreset.com` (when Did Codex Reset forwarding is on), `agyreset.com` (when Agy Reset forwarding is on), the configured Bark and webhook addresses, and the configured proxy servers. Ignition requests and the reads of the Claude quota go only to the Magpie gateway. Requests for quotas, GitHub, Did Codex Reset, Agy Reset, Bark and webhooks follow redirects; requests to the Magpie gateway do not.
 - Before an error text is written to the log, the state, the events and the history, or shown on the page, in the API, over MCP and in notifications, emails keep only the last two characters of the user name (such as `***rk`), URLs lose their query and user info, and token-like strings become an ellipsis. The rules are in [错误文本的脱敏](./docs/architecture.md#错误文本的脱敏) (Chinese).
 - `bark_url`, `webhook`, `admin_key` and `mcp_key` are stored in plain text in `config.json` (mode 600), readable by anyone who can read the data directory, reach the internal listener or holds the admin key.
 - The internal listener serves Magpie only, binds only to loopback and accepts only requests whose Host is a loopback address. Its API takes a token, generated anew each time the program starts and kept in `api-token` in the data directory (mode 600). Other web pages in a browser cannot get the token and cannot call the API. The internal listener's page needs no token and carries it, so programs on the same machine (in the same container for Docker) can still get the token from the page or from `api-token` and reach the API.
