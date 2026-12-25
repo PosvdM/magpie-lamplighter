@@ -17,7 +17,7 @@ import (
 // of its records and to the fields read.
 const agyRecords = `{"ok":true,"data":{"items":[
 {"id":"2136233307503525904","kind":"reset_completed","resetType":"global","announcedAt":"2026-12-24T22:51:24.000Z","effectiveAt":null,"confidence":0.99,"scope":{"plans":["unknown"],"windows":["weekly"],"modelScope":"gemini","modelIds":[]},"scheduleWindow":null,"scheduleState":null,"completedAt":null},
-{"id":"manual:2124968695445553600","kind":"reset_completed","resetType":"global","announcedAt":null,"effectiveAt":null,"confidence":null,"scope":{"plans":["unknown"],"windows":["unknown"],"modelScope":"unknown","modelIds":[]},"scheduleWindow":null,"scheduleState":null,"completedAt":null},
+{"id":"manual:2124968695445553600","kind":"reset_completed","resetType":"global","announcedAt":null,"effectiveAt":"2026-11-23T20:49:00.000Z","confidence":null,"scope":{"plans":["unknown"],"windows":["unknown"],"modelScope":"unknown","modelIds":[]},"scheduleWindow":null,"scheduleState":null,"completedAt":"2026-11-23T20:49:00.000Z"},
 {"id":"2118855362518675720","kind":"reset_completed","resetType":"global","announcedAt":"2026-11-06T23:57:39.000Z","effectiveAt":null,"confidence":null,"scope":{"plans":["all"],"windows":["unknown"],"modelScope":"named","modelIds":["gemini","argon"]},"scheduleWindow":null,"scheduleState":null,"completedAt":null}
 ]}}`
 
@@ -52,8 +52,12 @@ func TestAgyResetMessage(t *testing.T) {
 		msg.JumpURL != "https://agyreset.com/history/1794009459000" {
 		t.Fatalf("English message %+v", msg)
 	}
-	// Nothing known: no scope, no models and no page to open.
-	if msg = ResetMessage(AgyReset, records[1], time.UTC, LangZH); msg.Body != "Agy Reset 发布了新的重置信号" || msg.JumpURL != "" {
+	// Plans and models that are not known are left out, and a record without
+	// announcedAt has no page to open.
+	if msg = ResetMessage(AgyReset, records[1], time.UTC, LangZH); msg.Body != "时间：11/23 周一 20:49" || msg.JumpURL != "" {
+		t.Fatalf("message of a manual record %+v", msg)
+	}
+	if msg = ResetMessage(AgyReset, ResetRecord{"id": "x"}, time.UTC, LangZH); msg.Body != "Agy Reset 发布了新的重置信号" {
 		t.Fatalf("message of a record without details %+v", msg)
 	}
 }
@@ -94,6 +98,52 @@ func TestAgyResetFirstRunAndNewRecord(t *testing.T) {
 	}
 	if sent := run(records); sent != 0 {
 		t.Fatalf("sent %d again", sent)
+	}
+}
+
+// A later post that only writes the scope of a sent schedule in another way
+// is no update, nor is one that repeats a schedule sent by a version before
+// 0.1.23, whose content ends with the plans.
+func TestScopeWrittenDifferentlyIsNoUpdate(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	post := func(id, announced string, confidence float64, scope map[string]any) ResetRecord {
+		return ResetRecord{"id": id, "kind": "reset_scheduled", "scheduleState": "pending", "resetType": "global",
+			"effectiveAt": "2026-12-26T08:00:00Z", "announcedAt": announced, "confidence": confidence, "scope": scope}
+	}
+	named := func(ids ...any) map[string]any {
+		return map[string]any{"plans": []any{"all"}, "modelScope": "named", "modelIds": ids}
+	}
+	process := func(src ResetSource, root *store.ResetFeedState, records ...ResetRecord) []Message {
+		sender := &fakeSender{}
+		ProcessResetRecords(context.Background(), src, root, records, true, sender, time.UTC, LangZH, now)
+		return sender.sent
+	}
+	root := &store.ResetFeedState{}
+	first := post("1", "2026-12-24T01:00:00Z", 0.9, named("gemini", "argon"))
+	if sent := process(AgyReset, root, first); len(sent) != 1 {
+		t.Fatalf("the schedule was sent %d times", len(sent))
+	}
+	reordered := post("2", "2026-12-24T02:00:00Z", 0.9, named("Argon", "gemini"))
+	if sent := process(AgyReset, root, reordered, first); len(sent) != 0 {
+		t.Fatalf("models in another order: %+v", sent)
+	}
+	surer := post("3", "2026-12-24T03:00:00Z", 0.95, named("argon", "gemini"))
+	if sent := process(AgyReset, root, surer, reordered, first); len(sent) != 1 || sent[0].Title != "📅 Antigravity 全局重置排期更新" {
+		t.Fatalf("another confidence: %+v", sent)
+	}
+
+	unknown := map[string]any{"plans": []any{"unknown"}}
+	repeat := post("5", "2026-12-24T02:00:00Z", 0.9, unknown)
+	old := &store.ResetFeedState{Initialized: true, SeenKeys: []string{"id:4"}, SentEvents: []store.SentEvent{{
+		Key:         "event:global|2026-12-26T08:00:00Z|unknown|",
+		AnnouncedAt: time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC).Unix(),
+		Content:     "Expected: 12/26 08:00\nConfidence: 90%\nPlans: unknown",
+	}}}
+	if sent := process(DidCodexReset, old, repeat); len(sent) != 0 {
+		t.Fatalf("a schedule sent by an older version: %+v", sent)
+	}
+	if sent := process(DidCodexReset, old, post("6", "2026-12-24T03:00:00Z", 0.95, unknown)); len(sent) != 1 {
+		t.Fatalf("an update of a schedule sent by an older version was sent %d times", len(sent))
 	}
 }
 

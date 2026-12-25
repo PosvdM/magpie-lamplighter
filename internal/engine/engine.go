@@ -785,12 +785,7 @@ func (e *Engine) run() {
 		}
 		appliedCfg = cfg
 		e.drainUsage(ctx)
-		for _, feed := range feeds {
-			if updates := feed.updates(cfg); updates.Enabled && !now.Before(feed.next) {
-				e.pollResetFeed(ctx, cfg, feed)
-				feed.next = alignedAfter(e.now(), time.Duration(updates.PollSeconds)*time.Second)
-			}
-		}
+		e.pollResetFeeds(ctx, cfg, feeds, now)
 		e.maybeReadModels(ctx, !now.Before(nextPoll))
 		if !now.Before(nextPoll) {
 			e.poll(ctx, cfg, nextPoll, "", false)

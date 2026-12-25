@@ -225,8 +225,9 @@ type SentEvent struct {
 	Key string `json:"key"`
 	// AnnouncedAt is the announcedAt of the sent post, in Unix seconds.
 	AnnouncedAt int64 `json:"announced_at,omitempty"`
-	// Content is the notification body in UTC and English, used to tell
-	// whether a later post changes anything.
+	// Content is the notification body in UTC and English without the plans
+	// and models, which Key holds, used to tell whether a later post changes
+	// anything.
 	Content string `json:"content"`
 }
 

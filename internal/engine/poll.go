@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/config"
@@ -3005,9 +3006,46 @@ func nextFeed(cfg config.Config, feeds []*resetFeed) time.Time {
 	return next
 }
 
-func (e *Engine) pollResetFeed(ctx context.Context, cfg config.Config, feed *resetFeed) {
+// pollResetFeeds reads the sites that are on and due at now, and forwards
+// their signals. The sites are read at the same time, so that the loop waits
+// for one request timeout at most when none of them answers.
+func (e *Engine) pollResetFeeds(ctx context.Context, cfg config.Config, feeds []*resetFeed, now time.Time) {
+	type reading struct {
+		feed    *resetFeed
+		records []notify.ResetRecord
+		err     error
+	}
+	var due []*reading
+	for _, feed := range feeds {
+		if feed.updates(cfg).Enabled && !now.Before(feed.next) {
+			due = append(due, &reading{feed: feed})
+		}
+	}
+	client, userAgent := &http.Client{Timeout: cfg.RequestTimeout()}, "magpie-lamplighter/"+e.version
+	var wg sync.WaitGroup
+	for _, r := range due {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if p := recover(); p != nil {
+					r.err = fmt.Errorf("panic: %v", p)
+				}
+			}()
+			r.records, r.err = notify.FetchResetRecords(ctx, r.feed.source, client, userAgent)
+		}()
+	}
+	wg.Wait()
+	for _, r := range due {
+		e.forwardResetRecords(ctx, cfg, r.feed, r.records, r.err)
+		r.feed.next = alignedAfter(e.now(), time.Duration(r.feed.updates(cfg).PollSeconds)*time.Second)
+	}
+}
+
+// forwardResetRecords sends the news among the records read from feed, or
+// logs the error of reading them.
+func (e *Engine) forwardResetRecords(ctx context.Context, cfg config.Config, feed *resetFeed, records []notify.ResetRecord, err error) {
 	name := feed.source.Name
-	records, err := notify.FetchResetRecords(ctx, feed.source, &http.Client{Timeout: cfg.RequestTimeout()}, "magpie-lamplighter/"+e.version)
 	if err != nil {
 		e.logf("warn", "%s 检查失败：%v", name, err)
 		return

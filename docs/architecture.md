@@ -495,7 +495,7 @@ Magpie 停用插件时会重启插件宿主，Lamplighter 随宿主的进程组�
 
 `ObservePassive` 和 HTTP 接口不直接执行网络请求：前者只把读数放入队列（队列满时丢弃，丢一个被动样本没有影响），目前没有生产调用方，只有测试用它模拟被动读数，生产中的被动读数（Magpie 的额度记录由 `applyUsage`、点火响应头由 `applyGroups`）都直接应用；后者把操作交给后台循环并等待结果（`engine.dispatch`），最多 3 分钟；请求的 context 结束（如客户端断开）或引擎停止时立即返回，已交给后台循环的操作仍会执行完。唯一的例外是 `check-update`，见下文。
 
-新版本检查读取 GitHub API 的 `releases/latest`（不含草稿和预发布版本），后台循环开始工作后读一次，之后每 6 小时读一次，失败后 30 分钟重试。页面打开时调用 `check-update` 再读一次，距上次尝试读取（无论成败）不到 1 分钟（`releaseRecheckPeriod`）时不读：未登录的 GitHub API 每个地址每小时只能请求 60 次，GitHub 不响应时也不会让每次打开页面都等到超时。这次读取在处理请求的 goroutine 中进行，不经过后台循环，以免排在查询和点火之后；插件停止时请求随之取消。同一时间只有一个读取（`releaseMu`）：已有读取在进行时，页面的请求直接返回，后台循环不等待并在 30 分钟后重试；距上次成功读取不到 1 分钟时，后台循环也不读。请求使用 Did Codex Reset 相同的出口（环境变量中的代理或直连）。版本号按数字逐段比较；最新版本比当前版本新时，状态接口返回 `latest_version` 和 `release_url`，页面在版本号右边显示更新图标。失败只记 debug 日志，保留上一次的结果。当前版本不是纯数字版本时（开发版本 `dev`、`0.0.0-dev.<commit>` 和预发布版本）不检查；最新 Release 的标签不是纯数字版本时视为没有新版本。
+新版本检查读取 GitHub API 的 `releases/latest`（不含草稿和预发布版本），后台循环开始工作后读一次，之后每 6 小时读一次，失败后 30 分钟重试。页面打开时调用 `check-update` 再读一次，距上次尝试读取（无论成败）不到 1 分钟（`releaseRecheckPeriod`）时不读：未登录的 GitHub API 每个地址每小时只能请求 60 次，GitHub 不响应时也不会让每次打开页面都等到超时。这次读取在处理请求的 goroutine 中进行，不经过后台循环，以免排在查询和点火之后；插件停止时请求随之取消。同一时间只有一个读取（`releaseMu`）：已有读取在进行时，页面的请求直接返回，后台循环不等待并在 30 分钟后重试；距上次成功读取不到 1 分钟时，后台循环也不读。请求使用与重置信号相同的出口（环境变量中的代理或直连）。版本号按数字逐段比较；最新版本比当前版本新时，状态接口返回 `latest_version` 和 `release_url`，页面在版本号右边显示更新图标。失败只记 debug 日志，保留上一次的结果。当前版本不是纯数字版本时（开发版本 `dev`、`0.0.0-dev.<commit>` 和预发布版本）不检查；最新 Release 的标签不是纯数字版本时视为没有新版本。
 
 后台循环崩溃时，`supervise` 记录日志并在 30 秒后重启。`state.json` 存在但读不出（`store.ErrStateUnreadable`）时，`openStores` 返回错误，这一次运行在保存任何内容之前结束，同样由 `supervise` 30 秒后重试，不用空状态覆盖原文件；连续相同的错误只记一个 `error` 事件，每次重试都记 error 日志。`state.json` 无法解析（`store.ErrStateCorrupt`）时，原文件已改名为 `state.json.corrupt-<时间>`，引擎用空状态继续运行，记 error 日志和页面能看到的 `error` 事件。重启后从历史中读回的最近 7 天事件替换内存中的事件（`loadRecentEvents`），只有历史中没有的（如打开历史之前记下的）一并保留；合并后按时间排序，保留最新的 200 条，同一条事件不会出现两次。未恢复的 panic 会结束进程，页面和 tool 随之不可用，所以每个 goroutine 都有 `recover`。
 
@@ -811,11 +811,11 @@ Bark 和 webhook 只跟随同一主机的重定向，重定向到另一个主机
 
 通知文字在 `internal/notify/text.go` 中，中文和英文各一列，按 `state.json` 的 `language` 选择。语言由管理页面上报：推送时没有打开的页面，所以使用最近一次上报的语言，没有上报过时使用中文。窗口名在通知中始终写作 `5h`、`7d`。日期时间都由 `notify.FormatTime` 按配置的时区和通知语言写成“月/日 星期 时:分”，如 `11/23 周一 03:00`、`11/23 Mon 03:00`，与页面一致。重置信号的跳转链接按语言指向中文版或英文版的历史页面。
 
-重置信号来自 Did Codex Reset 和 Agy Reset（`notify.ResetSource`）。两个网站使用同一套程序，接口和记录格式相同，Agy Reset 的 `scope` 另有 `modelScope` 和 `modelIds`，标明重置的模型。它们的开关、查询时间和去重状态各自独立（`engine.resetFeeds`），以下规则对两者都适用。
+重置信号来自 Did Codex Reset 和 Agy Reset（`notify.ResetSource`）。两个网站使用同一套程序，接口和记录格式相同，Agy Reset 的 `scope` 另有 `modelScope` 和 `modelIds`，标明重置的模型。它们的开关、查询时间和去重状态各自独立（`engine.resetFeeds`），同时到点时并行读取，再依次处理记录（`pollResetFeeds`），主循环最多等一个请求超时。以下规则对两者都适用。
 
 每 `poll_seconds` 秒（最少 300 秒，对齐时间边界）读取最新 10 条记录。非 `manual:` 记录按 ID 去重，`manual:` 记录的 ID 可能变化，按内容去重；最多保留 100 个已见记录。第一次运行把现有记录标为已见，只在 `notify_current_pending` 开启时推送当前待生效的排期。
 
-只推送仍有意义的记录，其余只标为已见：排期必须是 `scheduleState = pending` 且窗口尚未结束；完成记录的时间（`completedAt`、`effectiveAt`、`announcedAt` 中最晚的一个）不能早于 48 小时前。已兑现的排期会离开 `kind=all` 列表，失去关联后又会以 `elapsed` 回到列表，旧记录因此可能在任意时间出现。每条 X 帖子是一条记录，主帖和回复会给同一次排期各建一条。重置种类、窗口起点、范围（`scope.plans`、`scope.windows`）和模型相同的排期视为同一次排期。只用起点比较，因为同一次排期的记录有的只有 `effectiveAt`，有的带完整的 `scheduleWindow`。与网站首页一致，同一次查询中只推送其中 `announcedAt` 最晚、且本身可推送的一条，时间相同时按记录键取一条，其余只标为已见。回复可能晚一两次查询才进入最新 10 条，所以推送过的排期连同帖子的 `announcedAt` 和通知内容（`eventContent`，按 UTC 和英文生成，时间不带星期）记在 `sent_events` 中，最多 100 个。之后出现的同一排期帖子，只有 `announcedAt` 更晚且内容（置信度、时间、范围、模型）有变化时，才以“排期更新”为标题再推送；其余只标为已见。
+只推送仍有意义的记录，其余只标为已见：排期必须是 `scheduleState = pending` 且窗口尚未结束；完成记录的时间（`completedAt`、`effectiveAt`、`announcedAt` 中最晚的一个）不能早于 48 小时前。已兑现的排期会离开 `kind=all` 列表，失去关联后又会以 `elapsed` 回到列表，旧记录因此可能在任意时间出现。每条 X 帖子是一条记录，主帖和回复会给同一次排期各建一条。重置种类、窗口起点、范围（`scope.plans`、`scope.windows`）和模型相同的排期视为同一次排期。只用起点比较，因为同一次排期的记录有的只有 `effectiveAt`，有的带完整的 `scheduleWindow`。与网站首页一致，同一次查询中只推送其中 `announcedAt` 最晚、且本身可推送的一条，时间相同时按记录键取一条，其余只标为已见。回复可能晚一两次查询才进入最新 10 条，所以推送过的排期连同帖子的 `announcedAt` 和通知内容（`eventContent`，只含时间和置信度，按 UTC 和英文生成，时间不带星期；0.1.23 之前写入的内容末尾有 `Plans:` 一行，比较时去掉）记在 `sent_events` 中，最多 100 个。之后出现的同一排期帖子，只有 `announcedAt` 更晚且内容有变化时，才以“排期更新”为标题再推送；其余只标为已见。
 
 排期时间取 `scheduleWindow`，没有时取 `effectiveAt`，按插件时区显示：起止相同时显示时刻，`scheduleConstraint = deadline` 时显示“终点 前”，其余（日期级排期）显示“起点～终点”。日期级窗口覆盖来源时区的一整天，起点通常早于公布时间，只显示起点会被误读为已经过去的时刻。
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"sort"
@@ -403,21 +404,28 @@ func resetMessage(src ResetSource, r ResetRecord, format func(time.Time) string,
 	return msg
 }
 
-// eventContent is what a schedule notification says, independent of the
-// plugin time zone and language.
+// eventContent is what a schedule notification says of the schedule's time
+// and confidence, independent of the plugin time zone and language. The
+// scope is left out: eventKey holds it, so posts about one schedule can
+// differ only in how they write it.
 func eventContent(src ResetSource, r ResetRecord) string {
+	r = maps.Clone(r)
+	delete(r, "scope")
 	return resetMessage(src, r, func(t time.Time) string { return t.UTC().Format(contentLayout) }, LangEN).Body
 }
 
 // isUpdate reports whether r changes a schedule that was already sent: it is
 // a later post and the notification would say something different.
 func isUpdate(src ResetSource, r ResetRecord, prev store.SentEvent) bool {
-	return quota.ParseTime(r.str("announcedAt")).Unix() > prev.AnnouncedAt && eventContent(src, r) != prev.Content
+	// Versions before 0.1.23 end the content with a line of the plans.
+	content, _, _ := strings.Cut(prev.Content, "\nPlans: ")
+	return quota.ParseTime(r.str("announcedAt")).Unix() > prev.AnnouncedAt && eventContent(src, r) != content
 }
 
 // ProcessResetRecords sends notifications for unseen records of src and
-// returns how many were sent; root is what was seen and sent of src before. On the first run only the current pending schedule is sent
-// (when notifyPending is set); older records are marked as seen. Records that
+// returns how many were sent; root is what was seen and sent of src before.
+// On the first run only the current pending schedule is sent (when
+// notifyPending is set); older records are marked as seen. Records that
 // are no longer news, schedules superseded by a later post about the same
 // window, and posts that repeat a schedule already sent are marked as seen
 // without a notification. A later post that changes a sent schedule is sent as
