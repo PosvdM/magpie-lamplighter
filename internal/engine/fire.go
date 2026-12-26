@@ -36,6 +36,20 @@ func exhaustedWindow(g GroupView, now time.Time) (WindowView, bool) {
 	return WindowView{}, false
 }
 
+// usedUpReset returns the reset of the 5-hour window of g when it is used
+// up, zero otherwise. Until then every request is rejected, so automatic
+// ignition skips the slots before it (ignite.Schedule.Plan) and sends
+// nothing (mayIgniteLocked). A used-up window whose reset is unknown, or
+// further ahead than a 5-hour window can reset, holds nothing back: nothing
+// tells when its quota returns.
+func usedUpReset(g GroupView, now time.Time) time.Time {
+	w, ok := g.fiveHour()
+	if !ok || w.Remaining > notify.ExhaustedRemaining || w.Reset.After(now.Add(quota.FiveHours+ignite.SlotTolerance)) {
+		return time.Time{}
+	}
+	return w.Reset
+}
+
 // TargetView is the ignition status of one quota group.
 type TargetView struct {
 	Key                 string    `json:"key"`
@@ -53,7 +67,9 @@ type TargetView struct {
 	CircuitUntil        time.Time `json:"circuit_until,omitempty"`
 	CircuitReason       string    `json:"circuit_reason,omitempty"`
 	// BlockedWindow names a used-up window that holds ignition back, and
-	// BlockedUntil is its reset, zero when unknown.
+	// BlockedUntil is its reset, zero when unknown. NextDue is zero then,
+	// but for the 5-hour window, named only when it makes the target skip a
+	// slot: NextDue is the slot after its reset.
 	BlockedWindow string    `json:"blocked_window,omitempty"`
 	BlockedUntil  time.Time `json:"blocked_until,omitempty"`
 	// UsageWithheld marks a target of an account whose usage Magpie
@@ -131,7 +147,9 @@ type target struct {
 	// reset is the reset of the 5-hour window as read, zero when unknown
 	// or for an account whose usage Magpie withholds; ignite.Schedule.Due
 	// uses it only when it falls within the tolerance of a slot.
-	reset  time.Time
+	reset time.Time
+	// usedUp is usedUpReset of the group when the target was collected.
+	usedUp time.Time
 	source string
 	// held is keptHeldLocked of the group when the target was collected.
 	held string
@@ -313,7 +331,7 @@ func (e *Engine) targetLocked(cfg config.Config, group *GroupView) (target, bool
 	}
 	snapshot := *group
 	snapshot.Windows = append([]WindowView(nil), group.Windows...)
-	t := target{group: snapshot, cred: cred, reset: reset, source: string(w.Source), held: e.keptHeldLocked(group)}
+	t := target{group: snapshot, cred: cred, reset: reset, usedUp: usedUpReset(snapshot, e.now()), source: string(w.Source), held: e.keptHeldLocked(group)}
 	if group.unread {
 		t.unread, t.unreadReason = e.unreadOfLocked(group.AuthIndex)
 	}
@@ -335,11 +353,12 @@ func (e *Engine) liveTarget(cfg config.Config, key string) (target, bool) {
 }
 
 // dueAt returns when t should be ignited next (ignite.Schedule.Plan): at
-// every slot, whether its window runs or not, never earlier within a slot
-// than once planned. Zero means unknown. It runs on the loop, which owns
+// every slot, whether its window runs or not, but for the slots before the
+// reset of a used-up window, and never earlier within a slot than once
+// planned. Zero means unknown. It runs on the loop, which owns
 // e.state, and marks state.json for saving when the plan changed.
 func (e *Engine) dueAt(schedule ignite.Schedule, t target, ts *store.TargetState, now time.Time) time.Time {
-	due, changed := schedule.Plan(ts, t.reset, now)
+	due, changed := schedule.Plan(ts, t.reset, t.usedUp, now)
 	if changed {
 		e.dirty = true
 	}
@@ -439,6 +458,14 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 			view.BlockedUntil = w.Reset
 		} else if cfg.Ignition.Enabled && !e.credentialBlocked(t.cred.AuthIndex) && t.held == "" {
 			view.NextDue = e.dueAt(schedule, t, ts, now)
+			// The slot skipped may be closed already (ClosedSlotEpoch),
+			// which must not hide why.
+			open := *ts
+			open.ClosedSlotEpoch = 0
+			if !schedule.UsedUntil(t.usedUp, now).IsZero() && view.NextDue.After(schedule.Due(&open, t.reset, now)) {
+				view.BlockedWindow = "5h"
+				view.BlockedUntil = t.usedUp
+			}
 		}
 		views = append(views, view)
 	}
@@ -554,8 +581,9 @@ func (e *Engine) mayIgnite(t target) bool {
 // slot to 10 minutes after it, not before the slot nor after the
 // tolerance, however long the model list or a refused candidate took), a
 // loaded account, ignitionTarget, which includes
-// monitoring and ignition of its provider and the quota group, and no
-// reason to wait for Magpie (keptHeldLocked).
+// monitoring and ignition of its provider and the quota group, no reason
+// to wait for Magpie (keptHeldLocked), and no used-up window, the 5-hour
+// one included (usedUpReset).
 func (e *Engine) mayIgniteLocked(t target) bool {
 	cfg := e.cfg
 	if !cfg.Ignition.Enabled || !e.schedule(cfg).InSlot(e.now()) {
@@ -565,8 +593,11 @@ func (e *Engine) mayIgniteLocked(t target) bool {
 	if group == nil || e.creds[t.cred.AuthIndex] == nil || !ignitionTarget(cfg, group) || e.keptHeldLocked(group) != "" {
 		return false
 	}
-	_, exhausted := exhaustedWindow(*group, e.now())
-	return !exhausted
+	now := e.now()
+	if _, exhausted := exhaustedWindow(*group, now); exhausted {
+		return false
+	}
+	return e.schedule(cfg).UsedUntil(usedUpReset(*group, now), now).IsZero()
 }
 
 // admission is the automatic ignition request being opened. Configure
