@@ -274,6 +274,9 @@ type quotaWindowDTO struct {
 
 func suspensionNote(a AccountStatus) string {
 	if a.Provider == "antigravity" && a.CredentialProblem == failure.ReasonSuspended {
+		if !a.CredentialBlocked {
+			return "The sign-in changed. The suspension flag no longer blocks scheduled ignition. A successful ignition will clear it."
+		}
 		return "After the suspension is lifted, a successful manual ignition on the Lamplighter page clears this flag. Refreshing quota alone does not clear an ignition-confirmed suspension."
 	}
 	return ""

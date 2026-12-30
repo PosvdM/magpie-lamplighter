@@ -145,6 +145,12 @@ func TestSuspensionRecoveryHintWithAndWithoutWindows(t *testing.T) {
 			t.Fatalf("suspension: %v %s", err, text)
 		}
 	}
+	e.noteFingerprint(e.creds["4"], "new-sign-in")
+	e.refreshTargets(e.config())
+	text := mcpText(t, e, "list_quotas", nil)
+	if !strings.Contains(text, `"account_suspended":true`) || !strings.Contains(text, "no longer blocks scheduled ignition") || strings.Contains(text, "manual ignition") {
+		t.Fatalf("changed sign-in: %s", text)
+	}
 }
 
 func TestQueryRejectionsDoNotCarryAcrossUnconfirmedCredentials(t *testing.T) {

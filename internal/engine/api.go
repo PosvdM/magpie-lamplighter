@@ -414,6 +414,9 @@ type AccountStatus struct {
 	// and "suspended" when it disabled the account, see
 	// store.CredentialState; empty otherwise.
 	CredentialProblem string `json:"credential_problem,omitempty"`
+	// CredentialBlocked is true only while the problem holds automatic
+	// ignition. A changed credential may be tried before the problem clears.
+	CredentialBlocked bool `json:"credential_blocked,omitempty"`
 	// UsageWithheld is set for an account whose usage Magpie withholds
 	// (providers.UsageWithheld): its groups have no windows, and it is
 	// neither read nor refreshed; the page shows why in place of its
@@ -634,6 +637,7 @@ func (e *Engine) accountsLocked(cfg config.Config) []AccountStatus {
 			Error:     e.pollErrs[cred.AuthIndex],
 
 			CredentialProblem: e.credProblems[cred.AuthIndex].reason,
+			CredentialBlocked: e.credProblems[cred.AuthIndex].blocked,
 			UsageWithheld:     cred.usageWithheld(),
 			ReadWhenAsked:     cred.askedOnly(),
 			UsageNotRead:      cred.askedOnly() && e.keptNotRead[cred.AuthIndex],

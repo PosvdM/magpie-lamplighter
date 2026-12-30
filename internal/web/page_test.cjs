@@ -6079,7 +6079,7 @@ test("a suspended Antigravity account says on its card and in the ignition table
     return node;
   };
   const nodes = Object.fromEntries(["accounts", "refresh-all", "targets", "ignition-card", "ignition-note", "target-slots"].map((id) => [id, saveNode("DIV")]));
-  const account = (pin, provider, problem) => ({ name: pin, auth_index: pin, provider, title: provider, credential_problem: problem, groups: [] });
+  const account = (pin, provider, problem) => ({ name: pin, auth_index: pin, provider, title: provider, credential_problem: problem, credential_blocked: !!problem, groups: [] });
   const target = (pin, more) => ({ key: pin + ":g", label: pin, auth_index: pin, consecutive_failures: 0, ...more });
   const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden", "targetStatus", "renderTargets", "ignitionSlots", "ignitionSlotsText", "targetTime"], {
     actions: {}, accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive", rawConfig: {}, masked: false, lang: "zh",
@@ -6107,6 +6107,12 @@ test("a suspended Antigravity account says on its card and in the ignition table
   ]);
   // The way out stays at hand: every row keeps its ignition button.
   assert.ok(nodes.targets.children.every((row) => row.children[6].children[0].textContent === "ignite_now" && !row.children[6].children[0].attrs.disabled));
+  // Signing in again releases the hold before a successful ignition clears the problem.
+  ctx.status.accounts[0].credential_blocked = false;
+  ctx.renderAccounts();
+  ctx.renderTargets();
+  assert.doesNotMatch(nodes.accounts.children[0].textContent, /suspended/);
+  assert.equal(nodes.targets.children[0].children[5].textContent, "failuresHTTP 403 raw");
   const texts = vm.createContext({});
   vm.runInContext(pageVar("I18N"), texts);
   assert.equal(vm.runInContext("I18N.zh.suspended_note", texts), "解封后可手动点火，成功后清除停用标记。仅刷新额度不会清除。");

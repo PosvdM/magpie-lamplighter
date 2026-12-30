@@ -1719,7 +1719,7 @@
       }
       // The quota of a suspended Antigravity account still reads, so the
       // card tells what ends the suspension for Lamplighter.
-      if (account.provider === "antigravity" && account.credential_problem === "suspended") {
+      if (account.provider === "antigravity" && account.credential_problem === "suspended" && account.credential_blocked) {
         card.appendChild(el("div", { class: "quota-group" }, [
           el("div", {}, [badge("failure", translate("suspended"))]),
           el("div", { class: "cell-note", text: translate("suspended_note") })
@@ -1837,7 +1837,7 @@
     }
     var today = Math.floor(shifted(new Date()).getTime() / 86400000);
     var suspended = Object.create(null);
-    (status.accounts || []).forEach(function (a) { if (a.provider === "antigravity" && a.credential_problem === "suspended") suspended[a.auth_index] = true; });
+    (status.accounts || []).forEach(function (a) { if (a.provider === "antigravity" && a.credential_problem === "suspended" && a.credential_blocked) suspended[a.auth_index] = true; });
     status.targets.forEach(function (t) {
       var st = targetStatus(t, suspended[t.auth_index]), title = groupTitle(t.key, t.label);
       var action = "ignite:" + t.key, state = actions[action] || (actions[action] = {});
