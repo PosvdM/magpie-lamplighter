@@ -80,13 +80,12 @@ func Text(s string) string {
 	if s == "" {
 		return s
 	}
-	// Most texts hold nothing to leave out. A backslash may hide a name or
-	// a value from plain.
-	clean := plain(s)
-	if clean == s && !strings.Contains(s, `\`) || !strings.ContainsAny(s, `"[{`) {
-		return clean
+	// JSON keys can end with a space, colon or equals sign. The plain
+	// text rules cannot tell whether the next value belongs to such a key.
+	if strings.ContainsAny(s, `"[{`) {
+		return jsonTexts(s)
 	}
-	return jsonTexts(s)
+	return plain(s)
 }
 
 // plain is Text for a text without JSON that parses. JSON that does not,
