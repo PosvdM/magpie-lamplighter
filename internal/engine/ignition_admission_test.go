@@ -388,3 +388,22 @@ func TestCancelStopsAdmittedRequest(t *testing.T) {
 		t.Fatalf("requests after the stop: %+v", h.executed[1:])
 	}
 }
+
+type cutStreamHost struct{ *admissionHost }
+
+func (*cutStreamHost) ReadModelStream(string) (host.StreamChunk, error) {
+	return host.StreamChunk{}, context.Canceled
+}
+
+func TestWithdrawalCutsResponseAtHeaders(t *testing.T) {
+	e, h, _, chosen := newAdmissionEngine(t)
+	e.host = &cutStreamHost{h}
+	h.open = func(context.Context, host.ModelRequest) (host.ModelStream, error) {
+		e.Configure(ignitionOff(e), nil)
+		return host.ModelStream{ID: "cut", StatusCode: 200}, nil
+	}
+	err := e.igniteTarget(context.Background(), e.config(), chosen, false)
+	if !errors.Is(err, errIgnitionWithdrawn) || !slices.Equal(h.closed, []string{"cut"}) || e.state.Target(chosen.group.Key).ConsecutiveFailures != 0 {
+		t.Fatalf("err=%v, closed=%v, state=%+v", err, h.closed, e.state.Target(chosen.group.Key))
+	}
+}

@@ -34,11 +34,9 @@ var severityRank = map[string]int{
 // by at most this much; providers return slightly different values per call.
 const resetTolerance = 10 * time.Second
 
-// reminderResetTolerance is the resetTolerance of reset reminders. Claude
-// Code's /usage, the source of Magpie's passive readings, drops the seconds
-// of the reset time (19:59:00 for 19:59:59), so a reminder sent for one
-// reading would otherwise be sent again for the other.
-const reminderResetTolerance = 2 * time.Minute
+// Claude Code 的 /usage 会把 19:59:59 记为 19:59:00。判断是否换周期、
+// 是否重发阈值和重置前提醒时，都要容纳这段误差。
+const alertResetTolerance = 2 * time.Minute
 
 // RecoveryJump is the rise, in percentage points since the previous reading,
 // that counts as a recovery when the reset time has not changed. Smaller
@@ -315,7 +313,7 @@ func cycleEnded(old *store.WindowState, w quota.Window, now time.Time) bool {
 	oldReset := parseReset(old.Reset)
 	passed := !oldReset.IsZero() && !now.Before(oldReset.Add(-resetTolerance))
 	if !oldReset.IsZero() && !w.Reset.IsZero() {
-		if SameResetCycle(old.Reset, formatReset(w.Reset)) {
+		if resetsWithin(old.Reset, formatReset(w.Reset), alertResetTolerance) {
 			return false
 		}
 		return passed || rose
@@ -478,7 +476,7 @@ func unusedCycle(old *store.WindowState) bool {
 // bounces around a threshold notifies once.
 func renewed(old *store.WindowState, w quota.Window) bool {
 	reset := formatReset(w.Reset)
-	if old.Reset != "" && reset != "" && !SameResetCycle(old.Reset, reset) {
+	if old.Reset != "" && reset != "" && !resetsWithin(old.Reset, reset, alertResetTolerance) {
 		return true
 	}
 	return w.Remaining-old.Remaining >= RecoveryJump
@@ -496,7 +494,7 @@ func dueReminders(ws *store.WindowState, hours []float64, reset string, untilRes
 	var keys []string
 	for _, h := range hours {
 		key := store.ReminderKey(h)
-		if untilReset <= time.Duration(h*float64(time.Hour)) && !resetsWithin(ws.ResetNotices[key], reset, reminderResetTolerance) {
+		if untilReset <= time.Duration(h*float64(time.Hour)) && !resetsWithin(ws.ResetNotices[key], reset, alertResetTolerance) {
 			keys = append(keys, key)
 		}
 	}
@@ -573,11 +571,13 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 	var changes []change
 	var recoveries []recovery
 	var reminders []reminder
+	var latest int64
 
 	for _, w := range g.Windows {
 		current := a.Severity(w.Remaining)
 		long := !w.Reset.IsZero() && w.Reset.Sub(now) > 24*time.Hour
 		readAt := g.readAt(w.ID, now)
+		latest = max(latest, readAt.Unix())
 		old, seen := groupState.Windows[w.ID]
 		if !seen || old == nil || old.Rebase {
 			groupState.Windows[w.ID] = a.newBaseline(w, old, now, readAt)
@@ -689,7 +689,7 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 		}
 	}
 	groupState.Label = g.Label
-	groupState.LastSeen = now.Unix()
+	groupState.LastSeen = latest
 }
 
 // PlanMessage is sent when the plan of an account changes, such as an

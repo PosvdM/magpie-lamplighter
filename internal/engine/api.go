@@ -151,10 +151,13 @@ type commandReply struct {
 	err error
 	// results is the outcome per channel of test_notify.
 	results []ChannelResult
+	// 在这一轮的账号列表仍然有效时生成，不能等工具读到回复后再查。
+	skipped []any
+	asOf    time.Time
 }
 
-// ErrNotRunning means the background loop has not started yet.
-var ErrNotRunning = errors.New("Lamplighter 尚未就绪：启动后约 5 秒开始运行")
+// ErrNotRunning 表示后台循环正在启动或等待重启。
+var ErrNotRunning = errors.New("Lamplighter 尚未就绪，请稍后再试")
 
 // ErrStopped means the engine is stopping: the process is exiting.
 var ErrStopped = errors.New("Lamplighter 正在退出")
@@ -175,6 +178,7 @@ func (e *Engine) send(ctx context.Context, kind, arg string) error {
 func (e *Engine) dispatch(ctx context.Context, kind, arg string) commandReply {
 	e.mu.Lock()
 	ready, stopped := e.running, e.stopped
+	commands, runDone := e.cmdCh, e.runDone
 	e.mu.Unlock()
 	if stopped {
 		return commandReply{err: ErrStopped}
@@ -189,7 +193,9 @@ func (e *Engine) dispatch(ctx context.Context, kind, arg string) commandReply {
 	timer := time.NewTimer(commandTimeout)
 	defer timer.Stop()
 	select {
-	case e.cmdCh <- cmd:
+	case commands <- cmd:
+	case <-runDone:
+		return commandReply{err: ErrNotRunning}
 	case <-timer.C:
 		return commandReply{err: errors.New("后台任务繁忙，请稍后再试")}
 	case <-ctx.Done():
@@ -292,7 +298,14 @@ func (e *Engine) runCommand(ctx context.Context, cmd command) {
 	}
 	e.refreshTargets(cfg)
 	e.saveState()
-	cmd.reply <- commandReply{err: err, results: results}
+	reply := commandReply{err: err, results: results}
+	if cmd.kind == "refresh_tool" && err == nil {
+		reply.asOf = e.now()
+		if cmd.arg == "" {
+			reply.skipped = e.skippedAccounts(cfg)
+		}
+	}
+	cmd.reply <- reply
 }
 
 // testNotify sends the test message to all channels at once, so the test
@@ -401,6 +414,9 @@ type AccountStatus struct {
 	// and "suspended" when it disabled the account, see
 	// store.CredentialState; empty otherwise.
 	CredentialProblem string `json:"credential_problem,omitempty"`
+	// CredentialBlocked is true only while the problem holds automatic
+	// ignition. A changed credential may be tried before the problem clears.
+	CredentialBlocked bool `json:"credential_blocked,omitempty"`
 	// UsageWithheld is set for an account whose usage Magpie withholds
 	// (providers.UsageWithheld): its groups have no windows, and it is
 	// neither read nor refreshed; the page shows why in place of its
@@ -580,6 +596,57 @@ func (e *Engine) magpieWarmup() []string {
 	return pins
 }
 
+// accountsLocked 给状态页和 MCP 的账号标签提供同一份排序和身份字段。调用方持有 mu。
+func (e *Engine) accountsLocked(cfg config.Config) []AccountStatus {
+	creds := make([]*Cred, 0, len(e.creds))
+	for _, cred := range e.creds {
+		creds = append(creds, cred)
+	}
+	order := make(map[string]int, len(cfg.AccountOrder))
+	for i, name := range cfg.AccountOrder {
+		if _, exists := order[name]; !exists {
+			order[name] = i
+		}
+	}
+	sort.SliceStable(creds, func(i, j int) bool {
+		ri, listedI := order[creds[i].Name]
+		rj, listedJ := order[creds[j].Name]
+		if listedI != listedJ {
+			return listedI
+		}
+		if listedI && ri != rj {
+			return ri < rj
+		}
+		if creds[i].Provider != creds[j].Provider {
+			return providers.Rank(creds[i].Provider) < providers.Rank(creds[j].Provider)
+		}
+		if creds[i].Suffix != creds[j].Suffix {
+			return creds[i].Suffix < creds[j].Suffix
+		}
+		return creds[i].Name < creds[j].Name
+	})
+	accounts := make([]AccountStatus, 0, len(creds))
+	for _, cred := range creds {
+		account := AccountStatus{
+			AuthIndex: cred.AuthIndex,
+			Provider:  cred.Provider,
+			Title:     labelFor(providers.Title(cred.Provider), cred),
+			Email:     cred.Email,
+			Name:      cred.Name,
+			Note:      cred.Note,
+			Error:     e.pollErrs[cred.AuthIndex],
+
+			CredentialProblem: e.credProblems[cred.AuthIndex].reason,
+			CredentialBlocked: e.credProblems[cred.AuthIndex].blocked,
+			UsageWithheld:     cred.usageWithheld(),
+			ReadWhenAsked:     cred.askedOnly(),
+			UsageNotRead:      cred.askedOnly() && e.keptNotRead[cred.AuthIndex],
+		}
+		accounts = append(accounts, account)
+	}
+	return accounts
+}
+
 // Status returns a snapshot for the management page. Secrets are removed
 // from the config: only whether they are set is reported.
 func (e *Engine) Status() Status {
@@ -626,54 +693,14 @@ func (e *Engine) Status() Status {
 		LastPoll:           e.lastPoll,
 		NextPoll:           e.nextPoll,
 		Config:             cfg,
-		Targets:            append([]TargetView{}, e.targets...),
 		Providers:          providerInfos(),
 		GroupOrder:         providers.GroupOrder(),
 	}
+	status.Targets = e.targetViewsLocked(cfg, status.Now)
 	status.LatestVersion, status.ReleaseURL = e.latest.Version, e.latest.URL
 	_, status.UTCOffset = e.now().In(e.cfg.Location()).Zone()
-	creds := make([]*Cred, 0, len(e.creds))
-	for _, cred := range e.creds {
-		creds = append(creds, cred)
-	}
-	order := make(map[string]int, len(cfg.AccountOrder))
-	for i, name := range cfg.AccountOrder {
-		if _, exists := order[name]; !exists {
-			order[name] = i
-		}
-	}
-	sort.SliceStable(creds, func(i, j int) bool {
-		ri, listedI := order[creds[i].Name]
-		rj, listedJ := order[creds[j].Name]
-		if listedI != listedJ {
-			return listedI
-		}
-		if listedI && ri != rj {
-			return ri < rj
-		}
-		if creds[i].Provider != creds[j].Provider {
-			return providers.Rank(creds[i].Provider) < providers.Rank(creds[j].Provider)
-		}
-		if creds[i].Suffix != creds[j].Suffix {
-			return creds[i].Suffix < creds[j].Suffix
-		}
-		return creds[i].Name < creds[j].Name
-	})
-	for _, cred := range creds {
-		account := AccountStatus{
-			AuthIndex: cred.AuthIndex,
-			Provider:  cred.Provider,
-			Title:     labelFor(providers.Title(cred.Provider), cred),
-			Email:     cred.Email,
-			Name:      cred.Name,
-			Note:      cred.Note,
-			Error:     e.pollErrs[cred.AuthIndex],
-
-			CredentialProblem: e.credProblems[cred.AuthIndex],
-			UsageWithheld:     cred.usageWithheld(),
-			ReadWhenAsked:     cred.askedOnly(),
-			UsageNotRead:      cred.askedOnly() && e.keptNotRead[cred.AuthIndex],
-		}
+	for _, account := range e.accountsLocked(cfg) {
+		cred := e.creds[account.AuthIndex]
 		account.Unread, account.UnreadReason = e.unreadOfLocked(cred.AuthIndex)
 		plan := providers.PlanOf(cred.Provider, e.plans[cred.AuthIndex])
 		account.Plan, account.DefaultWeight = plan.Name, plan.Weight
@@ -870,22 +897,27 @@ const historyLead = 24 * time.Hour
 // last sample before the span, within historyLead, so that the chart line
 // reaches the left edge instead of starting at the first sample in the span.
 // With kind "5h" or "7d" only windows of that kind are returned, otherwise
-// all windows. The samples of accounts whose usage Magpie withholds
-// (GroupView withheld, or withheldGroupKey for an account not loaded) are
-// left out, also those Magpie read before it stopped: they tell nothing
-// of the quota now. The scan of the history files drops them, so that
-// they take no memory and do not count toward the bucket limit of
-// store.History.QuerySampled.
+// all windows; the scan drops the samples of the others, so that they do
+// not count toward the bucket limit of store.History.QuerySampled. The
+// samples of accounts whose usage Magpie withholds (GroupView withheld, or
+// withheldGroupKey for an account not loaded) are left out, also those
+// Magpie read before it stopped: they tell nothing of the quota now. The
+// scan drops them too.
 //
-// The page's history (History, HistoryRange) also leaves out the samples
-// of quota groups the engine does not know (not in e.groups), such as
-// those of an account removed or disabled in Magpie: without the group's
-// provider, account and label the page could only name them by the
-// internal group key, and hidden_groups could not hide them. The history
-// files keep them, and the series shows again once the account returns
-// with the same auth_index. The MCP history (mcpHistoryRange) keeps
-// them, named by the group key, for get_quota_history to report as a
-// retired account or quota pool.
+// The page's history (History, HistoryRange) also has a series for each
+// window without a sample in the span whose last sample is within
+// historyLead before it, with that sample alone: the page estimates the
+// value now from it. The MCP history has only windows with a sample in
+// the span.
+//
+// The page's history also leaves out the samples of quota groups the
+// engine does not know (not in e.groups), such as those of an account
+// removed or disabled in Magpie: without the group's provider, account and
+// label the page could only name them by the internal group key, and
+// hidden_groups could not hide them. The history files keep them, and the
+// series shows again once the account returns with the same auth_index. The
+// MCP history (mcpHistoryRange) keeps them, named by the group key, for
+// get_quota_history to report as a retired account or quota pool.
 func (e *Engine) History(span time.Duration, kind string) (HistoryResponse, error) {
 	return e.historyContext(context.Background(), span, kind, historyMode{}, nil)
 }
@@ -916,6 +948,7 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		return resp, nil
 	}
 	history := &store.History{Dir: dataDir + "/history"}
+	filter := kind == quota.KindFiveHour || kind == quota.KindSevenDay
 	keep := func(record store.Record) bool {
 		if record.Kind == "s" && (withheld[record.Group] || withheldGroupKey(record.Group)) {
 			return false
@@ -923,7 +956,10 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		if _, known := labels[record.Group]; record.Kind == "s" && !bounded && !known {
 			return false
 		}
-		return accept == nil || accept(record)
+		if accept != nil && !accept(record) {
+			return false
+		}
+		return !filter || record.Kind != "s" || historyWindowKind(labels[record.Group], record.Window) == kind
 	}
 	var records []store.Record
 	var window store.HistoryWindow
@@ -955,16 +991,11 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	// before the span as its first point.
 	newSeries := func(record store.Record) *Series {
 		key := record.Group + "|" + record.Window
-		// Windows no longer reported are known by their ID.
-		kind := quota.Kind(quota.Window{ID: record.Window})
-		if kind == "" {
-			kind = providers.WindowKind(record.Window)
-		}
-		s := &Series{Group: record.Group, Window: record.Window, WindowLabel: record.Window, Kind: kind, Points: [][3]float64{}}
+		s := &Series{Group: record.Group, Window: record.Window, WindowLabel: record.Window, Kind: historyWindowKind(labels[record.Group], record.Window), Points: [][3]float64{}}
 		if label := providers.WindowLabel(record.Window); label != "" {
 			s.WindowLabel = quota.ShortLabel(label)
-		} else if kind != "" {
-			s.WindowLabel = kind
+		} else if s.Kind != "" {
+			s.WindowLabel = s.Kind
 		}
 		if group, ok := labels[record.Group]; ok {
 			s.Label = group.Label
@@ -974,7 +1005,6 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 			for _, w := range group.Windows {
 				if w.ID == record.Window {
 					s.WindowLabel = quota.ShortLabel(w.Label)
-					s.Kind = quota.Kind(w.Window)
 				}
 			}
 		} else {
@@ -1061,14 +1091,16 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		}
 	}
 	if !bounded {
-		// A group kept without windows while Magpie cannot read the
-		// account keeps its rows in the chart, in its label's total, also
-		// when no sample of it falls in the span: each window it has in
-		// the history gets a series, whose only point is the sample
-		// before the span within historyLead, or none.
+		// A window whose last sample lies before the span, within
+		// historyLead, gets a series with that sample alone. A group kept
+		// without windows while Magpie cannot read the account keeps its
+		// rows in the chart, in its label's total: each window it has in
+		// the history gets a series, without points when its last sample
+		// is older.
 		var keys []string
 		for key, record := range window.Before {
-			if series[key] == nil && record.Kind == "s" && unread[record.Group] {
+			_, recent := before[key]
+			if series[key] == nil && (recent || unread[record.Group]) {
 				keys = append(keys, key)
 			}
 		}
@@ -1077,11 +1109,7 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 			newSeries(window.Before[key])
 		}
 	}
-	filter := kind == quota.KindFiveHour || kind == quota.KindSevenDay
 	for _, key := range order {
-		if filter && series[key].Kind != kind {
-			continue
-		}
 		series[key].Resets = [][2]int64{}
 		if knownReset[key] {
 			series[key].Resets = append(series[key].Resets, resetEvents[key]...)
@@ -1089,6 +1117,21 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		resp.Series = append(resp.Series, *series[key])
 	}
 	return resp, nil
+}
+
+// historyWindowKind returns the kind of the window with the given ID in
+// the history of group: that of the group's current window or, for one no
+// longer reported, the kind its ID tells; empty for another length.
+func historyWindowKind(group GroupView, id string) string {
+	for _, w := range group.Windows {
+		if w.ID == id {
+			return quota.Kind(w.Window)
+		}
+	}
+	if kind := quota.Kind(quota.Window{ID: id}); kind != "" {
+		return kind
+	}
+	return providers.WindowKind(id)
 }
 
 // withheldGroupKey reports whether the quota group key, "<provider>:<pin>:

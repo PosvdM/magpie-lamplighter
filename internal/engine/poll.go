@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
-
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -352,6 +353,11 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) (ta
 			return true, true
 		}
 		e.keptGood[k.Pin] = k.ReadAt
+		e.mu.Lock()
+		if e.pollErrs[k.Pin] == errOlderKeptCard.Error() {
+			delete(e.pollErrs, k.Pin)
+		}
+		e.mu.Unlock()
 	}
 	if k.Plan != "" && e.state != nil && !cred.askedOnly() {
 		e.recordPlan(ctx, cred, e.state.PlanFor(k.Pin), k.Plan, e.now())
@@ -657,6 +663,7 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 		byIndex[cred.AuthIndex] = cred
 	}
 	e.mu.Lock()
+	e.retireAbsent(accounts)
 	e.creds = byIndex
 	e.credsListed = true
 	// An account no longer loaded, switched off in Magpie or of a provider
@@ -1783,9 +1790,34 @@ func (e *Engine) keptAlerts(ctx context.Context, cfg config.Config, cred *Cred) 
 		if last, ok := e.alertedAt[groups[i].Key]; ok && now.Sub(last) < keptInterval/2 && !now.Before(last) {
 			continue
 		}
+		key := groups[i].Key
+		var before *store.GroupState
+		if !e.dirty {
+			before = alertBaseline(e.state.Groups[key])
+		}
 		e.processAlerts(ctx, cfg, &groups[i], now)
+		if !e.dirty && !reflect.DeepEqual(before, e.state.Groups[key]) {
+			e.dirty = true
+		}
 	}
-	e.dirty = true
+}
+
+// 每分钟复查同一份读数也可能触发提醒。复制 ProcessGroup 会原地更新的字段，
+// 使未变化的读数不用重写 state.json。最低值和待发恢复记录只会整体替换。
+func alertBaseline(g *store.GroupState) *store.GroupState {
+	if g == nil {
+		return nil
+	}
+	before := *g
+	before.Windows = maps.Clone(g.Windows)
+	for id, w := range g.Windows {
+		if w != nil {
+			copy := *w
+			copy.ResetNotices = maps.Clone(w.ResetNotices)
+			before.Windows[id] = &copy
+		}
+	}
+	return &before
 }
 
 // renewElapsed renews the windows of cred, an account whose quota comes

@@ -532,9 +532,13 @@ func TestUnreadGroupsKeepTheirHistorySeries(t *testing.T) {
 	e.pollKept(ctx)
 
 	opus := "claude:3:claude:seven-day-opus"
+	// The Claude account's series; the readable accounts have theirs too.
 	describe := func(resp HistoryResponse) map[string]string {
 		out := map[string]string{}
 		for _, s := range resp.Series {
+			if s.Provider != "claude" {
+				continue
+			}
 			out[s.Group+"|"+s.Window] = s.Kind + "|" + s.WindowLabel + "|" + s.SourceLabel + "|" + strconv.Itoa(len(s.Points))
 		}
 		return out
@@ -548,7 +552,7 @@ func TestUnreadGroupsKeepTheirHistorySeries(t *testing.T) {
 	if got := describe(resp); len(got) != 2 || got[claudeMain+"|seven-day"] != "7d|7d|Claude|1" || got[opus+"|seven-day-opus"] != "7d|7 Day Opus|Claude|1" {
 		t.Fatalf("7d series %v", got)
 	}
-	if resp, _ = e.History(6*time.Hour, "5h"); describe(resp)[claudeMain+"|five-hour"] != "5h|5h|Claude|1" || len(resp.Series) != 1 {
+	if resp, _ = e.History(6*time.Hour, "5h"); describe(resp)[claudeMain+"|five-hour"] != "5h|5h|Claude|1" || len(describe(resp)) != 1 {
 		t.Fatalf("5h series %v", describe(resp))
 	}
 	// Two days later, older than the lead: series without points.

@@ -80,9 +80,8 @@
   var magpie = { ready: false, theme: null, visible: true, calls: {}, next: 0 };
 
   // Magpie's window and magpie web always frame the page in a sandbox, so
-  // only a sandboxed page in a frame speaks the protocol. Opened through
-  // the public listener the page is not sandboxed; another site that
-  // frames it is no Magpie and gets neither answers nor calls.
+  // only a sandboxed page in a frame speaks the protocol. The listeners'
+  // frame-ancestors policies restrict who can frame the page (server.routes).
   function inFrame() {
     if (!SANDBOXED) return false;
     try { return window.parent !== window; } catch (e) { return false; }
@@ -327,6 +326,7 @@
       unread_unreadable: "读不到", unread_sign_in: "登录失效",
       unread_unreadable_note: "Magpie 读不到这个账号的额度，不计入合计。",
       unread_sign_in_note: "Magpie 需要重新登录这个账号，不计入合计。",
+      suspended: "账号停用", suspended_note: "解封后可手动点火，成功后清除停用标记。仅刷新额度不会清除。",
       unread_suffix_unreadable: "（读不到）", unread_suffix_sign_in: "（登录失效）",
       ignition_note: "每个时刻向每个目标发一次请求。5 小时窗口正在计时时，请求不改变重置时间。窗口重置后 {0} 秒仍在时刻后 9 分钟内时，等到那时再发。5 小时额度已用完时，跳过重置之前的时刻。时刻后 10 分钟内未成功就等下一个时刻，不补点。",
       no_targets: "没有启用点火的额度组。",
@@ -540,6 +540,7 @@
       unread_unreadable: "Unreadable", unread_sign_in: "Signed out",
       unread_unreadable_note: "Magpie cannot read this account's quota; it is left out of the total.",
       unread_sign_in_note: "Magpie needs this account signed in again; it is left out of the total.",
+      suspended: "Suspended", suspended_note: "Once the suspension is lifted, ignite manually; a successful ignition clears the suspended mark. Refreshing the quota alone does not.",
       unread_suffix_unreadable: " (unreadable)", unread_suffix_sign_in: " (signed out)",
       ignition_note: "Sends each target one request per slot. A request during a running 5-hour window leaves its reset time unchanged. If the reset plus {0} seconds falls within 9 minutes after the slot starts, the request waits until then. If the 5-hour quota is used up, slots before the reset are skipped. After 10 minutes without success, ignition waits for the next slot.",
       no_targets: "No quota group has ignition enabled.",
@@ -828,22 +829,29 @@
   // time across a daylight saving change, as a retry at the next ignition
   // time, reads as the clock will show then. The status gives the
   // configured zone's offset now (utc_offset_seconds), used when the
-  // browser does not know the zone.
+  // browser does not know the zone, as "UTC+8" of timezone_offset_hours.
+  // zones keeps the format of each zone, null for one the browser does not
+  // know, so that each zone is tried once.
   function offsetSeconds(t) {
     var at = t ? t.getTime() : Date.now();
     if (zoneSet(status)) {
-      var zones = offsetSeconds.zones || (offsetSeconds.zones = {});
-      try {
-        var format = zones[status.timezone] || (zones[status.timezone] = new Intl.DateTimeFormat("en-US", {
-          timeZone: status.timezone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
-        }));
+      var zones = offsetSeconds.zones || (offsetSeconds.zones = Object.create(null));
+      if (zones[status.timezone] === undefined) {
+        try {
+          zones[status.timezone] = new Intl.DateTimeFormat("en-US", {
+            timeZone: status.timezone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+          });
+        } catch (e) {
+          zones[status.timezone] = null;
+        }
+      }
+      var format = zones[status.timezone];
+      if (format && typeof format.formatToParts === "function" && isFinite(at)) {
         var parts = {};
         format.formatToParts(new Date(at)).forEach(function (part) { parts[part.type] = Number(part.value); });
         var wall = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour % 24, parts.minute, parts.second);
         var zoned = Math.round((wall - Math.floor(at / 1000) * 1000) / 1000);
         if (isFinite(zoned)) return zoned;
-      } catch (e) {
-        // A zone the browser does not know.
       }
     }
     var value = zoneSet(status) ? Number(status.utc_offset_seconds) : NaN;
@@ -995,7 +1003,14 @@
   // as in "Claude#rk" of a Claude account with several quota groups in the
   // chart's table and the detail heading. Longest first, so an email wins
   // over a part of it.
+  // Every text drawn asks for the names, so they are kept until one of the
+  // lists they come from is another array. Code that changes an entry of
+  // these lists has to replace the list (see saveAccountName), or the page
+  // would show the new name unmasked. Callers must not change the result.
   function accountSecrets() {
+    var from = [status && status.providers, status && status.accounts, status && status.events, history && history.events, history && history.series];
+    var kept = accountSecrets.kept;
+    if (kept && kept.from.every(function (list, i) { return list === from[i]; })) return kept.names;
     var common = {}, found = {};
     providerList().forEach(function (p) { common[p.title] = true; common[p.id] = true; });
     var accounts = (status && status.accounts) || [];
@@ -1017,7 +1032,9 @@
       past.push(s.auth_index);
     });
     past.forEach(function (name) { add(name); });
-    return Object.keys(found).sort(function (a, b) { return b.length - a.length; });
+    var names = Object.keys(found).sort(function (a, b) { return b.length - a.length; });
+    accountSecrets.kept = { from: from, names: names };
+    return names;
   }
 
   function hasSecret(text) {
@@ -1700,6 +1717,14 @@
           el("div", { class: "cell-note", text: translate(why + "_note") })
         ]));
       }
+      // The quota of a suspended Antigravity account still reads, so the
+      // card tells what ends the suspension for Lamplighter.
+      if (account.provider === "antigravity" && account.credential_problem === "suspended" && account.credential_blocked) {
+        card.appendChild(el("div", { class: "quota-group" }, [
+          el("div", {}, [badge("failure", translate("suspended"))]),
+          el("div", { class: "cell-note", text: translate("suspended_note") })
+        ]));
+      }
       footer.appendChild(el("div", { class: "account-tools no-snapshot" }, [
         refresh, snapshotButton("snapshot_card", function () { return [card]; })
       ]));
@@ -1718,8 +1743,12 @@
     return el("div", { class: "cell-note" }, [badge(kind === "sign_in" ? "failure" : "muted", translate("unread_" + kind)), " " + translate("unread_" + kind + "_note")]);
   }
 
-  function targetStatus(t) {
+  // suspended is set for a target of an Antigravity account marked as
+  // suspended. The mark stops automatic ignition of all its targets, until a
+  // manual ignition works or the sign-in changes, whatever else holds one back.
+  function targetStatus(t, suspended) {
     var tr = translate;
+    if (suspended) return { kind: "failure", text: tr("suspended"), title: (t.circuit_reason ? t.circuit_reason + " · " : "") + tr("suspended_note") };
     if (t.blocked_window) {
       var until = parseTime(t.blocked_until);
       var blocked = t.blocked_window === "5h" || t.blocked_window === "7d" ? tr("blocked_" + t.blocked_window) : tr("blocked_other", t.blocked_window);
@@ -1807,8 +1836,10 @@
       return;
     }
     var today = Math.floor(shifted(new Date()).getTime() / 86400000);
+    var suspended = Object.create(null);
+    (status.accounts || []).forEach(function (a) { if (a.provider === "antigravity" && a.credential_problem === "suspended" && a.credential_blocked) suspended[a.auth_index] = true; });
     status.targets.forEach(function (t) {
-      var st = targetStatus(t), title = groupTitle(t.key, t.label);
+      var st = targetStatus(t, suspended[t.auth_index]), title = groupTitle(t.key, t.label);
       var action = "ignite:" + t.key, state = actions[action] || (actions[action] = {});
       var button = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: translate("ignite_now"), disabled: !!state.busy, onclick: function () {
         // Lamplighter cannot see the window of an account whose usage Magpie
@@ -2556,7 +2587,11 @@
     var names = latest && typeof latest === "object" ? JSON.parse(JSON.stringify(latest)) : {};
     if (name) names[account.auth_index] = name; else delete names[account.auth_index];
     return patchConfig({ account_names: Object.keys(names).length ? names : null }).then(rereadConfig).then(function () {
-      (status.accounts || []).forEach(function (a) { if (a.auth_index === account.auth_index) a.note = name; });
+      // A new list, so that the name is masked at once (accountSecrets).
+      status.accounts = (status.accounts || []).map(function (a) {
+        if (a.auth_index === account.auth_index) a.note = name;
+        return a;
+      });
       return api("POST", API + "/refresh", { auth_index: account.auth_index, view: true }).then(function (data) {
         if (data.status) useStatus(data.status);
       }, function () { /* the name shows after the next poll */ }).then(function () { loadHistory(true); });
@@ -3515,7 +3550,6 @@
 
   function ignitionEvents(g) {
     return (history.events || []).map(function (ev) {
-      var parts = eventParts(ev);
       return { t: new Date(ev.time).getTime() / 1000, failed: ev.kind === "ignite_failed" || ev.kind === "ignite_paused",
         event: ev, group: ev.group };
     }).filter(function (ev) { return ev.t >= g.from; });
@@ -5774,20 +5808,23 @@
       }
       if (input.value === "") {
         // An emptied field shows the saved value again, which ends a
-        // failure of its item; that of the thresholds, which save
-        // together, once the other two hold saved values in order.
+        // failure of its item. The thresholds save together, so a change
+        // of another one that this field held back goes on below: it
+        // saves, or the failure says what holds it back now.
         fillInput(input, effectiveConfig());
         input.settingsDirty = false;
         var entry = host && host.saveEntries && host.saveEntries.get(saveItemKey(input));
-        var others = THRESHOLDS.indexOf(top) < 0 || thresholdsInOrder() && !invalidThreshold() &&
-          THRESHOLDS.every(function (name) { return !$("settings").elements[name].settingsDirty; });
-        if (entry && entry.failure && others) {
-          entry.owner = null;
-          entry.failure = null;
-          entry.state = "";
-          renderSaveState(host);
+        var others = THRESHOLDS.indexOf(top) >= 0 &&
+          THRESHOLDS.some(function (name) { return $("settings").elements[name].settingsDirty; });
+        if (!others) {
+          if (entry && entry.failure) {
+            entry.owner = null;
+            entry.failure = null;
+            entry.state = "";
+            renderSaveState(host);
+          }
+          return;
         }
-        return;
       }
     }
     if (THRESHOLDS.indexOf(top) >= 0) {

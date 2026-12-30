@@ -88,6 +88,9 @@ type Ignition struct {
 	Body func(model string) map[string]any
 	// Candidates returns the models to try for a quota group, in order.
 	Candidates func(group string, available []string) []string
+	// InGroup reports whether a request for model counts against the quota
+	// group. It is nil when every model of the provider does.
+	InGroup func(group, model string) bool
 	// Hint describes the automatic model choice in the settings.
 	Hint Text
 	// HintGroup is the quota group whose first candidate the settings show.
@@ -221,14 +224,18 @@ func Request(p *Provider, model string) (string, []byte, error) {
 
 // Candidates returns the models to try, in order, for one ignition target.
 // group is the quota group, such as "Gemini" or "Claude / GPT" for
-// Antigravity. A configured override is the only candidate and must exist in
-// available.
+// Antigravity. A configured override is the only candidate; it must exist in
+// available and belong to group (CheckGroup).
 func Candidates(p *Provider, group, override string, available []string) ([]string, error) {
 	if override != "" {
 		for _, model := range available {
-			if model == override {
-				return []string{override}, nil
+			if model != override {
+				continue
 			}
+			if err := CheckGroup(p, group, override); err != nil {
+				return nil, err
+			}
+			return []string{override}, nil
 		}
 		return nil, fmt.Errorf("指定点火模型 %s 不在 Magpie 模型列表中", override)
 	}
@@ -240,6 +247,15 @@ func Candidates(p *Provider, group, override string, available []string) ([]stri
 		return nil, errors.New("Magpie 模型列表中没有适合该账号的点火模型")
 	}
 	return out, nil
+}
+
+// CheckGroup returns an error when a request for model, a name without the
+// Magpie provider, would count against another quota group of p than group.
+func CheckGroup(p *Provider, group, model string) error {
+	if p.Ignition == nil || p.Ignition.InGroup == nil || p.Ignition.InGroup(group, model) {
+		return nil
+	}
+	return fmt.Errorf("点火模型 %s 不属于 %s 额度组", model, group)
 }
 
 // chatBody is an OpenAI chat completion request for model.

@@ -169,13 +169,8 @@ func shutdown(srv *server.Server, httpServer *http.Server) {
 	}
 }
 
-// internalWriteTimeout bounds how long a request on the internal listener
-// may take, from reading its header to the end of the response. It is
-// longer than the longest request: a tool call takes up to 50 seconds
-// (server.toolTimeout), and refresh_quotas through /api/tools ends with
-// it. An action of the page (POST /api/refresh, /api/ignite) can wait up
-// to 3 minutes for the background loop (engine.commandTimeout), so the
-// timeout is above that too.
+// internalWriteTimeout 覆盖页面操作等待主循环的 3 分钟和内部工具调用的 50 秒。
+// net/http 从读完请求头时计时，server.readJSON 读完请求体后重新计时。
 const internalWriteTimeout = 200 * time.Second
 
 // newInternalServer returns the HTTP server of the internal listener.

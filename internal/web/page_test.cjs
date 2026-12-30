@@ -5920,3 +5920,201 @@ test("a target that skips ignition times for its used-up 5-hour quota says so be
     consecutive_failures: 1, circuit_until: "2026-12-01T09:00:00Z" })),
   { kind: "muted", text: "blocked_5h", title: "blocked_until: 2026-12-01T05:30:00.000Z" });
 });
+
+// The three thresholds of the settings, saved as 50, 20 and 10, with the
+// real save functions. A threshold the browser does not accept lies
+// outside 0 to 100.
+function thresholdsContext() {
+  const legend = saveNode("LEGEND", { id: "thresholds-legend" });
+  const names = ["notice_threshold", "low_threshold", "critical_threshold"];
+  const inputs = names.map((name, i) => {
+    const input = saveNode("INPUT", { name });
+    input.type = "number";
+    input.value = String([50, 20, 10][i]);
+    input.checkValidity = function () { return this.value === "" || Number(this.value) >= 0 && Number(this.value) <= 100; };
+    Object.defineProperty(input, "validationMessage", { get() { return this.checkValidity() ? "" : this.name + " must be <= 100"; } });
+    input.reportValidity = () => {};
+    return input;
+  });
+  const group = { querySelectorAll: () => inputs }, fieldset = { tagName: "FIELDSET", querySelector: () => legend };
+  inputs.forEach((input) => { input.closest = (selector) => selector === "fieldset" ? fieldset : /^\.thresholds/.test(selector) ? group : null; });
+  const writes = [], saved = { notice_threshold: 50, low_threshold: 20, critical_threshold: 10 };
+  const elements = Object.assign(inputs.slice(), Object.fromEntries(inputs.map((input) => [input.name, input])));
+  const ctx = stateContext(["saveField", "inputTop", "topKey", "getPath", "setPath", "fillInput", "effectiveConfig", "thresholdsInOrder", "invalidThreshold",
+    "captureIntent", "buildPatch", "refillSaved", "noteEdit", "rereadConfig"], {
+    THRESHOLDS: names, status: { config: { ...saved } }, rawConfig: { ...saved }, MCP_LISTEN: "127.0.0.1:8318", document: { activeElement: null },
+    saveQueue: Promise.resolve(), $: () => ({ elements }), saveItemLabel: () => "thresholds",
+    patchConfig: async (patch) => { writes.push(plain(patch)); Object.assign(ctx.rawConfig, patch); return "token"; },
+    loadConfig: async () => {}, showApplied: async (say) => { say("saved", "applied"); return true; },
+    fillSettings: () => {},
+  });
+  // As the browser does: input events while typing, then change.
+  const type = async (input, value) => {
+    input.value = value;
+    input.settingsDirty = true;
+    ctx.noteEdit(input);
+    ctx.editSaveState(legend, input);
+    ctx.saveField({ target: input });
+    await ctx.saveQueue;
+    await settle();
+  };
+  return { ctx, legend, inputs, writes, type };
+}
+
+test("emptying a threshold that is not valid saves the change of another it held back", async () => {
+  const { legend, inputs: [notice, low], writes, type } = thresholdsContext();
+  await type(notice, "150");
+  await type(low, "30");
+  assert.match(legend.textContent, /notice_threshold must be <= 100/);
+  assert.deepEqual(writes, []);
+  await type(notice, "");
+  assert.equal(String(notice.value), "50");
+  assert.deepEqual(writes, [{ notice_threshold: 50, low_threshold: 30, critical_threshold: 10 }]);
+  assert.equal(legend.textContent, "applied");
+  assert.equal(low.settingsDirty, false);
+  assert.equal(notice.getAttribute("aria-invalid"), null);
+  // Without another change the failure ends and nothing is saved.
+  await type(notice, "150");
+  await type(notice, "");
+  assert.equal(writes.length, 1);
+  assert.equal(legend.textContent, "");
+  assert.equal(notice.getAttribute("aria-invalid"), null);
+});
+
+test("emptying a threshold shows what still holds back the change of another", async () => {
+  const { legend, inputs: [notice, low], writes, type } = thresholdsContext();
+  await type(low, "120");
+  await type(notice, "150");
+  assert.match(legend.textContent, /notice_threshold must be/);
+  await type(notice, "");
+  assert.match(legend.textContent, /low_threshold must be/);
+  assert.doesNotMatch(legend.textContent, /notice_threshold/);
+  // Valid, but above the first threshold as saved.
+  await type(notice, "150");
+  await type(low, "60");
+  await type(notice, "");
+  assert.match(legend.textContent, /thresholds_order/);
+  assert.equal(low.value, "60");
+  assert.equal(low.settingsDirty, true);
+  assert.deepEqual(writes, []);
+});
+
+test("the account names to mask are collected once per status and history, and again for every change of them", async () => {
+  let reads = 0;
+  const account = (pin, note) => ({ auth_index: pin, name: pin + ".json", get email() { reads++; return pin + "@example.com"; }, note, groups: [] });
+  const ctx = context(["accountSecrets", "hasSecret", "maskedNodes", "sortAccounts", "saveAccountName", "rereadConfig"], {
+    SENSITIVE: "account-sensitive", el: (tag, attrs) => ({ tag, ...attrs }), document: { createTextNode: (text) => ({ text }) },
+    providerList: () => ctx.status.providers || [], rawConfig: {}, API: "api", history: null,
+    status: { accounts: [account("a", "ann")], events: [{ label: "Claude#one" }], providers: [{ id: "claude", title: "Claude" }] },
+    patchConfig: async () => "token", loadConfig: async () => {}, loadHistory: () => {},
+    api: async () => { throw new Error("down"); },
+  });
+  for (let i = 0; i < 50; i++) { ctx.hasSecret("text " + i); ctx.maskedNodes("text " + i, ["more"]); }
+  assert.equal(reads, 1);
+  // extra belongs to its call alone.
+  assert.equal(ctx.hasSecret("more"), false);
+  // A history adds its names, a later one its own.
+  assert.equal(ctx.hasSecret("#two"), false);
+  ctx.history = { events: [{ label: "Claude#two" }], series: [] };
+  assert.equal(ctx.hasSecret("#two"), true);
+  ctx.history = { events: [], series: [{ label: "Claude#three", source_label: "Claude", auth_index: "pin-three" }] };
+  assert.equal(ctx.hasSecret("#two"), false);
+  assert.equal(ctx.hasSecret("pin-three"), true);
+  // So does a new status, and a list replaced in the same status.
+  ctx.status = { ...ctx.status, accounts: [account("a", "ann"), account("b", "bob")] };
+  assert.equal(ctx.hasSecret("bob"), true);
+  ctx.status.events = [{ label: "Claude#four" }];
+  assert.equal(ctx.hasSecret("#four"), true);
+  ctx.sortAccounts();
+  assert.equal(ctx.hasSecret("bob"), true);
+  // A name just saved is masked at once, also when the refresh after it fails.
+  assert.equal(ctx.hasSecret("carol"), false);
+  await ctx.saveAccountName({ auth_index: "b" }, "carol");
+  assert.equal(ctx.hasSecret("carol"), true);
+});
+
+test("the ignitions of the chart are listed without building their texts", () => {
+  const ctx = context(["ignitionEvents"], {
+    history: { events: [
+      { time: "2026-12-01T00:00:00Z", kind: "ignite", group: "a" },
+      { time: "2026-12-02T00:00:00Z", kind: "ignite", group: "a" },
+      { time: "2026-12-02T01:00:00Z", kind: "ignite_paused", group: "b" },
+    ] },
+    eventParts: () => { throw new Error("not needed"); },
+  });
+  const list = ctx.ignitionEvents({ from: Date.UTC(2026, 11, 2) / 1000 });
+  assert.deepEqual(plain(list.map((ev) => [ev.group, ev.failed, ev.event.kind])), [["a", false, "ignite"], ["b", true, "ignite_paused"]]);
+});
+
+test("a time zone the browser does not know is tried once and shown at the status's offset", () => {
+  const made = [];
+  const ctx = context(["zoneSet", "offsetSeconds"], {
+    status: { timezone: "UTC+8", utc_offset_seconds: 28800 },
+    Intl: { DateTimeFormat: function (locale, options) {
+      made.push(options.timeZone);
+      if (/^UTC\+/.test(options.timeZone)) throw new RangeError("Invalid time zone");
+      return new Intl.DateTimeFormat(locale, options);
+    } },
+  });
+  const t = new Date("2026-07-01T00:00:00Z");
+  for (let i = 0; i < 20; i++) assert.equal(ctx.offsetSeconds(t), 28800);
+  assert.deepEqual(made, ["UTC+8"]);
+  // The offset follows the status, and another zone is tried on its own.
+  ctx.status = { timezone: "UTC+8", utc_offset_seconds: 3600 };
+  assert.equal(ctx.offsetSeconds(t), 3600);
+  ctx.status = { timezone: "America/New_York", utc_offset_seconds: 0 };
+  assert.equal(ctx.offsetSeconds(t), -4 * 3600);
+  assert.equal(ctx.offsetSeconds(new Date("2026-12-01T00:00:00Z")), -5 * 3600);
+  assert.deepEqual(made, ["UTC+8", "America/New_York"]);
+  // A time that cannot be formatted does not rule the zone out.
+  ctx.offsetSeconds(new Date(NaN));
+  assert.equal(ctx.offsetSeconds(t), -4 * 3600);
+});
+
+test("a suspended Antigravity account says on its card and in the ignition table how the mark is cleared", () => {
+  const element = (tag, attrs = {}, children = []) => {
+    const node = saveNode(tag.toUpperCase(), attrs);
+    if (attrs.text) node.textContent = attrs.text;
+    children.filter(Boolean).forEach((child) => node.appendChild(typeof child === "string" ? { textContent: child } : child));
+    return node;
+  };
+  const nodes = Object.fromEntries(["accounts", "refresh-all", "targets", "ignition-card", "ignition-note", "target-slots"].map((id) => [id, saveNode("DIV")]));
+  const account = (pin, provider, problem) => ({ name: pin, auth_index: pin, provider, title: provider, credential_problem: problem, credential_blocked: !!problem, groups: [] });
+  const target = (pin, more) => ({ key: pin + ":g", label: pin, auth_index: pin, consecutive_failures: 0, ...more });
+  const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden", "targetStatus", "renderTargets", "ignitionSlots", "ignitionSlotsText", "targetTime"], {
+    actions: {}, accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive", rawConfig: {}, masked: false, lang: "zh",
+    status: { config: { ignition: { enabled: true, start_hour: 7, end_hour: 23 } }, accounts: [
+      account("agy", "antigravity", "suspended"), account("agy-auth", "antigravity", "auth"), account("agy-ok", "antigravity"), account("codex", "codex", "suspended"),
+    ], targets: [
+      target("agy", { consecutive_failures: 1, last_error: "HTTP 403 raw", circuit_reason: "TOS violation" }),
+      // The other quota group of the account has not failed itself, and a
+      // used-up window does not hide the suspension.
+      target("agy"), target("agy", { blocked_window: "5h" }),
+      target("agy-auth"), target("agy-ok"), target("codex", { consecutive_failures: 1, last_error: "x" }),
+    ] },
+    renderAccountSettings: () => {}, accountWeight: () => 1, fmtWeight: String, parseTime: () => null, $: (id) => nodes[id],
+    clear: (node) => { node.textContent = ""; }, el: element, pad: String, translate: (key) => key,
+    maskedNodes: (text) => [element("span", { text })], snapshotButton: () => element("button"),
+    badge: (kind, text) => element("span", { class: "badge badge-" + kind, text }),
+    shifted: (d) => d, zoneSet: () => true, groupTitle: (key, label) => label, fmtDateTimeDay: String, fmtDateTime: String,
+  });
+  ctx.renderAccounts();
+  assert.deepEqual(nodes.accounts.children.map((card) => /suspendedsuspended_note/.test(card.textContent)), [true, false, false, false]);
+  ctx.renderTargets();
+  assert.deepEqual(nodes.targets.children.map((row) => row.children[5].textContent), [
+    "suspendedTOS violation · suspended_note", "suspendedsuspended_note", "suspendedsuspended_note",
+    "normal", "normal", "failuresx",
+  ]);
+  // The way out stays at hand: every row keeps its ignition button.
+  assert.ok(nodes.targets.children.every((row) => row.children[6].children[0].textContent === "ignite_now" && !row.children[6].children[0].attrs.disabled));
+  // Signing in again releases the hold before a successful ignition clears the problem.
+  ctx.status.accounts[0].credential_blocked = false;
+  ctx.renderAccounts();
+  ctx.renderTargets();
+  assert.doesNotMatch(nodes.accounts.children[0].textContent, /suspended/);
+  assert.equal(nodes.targets.children[0].children[5].textContent, "failuresHTTP 403 raw");
+  const texts = vm.createContext({});
+  vm.runInContext(pageVar("I18N"), texts);
+  assert.equal(vm.runInContext("I18N.zh.suspended_note", texts), "解封后可手动点火，成功后清除停用标记。仅刷新额度不会清除。");
+  assert.match(vm.runInContext("I18N.en.suspended_note", texts), /ignite manually.*Refreshing the quota alone does not/);
+});

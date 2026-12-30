@@ -173,3 +173,54 @@ func TestActiveWindowDisappearanceAndReturn(t *testing.T) {
 		}
 	}
 }
+
+func TestRetireStateOnlyWhileAbsentFromMagpie(t *testing.T) {
+	c := &clock{t: round3At(13, 0, 0, 0)}
+	dir := t.TempDir()
+	h := standardHost(c)
+	e, _ := newTestEngineIn(t, h, c, dir)
+	ctx := context.Background()
+	load := func() {
+		t.Helper()
+		if _, err := e.loadCreds(ctx, e.config()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const pin = "codex/old:1"
+	const group = "codex:" + pin + ":codex:main"
+	for _, p := range []string{pin, "5", "3"} {
+		e.state.PlanFor(p).Plan = "old"
+		e.state.Credential(p).Reason = "suspended"
+	}
+	e.state.Group(group).Label = "old"
+	e.state.Target(group).LastModel = "old"
+	e.state.KeptRefreshFor(pin).Failures = 1
+	e.dirty = true
+	cfg := e.config()
+	cfg.Providers["claude"] = config.Provider{Monitor: false}
+	e.Configure(cfg, nil)
+	load()
+	c.add(39 * 24 * time.Hour)
+	h.auths = append(h.auths, authEntry{AuthIndex: pin, Provider: "codex", Disabled: true})
+	load()
+	c.add(2 * 24 * time.Hour)
+	h.auths = h.auths[:len(h.auths)-1]
+	load()
+	e.saveState()
+	e, _ = newTestEngineIn(t, h, c, dir)
+	c.add(39 * 24 * time.Hour)
+	load()
+	if e.state.Groups[group] == nil || e.state.Plans[pin] == nil {
+		t.Fatal("removed state after a temporary absence")
+	}
+	c.add(2 * 24 * time.Hour)
+	load()
+	if e.state.Groups[group] != nil || e.state.Scheduler[group] != nil || e.state.Plans[pin] != nil || e.state.Credentials[pin] != nil || e.state.KeptRefresh[pin] != nil || e.credProblems[pin].reason != "" || e.plans[pin] != "" || !e.dirty {
+		t.Fatalf("state not retired: %+v", e.state)
+	}
+	for _, p := range []string{"5", "3"} {
+		if e.state.Plans[p] == nil || e.state.Credentials[p] == nil {
+			t.Errorf("removed disabled or unmonitored account %s", p)
+		}
+	}
+}

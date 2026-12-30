@@ -130,3 +130,31 @@ func TestStopAfterCancelWaitsForTheLoop(t *testing.T) {
 		t.Fatalf("Stop returned after %v with the loop running", time.Since(start))
 	}
 }
+
+func TestLoopPanicDropsReadinessBeforeRestart(t *testing.T) {
+	old := startupDelay
+	startupDelay = 0
+	t.Cleanup(func() { startupDelay = old })
+	entered, release := make(chan struct{}), make(chan struct{})
+	h := &fakeHost{accountsHook: func([]authEntry) { close(entered); <-release; panic("poll failed") }}
+	e := New(Options{Host: h, DataDir: t.TempDir()})
+	e.lastPoll = time.Now()
+	e.Start()
+	defer e.Stop(3 * time.Second)
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("poll did not start")
+	}
+	done := dispatchAsync(e, context.Background(), "language", "en")
+	close(release)
+	if err := awaitError(t, done, "interrupted poll"); !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if e.Status().Running || !errors.Is(e.CheckRelease(), ErrNotRunning) || !errors.Is(e.Refresh(context.Background(), ""), ErrNotRunning) {
+		t.Fatal("loop ready during restart delay")
+	}
+	out, err := NewMCPBackend(e).CallTool(context.Background(), "list_quotas", nil)
+	assertMCPNotReady(t, out, err, "starting")
+}

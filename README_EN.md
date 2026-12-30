@@ -100,6 +100,8 @@ A 5-hour quota window starts counting from the first request after a reset; if n
 
 Requests go through the Magpie gateway, pinned to the account, so the gateway does not switch to another account; Claude requests are forwarded by Claude Code inside Magpie and carry Claude Code's system prompt, so they use more input tokens than a direct request. Automatic ignition retries after a transient error; after repeated failures, or on errors such as rate limits or an unavailable model, it pauses until the next ignition time; failures in a row send one notification, at the first pause, and the count starts over after a success. Retries and pauses end only when their time is up or an ignition succeeds, never because of a quota reading. For an invalid credential or a suspended account it pauses until you sign in again in Magpie or **Ignite now** succeeds. A failed **Ignite now** only shows the error. The rules are in [点火](./docs/architecture.md#点火) (Chinese).
 
+If you enable both Antigravity pools (Gemini and Claude / GPT), leave the shared model blank or [set a model per pool](./docs/configuration.md#服务) (Chinese). Lamplighter skips requests for models outside the target pool. Once a suspension is lifted, a successful **Ignite now** clears the suspension flag. Refreshing the quota alone does not.
+
 ### Conflict with Magpie's warm-up
 
 Magpie's own warm-up (the built-in plugin **Warm-up and check-in**) also sends requests after a window resets or at set times, starting the 5-hour windows of Codex and Claude. Running it together with Lamplighter's ignition ignites twice. When Lamplighter's ignition is on and Magpie also warms up the 5-hour window of the same accounts, the top of the page lists those accounts; turn their warm-up off in Magpie. Warm-up only at 7-day resets does not conflict.
@@ -191,6 +193,8 @@ In the account identifiers the tools return, emails keep only the last two chara
 ## Webhook
 
 Besides Bark, a webhook can send notifications to Feishu, ntfy, DingTalk, Telegram and other services, or to your own program. Under **Notification channels** in the Settings view, enter the `url` from the table below in **Webhook URL**, the `body` in **Body** and the `success_json` in **Success condition (optional)**. The keys, the JSON sent without a body and the escaping of placeholders are in the [configuration document](./docs/configuration.md#webhook) (Chinese).
+
+For form or plain-text request bodies, Lamplighter hides the response body to avoid exposing keys echoed by the server. It still checks `success_json` if configured.
 
 The URL, headers and body may contain placeholders:
 

@@ -68,6 +68,14 @@ type Config struct {
 
 const errMCPKeyEmpty = "MCP key is empty"
 
+// writeTimeout is the WriteTimeout of the listener, which net/http counts
+// from the end of the request header. A batch ends batchWriteTime before
+// it, so that its answer can still be written.
+const (
+	writeTimeout   = 190 * time.Second
+	batchWriteTime = 5 * time.Second
+)
+
 // drainTimeout bounds how long a listener that Configure replaces serves
 // the requests it has already read. Tests shorten it.
 var drainTimeout = 5 * time.Second
@@ -103,6 +111,7 @@ type Server struct {
 	toolSlots      chan struct{}
 	queryTimeout   time.Duration
 	refreshTimeout time.Duration
+	batchTimeout   time.Duration // of a whole batch, reading the request included
 }
 
 func New(backend Backend, version string) *Server {
@@ -114,6 +123,7 @@ func New(backend Backend, version string) *Server {
 		toolSlots:      make(chan struct{}, 4),
 		queryTimeout:   10 * time.Second,
 		refreshTimeout: 180 * time.Second,
+		batchTimeout:   writeTimeout - batchWriteTime,
 	}
 }
 
@@ -242,7 +252,7 @@ func (s *Server) startLocked() {
 		return
 	}
 	s.listenErr = ""
-	server := &http.Server{Handler: http.HandlerFunc(s.serveHTTP), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 190 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := &http.Server{Handler: http.HandlerFunc(s.serveHTTP), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: writeTimeout, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	s.http, s.done, s.state.Running = server, make(chan struct{}), true
 	done := s.done
 	s.serves.Add(1)
@@ -481,6 +491,7 @@ func writeStatus(w http.ResponseWriter, status int) {
 
 // serveMCP serves /mcp. key is the MCP key, empty while /mcp is off.
 func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, key string) {
+	start := time.Now()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	if key == "" {
@@ -537,6 +548,11 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, key string) {
 			reply(w, nil, nil, &rpcError{-32600, "Batch must contain 1-50 messages"})
 			return
 		}
+		// Past the deadline the remaining tool calls are answered with
+		// errBatchTimeout without being run; see callTool.
+		ctx, cancel := context.WithDeadlineCause(r.Context(), start.Add(s.batchTimeout), errBatchTimeout)
+		defer cancel()
+		r = r.WithContext(ctx)
 		results := []json.RawMessage{}
 		for _, message := range batch {
 			buffer := &messageWriter{header: make(http.Header)}
@@ -671,9 +687,12 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request, raw []byt
 
 var errServerBusy = errors.New("MCP server is busy")
 
+// errBatchTimeout answers the calls of a batch left when its time is up.
+var errBatchTimeout = errors.New("The batch ran out of time and this call was not run; send it again in a smaller batch")
+
 func (s *Server) callTool(ctx context.Context, name string, arguments map[string]string) (any, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
 	}
 	// 每次工具调用独立占用名额，批处理与其他请求共享服务级并发上限。
 	select {

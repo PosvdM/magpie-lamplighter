@@ -222,6 +222,19 @@ func streamError(v map[string]any) error {
 		// as a rejected model.
 		status = 403
 	}
+	// A model disabled in the account keeps the matching constant of
+	// failure.ModelDisabledPhrase, so that failure.ModelDisabled sorts it
+	// like the same HTTP error. Without a status, or with only the 500 of
+	// a generic code, it is a 403 as well; a status or code of another
+	// kind, such as a rate limit, decides alone.
+	if words := failure.ModelDisabledPhrase(rawMessage); words != "" && len(identifiers) == 0 && worded == 0 {
+		if explicit == 0 && (status == 0 || generic) {
+			status = 403
+		}
+		if status == 400 || status == 403 || status == 404 {
+			message += ": " + words
+		}
+	}
 	for _, key := range []string{"code", "type"} {
 		value := str(detail[key])
 		if _, ok := streamErrorCodes[value]; ok {

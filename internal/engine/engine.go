@@ -97,7 +97,7 @@ type Engine struct {
 	// (loadCreds): creds then holds every account monitored.
 	credsListed bool
 	groups      map[string]*GroupView
-	targets     []TargetView
+	targets     map[string]store.TargetState
 	events      []Event
 	lastPoll    time.Time
 	nextPoll    time.Time
@@ -124,9 +124,9 @@ type Engine struct {
 	releaseAt    time.Time
 	// plans is the raw plan per auth index, a copy of state.Plans.
 	plans map[string]string
-	// credProblems is the reason of the credential problem per auth index,
+	// credProblems is the credential problem and ignition hold per auth index,
 	// a copy of state.Credentials.
-	credProblems map[string]string
+	credProblems map[string]credentialSnapshot
 	// keptTrouble is, per account whose quota comes only from Magpie, why
 	// its kept reading is not to be relied on: Magpie's card says its
 	// last attempt to read the account failed, or Magpie had no card of
@@ -237,7 +237,9 @@ type Engine struct {
 	refused map[string]time.Time
 
 	usageCh chan usageEvent
+	// 每次重启都更换这两个通道，上一轮还没交给主循环的命令不能在重启后执行。
 	cmdCh   chan command
+	runDone chan struct{}
 	wakeCh  chan struct{}
 	stopCh  chan struct{}
 	doneCh  chan struct{}
@@ -280,6 +282,7 @@ func New(opts Options) *Engine {
 		lister:         &models.Lister{},
 		usageCh:        make(chan usageEvent, 512),
 		cmdCh:          make(chan command),
+		runDone:        make(chan struct{}),
 		wakeCh:         make(chan struct{}, 1),
 		stopCh:         make(chan struct{}),
 		doneCh:         make(chan struct{}),
@@ -515,7 +518,6 @@ func (e *Engine) sleep(d time.Duration) bool {
 // process and with it the page and the tools.
 func (e *Engine) supervise() {
 	defer close(e.doneCh)
-	defer e.notRunning()
 	for !e.stopping() {
 		func() {
 			defer func() {
@@ -523,6 +525,7 @@ func (e *Engine) supervise() {
 					e.logf("error", "后台循环异常，将在 30 秒后重启：%v\n%s", r, debug.Stack())
 				}
 			}()
+			defer e.notRunning()
 			e.run()
 		}()
 		if !e.sleep(restartDelay) {
@@ -535,6 +538,13 @@ func (e *Engine) supervise() {
 func (e *Engine) notRunning() {
 	e.mu.Lock()
 	e.running = false
+	if !e.stopped {
+		close(e.runDone)
+		e.cmdCh = make(chan command)
+		e.runDone = make(chan struct{})
+		e.lastPoll, e.nextPoll = time.Time{}, time.Time{}
+		delete(e.pollErrs, "")
+	}
 	e.mu.Unlock()
 }
 
@@ -586,10 +596,11 @@ func (e *Engine) openStores(cfg config.Config) error {
 	e.mu.Lock()
 	e.dataDir = dir
 	e.lang = notify.NormalizeLang(state.Language)
-	e.credProblems = map[string]string{}
+	e.credProblems = map[string]credentialSnapshot{}
+	e.targets = nil
 	for authIndex, st := range state.Credentials {
 		if st != nil && st.Reason != "" {
-			e.credProblems[authIndex] = st.Reason
+			e.credProblems[authIndex] = credentialSnapshot{st.Reason, !st.Changed}
 		}
 	}
 	e.plans = map[string]string{}
