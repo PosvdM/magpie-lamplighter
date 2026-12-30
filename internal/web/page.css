@@ -477,6 +477,12 @@ td.actions { text-align: right; }
 #targets { overflow-wrap: anywhere; }
 #targets .badge { white-space: normal; }
 #targets .badge-dot { flex: none; }
+/* Long models and error notes must not squeeze ordinary names and badges
+   down to single characters in the desktop table. */
+@media (width > 940px) {
+  .target-name { min-width: 136px; }
+  .target-status .badge { width: max-content; max-width: 200px; }
+}
 .target-time { overflow-wrap: normal; }
 
 /* The same cells and action button form a labeled list in a small frame. */
@@ -535,7 +541,10 @@ td.actions { text-align: right; }
 .detail-wrap.side .detail-head > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .detail-wrap.side .detail-name { white-space: normal; overflow-wrap: anywhere; line-height: 1.35; margin-bottom: 1px; }
 .detail-wrap.side .detail-head > .badge { align-self: flex-start; }
-.detail-wrap.side .detail-stat { display: flex; flex: none; justify-content: space-between; gap: 8px; }
+.detail-wrap.side .detail-stat {
+  display: flex; flex: none; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; white-space: normal;
+}
+.detail-wrap.side .detail-stat strong { margin-left: 0; }
 .detail-wrap.side .detail-tools { margin: 4px 0 0; align-self: flex-start; overflow: visible; }
 .detail-name { font-size: 14px; font-weight: 650; color: var(--text-primary); }
 .detail-stat strong { margin-left: 4px; color: var(--text-primary); font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 600; }

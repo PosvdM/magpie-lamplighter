@@ -2663,6 +2663,7 @@
   // hovering. The chart_view the page keeps is chartView.
   var chartGeom = null;
   var hoverSource = "";
+  var touchReading = null;
   var hoverListeners = [];
   // The row in the detail chart and its readings (readingsOf); hovering
   // either chart snaps to them (snapTime).
@@ -3536,7 +3537,10 @@
     if (hoverSource === "detail") {
       var rect = box.getBoundingClientRect(), h = tip.offsetHeight;
       if (left < 0) top = rect.top >= h ? -h : rect.height;
-      top = Math.max(0, Math.min(window.innerHeight - h, rect.top + top)) - rect.top;
+      // During a redraw the plot may have scrolled out of view. Keep its
+      // tooltip with it instead of floating over another section.
+      var visible = Math.max(0, Math.min(window.innerHeight - h, rect.top + top));
+      top = Math.max(-h, Math.min(rect.height, visible - rect.top));
     }
     tip.style.top = top + "px";
   }
@@ -4511,9 +4515,11 @@
   function hoverAt(e, root, rowId, source) {
     var rect = root.getBoundingClientRect();
     var t = chartGeom.t((e.clientX - rect.left) / rect.width * chartGeom.width);
-    if (t < chartGeom.from || t > chartGeom.to) { setHover(null); return; }
+    var touch = source === "detail" && e.pointerType === "touch";
+    if (touch) t = Math.max(chartGeom.from, Math.min(chartGeom.to, t));
+    else if (t < chartGeom.from || t > chartGeom.to) { setHover(null); return; }
     hoverSource = source;
-    setHover(snapTime(t), rowId);
+    setHover(snapTime(t), rowId, touch);
   }
 
   // The nearest reading of the detail row (readingsOf), so the crosshair
@@ -4563,7 +4569,8 @@
     return end - start;
   }
 
-  function setHover(t, rowId) {
+  function setHover(t, rowId, touch) {
+    touchReading = touch ? { t: t, row: rowId, window: historyWindow, range: historyRange } : null;
     hoverListeners.forEach(function (fn) { fn(t, rowId); });
   }
 
@@ -4625,6 +4632,8 @@
     overview.classList.toggle("loading", historyLoading !== "" && historyLoading !== historyKey(historyWindow, historyRange));
     clear(overview); clear(head); clear(detail);
     clear($("chart-table"));
+    var reading = touchReading;
+    touchReading = null;
     hoverListeners = [];
     snapPoints = [];
     snapRow = null;
@@ -4646,6 +4655,13 @@
     renderDetail(selected, head, detail);
     placeDetailHead($("chart-detail-wrap"), head, detail, chartGeom);
     renderChartTable(rows);
+    // A touch reading can outlive its SVG. Rebuild it from the new data
+    // at the same time, never from the old tooltip or its pixel position.
+    if (reading && reading.row === selected.id && reading.window === historyWindow && reading.range === historyRange &&
+        reading.t >= chartGeom.from && reading.t <= chartGeom.to) {
+      hoverSource = "detail";
+      setHover(reading.t, reading.row, true);
+    }
   }
 
   // The buttons are rebuilt only when the window or the language changes;

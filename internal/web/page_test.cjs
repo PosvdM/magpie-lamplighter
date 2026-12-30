@@ -4706,7 +4706,7 @@ function hiddenChartContext() {
     series({ group: "antigravity:5:cg", label: "Claude / GPT#b2", source_label: "Claude / GPT", auth_index: "5" }, 20),
   ] };
   const state = pageStateContext({ filters: true, expanded: true }, {
-    status, history, chartSelected: "", hoverListeners: [], snapPoints: [], historyLoading: "", historyFailed: "",
+    status, history, chartSelected: "", touchReading: null, hoverListeners: [], snapPoints: [], historyLoading: "", historyFailed: "",
     historyWindow: "5h", historyRange: "6h", RESET_JUMP: 5, SENSITIVE: "account-sensitive", historyCache: {},
     gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], fitName: (name) => name,
     providerTitle: (id) => ({ antigravity: "Antigravity" })[id] || id, providerList: () => [{ id: "antigravity", title: "Antigravity" }],
@@ -4866,6 +4866,40 @@ test("touch keeps the detail reading on release but cancels it on vertical scrol
   hit.on.pointermove({ pointerType: "mouse", clientX: 140 });
   root.on.pointerleave({ pointerType: "mouse" });
   assert.equal(shown, null);
+});
+
+test("a touch reading stays on the axis and follows redraws only for the same row, window, range and time", () => {
+  const { ctx, draw } = hiddenChartContext();
+  for (const name of ["hoverAt", "setHover"]) {
+    vm.runInContext(source.match(new RegExp("  function " + name + "\\([^]*?\\n  }"))[0], ctx);
+  }
+  const root = { getBoundingClientRect: () => ({ left: 0, width: 500 }) };
+  ctx.geometry = () => ({ width: 500, from: 100, to: 500, t: x => x + 50, x: t => t - 50 });
+  ctx.snapTime = t => t;
+  draw();
+  const move = (x, pointerType = "touch") => ctx.hoverAt({ clientX: x, pointerType }, root, ctx.chartSelected, "detail");
+  // A captured touch may move into either margin. A mouse leaves the plot.
+  ctx.hoverListeners = [];
+  move(48);
+  assert.equal(ctx.touchReading.t, 100);
+  move(476);
+  assert.equal(ctx.touchReading.t, 500);
+  move(476, "mouse");
+  assert.equal(ctx.touchReading, null);
+  move(200);
+  const saved = ctx.touchReading;
+  assert.equal(saved.t, 250);
+  // Record redraws without running the DOM tooltip code.
+  const calls = [];
+  ctx.setHover = (...args) => calls.push(args);
+  draw();
+  assert.deepEqual(calls, [[250, ctx.chartSelected, true]]);
+  for (const change of [{ row: "other" }, { window: "7d" }, { range: "1h" }, { t: 99 }, { t: 501 }]) {
+    ctx.touchReading = { ...saved, ...change };
+    draw();
+    assert.equal(ctx.touchReading, null);
+  }
+  assert.equal(calls.length, 1);
 });
 
 test("overview names line up after the triangle, and the triangle expands its total in one click", () => {
