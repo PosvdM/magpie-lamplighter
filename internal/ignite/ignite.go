@@ -748,9 +748,11 @@ func Classify(err error) Kind {
 }
 
 // ModelRejected reports whether the provider refused the model itself, with
-// HTTP 400 or 404. Magpie lists a model for every account of a provider, so a
-// listed model can still be refused by one account. Authentication errors and
-// rate limits concern the account and are not model rejections.
+// HTTP 400 or 404, or with a 403 that says it is disabled in the account
+// (failure.ModelDisabled). Magpie lists a model for every account of a
+// provider, so a listed model can still be refused by one account.
+// Authentication errors and rate limits concern the account and are not
+// model rejections.
 func ModelRejected(err error) bool {
 	if Classify(err) != Hard || errors.Is(err, ErrNotConfirmed) || errors.Is(err, ErrNoModel) {
 		return false
@@ -758,6 +760,9 @@ func ModelRejected(err error) bool {
 	// A disabled account refuses every model, sometimes with HTTP 400.
 	if failure.Diagnose(err).Reason == failure.ReasonSuspended {
 		return false
+	}
+	if failure.ModelDisabled(err) {
+		return true
 	}
 	if status := host.StatusOf(err); status != 0 {
 		return status == 400 || status == 404

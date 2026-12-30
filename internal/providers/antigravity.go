@@ -33,6 +33,7 @@ var antigravity = &Provider{
 			return chatBody(model, map[string]any{"temperature": 0, "reasoning_effort": "none"})
 		},
 		Candidates: antigravityCandidates,
+		InGroup:    antigravityInGroup,
 		Hint:       Text{Zh: "最新的 Flash", En: "latest Flash"},
 		// The settings show the Gemini model, which matches "latest Flash".
 		HintGroup: "Gemini",
@@ -104,6 +105,18 @@ func WindowKind(id string) string {
 	return ""
 }
 
+// antigravityInGroup reports whether a request for model counts against the
+// quota group: Google counts the Gemini models in one pool, and the Claude
+// and GPT models in the other. A model of neither family is in no group.
+func antigravityInGroup(groupLabel, model string) bool {
+	group, model := strings.ToLower(groupLabel), strings.ToLower(model)
+	if strings.Contains(model, "gemini") {
+		return strings.Contains(group, "gemini")
+	}
+	return (strings.Contains(model, "claude") || strings.Contains(model, "gpt")) &&
+		(strings.Contains(group, "claude") || strings.Contains(group, "gpt"))
+}
+
 // antigravityCandidates orders the models of one quota group: Flash first
 // for Gemini; Haiku, Sonnet, Opus and GPT-OSS for Claude / GPT.
 func antigravityCandidates(groupLabel string, available []string) []string {
@@ -111,21 +124,18 @@ func antigravityCandidates(groupLabel string, available []string) []string {
 	group := strings.ToLower(groupLabel)
 	var candidates []string
 	for _, model := range available {
-		if !strings.Contains(strings.ToLower(model), "image") {
+		if antigravityInGroup(groupLabel, model) && !strings.Contains(strings.ToLower(model), "image") {
 			candidates = append(candidates, model)
 		}
 	}
 	var out []string
 	if strings.Contains(group, "gemini") {
-		gemini := models.Newest(candidates, func(m string) bool { return strings.Contains(m, "gemini") })
-		out = append(out, models.Newest(gemini, func(m string) bool { return strings.Contains(m, "flash") })...)
-		out = append(out, models.Newest(gemini, func(m string) bool { return !strings.Contains(m, "pro") })...)
-		out = append(out, models.Newest(gemini, func(m string) bool { return strings.Contains(m, "pro") })...)
+		out = append(out, models.Newest(candidates, func(m string) bool { return strings.Contains(m, "flash") })...)
+		out = append(out, models.Newest(candidates, func(m string) bool { return !strings.Contains(m, "pro") })...)
+		out = append(out, models.Newest(candidates, func(m string) bool { return strings.Contains(m, "pro") })...)
 	}
 	if strings.Contains(group, "claude") || strings.Contains(group, "gpt") {
-		scoped := models.Newest(candidates, func(m string) bool {
-			return strings.Contains(m, "claude") || strings.Contains(m, "gpt")
-		})
+		scoped := models.Newest(candidates, func(string) bool { return true })
 		out = append(out, models.InOrder(scoped,
 			func(m string) bool { return strings.Contains(m, "haiku") && noThinking(m) },
 			func(m string) bool { return strings.Contains(m, "sonnet") && noThinking(m) },

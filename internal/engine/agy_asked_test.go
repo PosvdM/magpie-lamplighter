@@ -1581,3 +1581,31 @@ func TestAgyPlaceholderHasNoResetReminder(t *testing.T) {
 		})
 	}
 }
+
+func TestAgyReenabledReusesFreshCardWithoutRefresh(t *testing.T) {
+	c := &clock{t: round3At(13, 0, 0, 0)}
+	ctx := context.Background()
+	h, e := agyHost(t, c)
+	setKept(h, agyCard(c.t, 66))
+	e.pollKept(ctx)
+	cfg := e.config()
+	p := cfg.Provider("antigravity")
+	p.Monitor = false
+	cfg.Providers["antigravity"] = p
+	e.Configure(cfg, nil)
+	c.add(time.Minute)
+	setKept(h, agyCard(c.t, 54))
+	e.pollKept(ctx)
+	if !e.keptAt["4"].Before(c.t) {
+		t.Fatal("read advanced while disabled")
+	}
+	e.poll(ctx, cfg, c.t, "", false)
+	if !e.keptAt["4"].IsZero() {
+		t.Fatal("removed account kept the card watermark")
+	}
+	monitorAgy(e)
+	e.poll(ctx, e.config(), c.t, "", false)
+	if got := statusWindow(e, "4", "gemini-5h").Remaining; got != 54 || len(h.refreshed) > 0 {
+		t.Fatalf("remaining=%v, refreshed=%v", got, h.refreshed)
+	}
+}

@@ -25,14 +25,25 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
 )
 
-const maxResponseBytes = 4 << 20
+const (
+	maxResponseBytes = 4 << 20
+	// maxTransports bounds the transports kept for reuse.
+	maxTransports = 32
+)
 
 // Egress implements quota.Doer.
 type Egress struct {
 	Timeout time.Duration
 
 	mu         sync.Mutex
-	transports map[string]*http.Transport
+	transports map[string]*cachedTransport // by the key of parseProxy
+	uses       uint64                      // calls of transport, the clock of cachedTransport.used
+}
+
+// cachedTransport is a transport and when it was last used.
+type cachedTransport struct {
+	*http.Transport
+	used uint64
 }
 
 // SetTimeout sets the timeout of the requests sent after it returns.
@@ -82,35 +93,73 @@ func (e *Egress) Do(ctx context.Context, proxyURL string, req quota.Request) (qu
 	return quota.Response{Status: resp.StatusCode, Header: resp.Header, Body: body}, nil
 }
 
+// transport returns the transport of proxyURL, shared by the spellings of
+// the same address (parseProxy). It keeps the maxTransports used last; a
+// request in progress on a dropped one runs to its end.
 func (e *Egress) transport(proxyURL string) (*http.Transport, error) {
+	key, proxy, err := parseProxy(proxyURL)
+	if err != nil {
+		return nil, err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if transport, ok := e.transports[proxyURL]; ok {
-		return transport, nil
+	e.uses++
+	if cached, ok := e.transports[key]; ok {
+		cached.used = e.uses
+		return cached.Transport, nil
+	}
+	if len(e.transports) >= maxTransports {
+		oldest := ""
+		for k, cached := range e.transports {
+			if first, ok := e.transports[oldest]; !ok || cached.used < first.used {
+				oldest = k
+			}
+		}
+		e.transports[oldest].CloseIdleConnections()
+		delete(e.transports, oldest)
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = proxy
+	if e.transports == nil {
+		e.transports = make(map[string]*cachedTransport)
+	}
+	e.transports[key] = &cachedTransport{Transport: transport, used: e.uses}
+	return transport, nil
+}
+
+// parseProxy returns the cache key of proxyURL and the proxy function of
+// its transport. In the key of an address only the scheme and the ASCII
+// letters of the host name are in lower case: the user name, password,
+// path and query, and the zone of an IPv6 address, may be case-sensitive,
+// and lower-casing other letters can turn one host name into another.
+func parseProxy(proxyURL string) (key string, proxy func(*http.Request) (*url.URL, error), err error) {
 	switch strings.ToLower(proxyURL) {
 	case "":
-		transport.Proxy = http.ProxyFromEnvironment
+		return "", http.ProxyFromEnvironment, nil
 	case "direct", "none":
-		transport.Proxy = nil
+		return "direct", nil, nil
+	}
+	parsed, err := url.Parse(proxyURL) // puts the scheme in lower case
+	if err != nil || parsed.Host == "" {
+		return "", nil, fmt.Errorf("代理地址无效，已跳过请求: %s", Redact(proxyURL))
+	}
+	switch parsed.Scheme {
+	case "http", "https", "socks5", "socks5h":
 	default:
-		parsed, err := url.Parse(proxyURL)
-		if err != nil || parsed.Host == "" {
-			return nil, fmt.Errorf("代理地址无效，已跳过请求: %s", Redact(proxyURL))
-		}
-		switch parsed.Scheme {
-		case "http", "https", "socks5", "socks5h":
-		default:
-			return nil, fmt.Errorf("代理地址无效，已跳过请求: %s", Redact(proxyURL))
-		}
-		transport.Proxy = http.ProxyURL(parsed)
+		return "", nil, fmt.Errorf("代理地址无效，已跳过请求: %s", Redact(proxyURL))
 	}
-	if e.transports == nil {
-		e.transports = make(map[string]*http.Transport)
+	normal := *parsed
+	host, zone, hasZone := strings.Cut(parsed.Host, "%")
+	normal.Host = strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, host)
+	if hasZone {
+		normal.Host += "%" + zone
 	}
-	e.transports[proxyURL] = transport
-	return transport, nil
+	return normal.String(), http.ProxyURL(parsed), nil
 }
 
 // ErrRedirectAway is the error of SameHostRedirect for a redirect to

@@ -87,7 +87,9 @@
 | `ignite` | 是否自动点火；`codex` 和 `claude` 默认开启，`antigravity` 默认关闭 |
 | `model` | 指定点火模型，留空时自动选择；必须出现在 Magpie 中该服务的模型列表中，可以写模型名或带服务前缀的完整 ID，例如 `agy-cli/gemini-3-flash` |
 | `groups` | 仅 Antigravity：允许点火的额度组，默认 `["Gemini"]`；空数组 `[]` 表示一个都不点，省略时使用默认值 |
-| `models` | 仅 Antigravity：按额度组指定模型，例如 `{"Gemini": "gemini-3-flash"}` |
+| `models` | 仅 Antigravity：按额度组指定模型，例如 `{"Gemini": "gemini-3-flash"}`，优先于 `model` |
+
+Antigravity 的 `model` 作用于所有未在 `models` 中单独指定模型的额度组。模型必须属于目标额度组，即使 Magpie 暂时无法列出模型也一样。若同时启用 Gemini 和 Claude / GPT 两组，建议留空 `model`，按需在 `models` 中分组指定。
 
 ## 重置信号转发
 
@@ -128,6 +130,8 @@
 | `success_json` | 空 | 成功条件：JSON 响应中这些顶层字段必须等于给定的值，例如 `{"code": 0}`；为空时只要求 HTTP 状态码为 2xx |
 
 占位符按所在位置自动转义：地址中做 URL 编码；JSON 请求体中做 JSON 字符串转义，所以要写在引号里；表单请求体中做表单编码；请求头中把换行换成空格。没有设置 `Content-Type` 请求头时，请求体是 JSON（占位符写在引号里）就按 JSON 发送，否则按纯文本发送。
+
+自定义请求体只有在内容为 JSON 对象或数组且按 JSON 类型发送时，测试结果和错误信息才显示脱敏后的响应片段。表单和纯文本可能包含服务端原样返回的密钥，因此不显示响应正文。`success_json` 仍然生效。
 
 不写 `body` 时发送的 JSON：
 

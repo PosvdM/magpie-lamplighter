@@ -185,8 +185,8 @@ func TestPublicPatchMovesListener(t *testing.T) {
 }
 
 // The page of the public listener may be framed only by itself; the
-// internal listener's page has no such rule, as Magpie frames it.
-func TestOnlyThePublicPageRefusesForeignFrames(t *testing.T) {
+// internal listener also accepts Magpie's desktop windows.
+func TestFrameAncestorsOfEachListener(t *testing.T) {
 	s, _ := newServer(t)
 	addr := freeAddr(t)
 	patch := fmt.Sprintf(`{"public_listen":%q,"web_enabled":true,"admin_key":"k"}`, addr)
@@ -205,7 +205,7 @@ func TestOnlyThePublicPageRefusesForeignFrames(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Host = "127.0.0.1:8317"
 	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Header().Get("Content-Security-Policy") != "" || rec.Header().Get("X-Frame-Options") != "" {
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Security-Policy") != "frame-ancestors 'self' wails://localhost http://wails.localhost" || rec.Header().Get("X-Frame-Options") != "" {
 		t.Fatalf("internal page: %d, %v", rec.Code, rec.Header())
 	}
 }

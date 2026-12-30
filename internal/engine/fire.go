@@ -304,6 +304,10 @@ func (e *Engine) notePlaceholderLocked(group *GroupView) {
 func (e *Engine) collectTargets(cfg config.Config) []target {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.collectTargetsLocked(cfg)
+}
+
+func (e *Engine) collectTargetsLocked(cfg config.Config) []target {
 	var out []target
 	for _, group := range e.groups {
 		if t, ok := e.targetLocked(cfg, group); ok {
@@ -402,11 +406,8 @@ func (e *Engine) nextDue(cfg config.Config) time.Time {
 	return next
 }
 
-// refreshTargets rebuilds the ignition status shown on the page. The
-// placeholders of agy (notePlaceholderLocked) are judged first, against
-// the last success as it stands, as one just recorded: the targets
-// collected after them, with their reset and next due, then agree with
-// the windows of the same status.
+// refreshTargets 在主循环中记录点火计划，只发布调度状态的副本。窗口随每次
+// 读取更新，展示用的时间由 targetViewsLocked 按状态快照中的窗口计算。
 func (e *Engine) refreshTargets(cfg config.Config) {
 	if e.state == nil {
 		return
@@ -422,9 +423,29 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 	e.mu.Unlock()
 	targets := e.collectTargets(cfg)
 	e.clearUnloadedPlans()
-	views := make([]TargetView, 0, len(targets))
+	states := make(map[string]store.TargetState, len(targets))
 	for _, t := range targets {
 		ts := e.state.Target(t.group.Key)
+		if _, blocked := exhaustedWindow(t.group, now); !blocked && cfg.Ignition.Enabled && !e.credentialBlocked(t.cred.AuthIndex) && t.held == "" {
+			e.dueAt(schedule, t, ts, now)
+		}
+		states[t.group.Key] = *ts
+	}
+	e.mu.Lock()
+	e.targets = states
+	e.mu.Unlock()
+}
+
+// 调用方持有 mu。Plan 只修改局部副本，读取状态不改变实际点火计划。
+func (e *Engine) targetViewsLocked(cfg config.Config, now time.Time) []TargetView {
+	schedule := e.schedule(cfg)
+	views := make([]TargetView, 0, len(e.targets))
+	for _, t := range e.collectTargetsLocked(cfg) {
+		state, ok := e.targets[t.group.Key]
+		if !ok {
+			continue
+		}
+		ts := &state
 		view := TargetView{
 			Key:                 t.group.Key,
 			Label:               t.group.Label,
@@ -456,8 +477,8 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 		if w, blocked := exhaustedWindow(t.group, now); blocked {
 			view.BlockedWindow = quota.ShortLabel(w.Label)
 			view.BlockedUntil = w.Reset
-		} else if cfg.Ignition.Enabled && !e.credentialBlocked(t.cred.AuthIndex) && t.held == "" {
-			view.NextDue = e.dueAt(schedule, t, ts, now)
+		} else if cfg.Ignition.Enabled && !e.credProblems[t.cred.AuthIndex].blocked && t.held == "" {
+			view.NextDue, _ = schedule.Plan(ts, t.reset, t.usedUp, now)
 			// The slot skipped may be closed already (ClosedSlotEpoch),
 			// which must not hide why.
 			open := *ts
@@ -469,9 +490,7 @@ func (e *Engine) refreshTargets(cfg config.Config) {
 		}
 		views = append(views, view)
 	}
-	e.mu.Lock()
-	e.targets = views
-	e.mu.Unlock()
+	return views
 }
 
 func epochTime(epoch float64) time.Time {
@@ -693,13 +712,17 @@ func modelsFor(available []string, owns func(provider string) bool) gatewayModel
 // credModels returns the models of the Magpie provider of cred. A request
 // pinned to an account can only use its own provider's models.
 func credModels(available []string, cred *Cred) gatewayModels {
-	return modelsFor(available, func(provider string) bool {
-		if cred.HostProvider != "" {
-			return strings.EqualFold(provider, cred.HostProvider)
-		}
-		p := providers.Lookup(provider)
-		return p != nil && p.ID == cred.Provider
-	})
+	return modelsFor(available, func(provider string) bool { return ownsModels(cred, provider) })
+}
+
+// ownsModels reports whether provider, the first part of a gateway model
+// id, is the Magpie provider of cred.
+func ownsModels(cred *Cred, provider string) bool {
+	if cred.HostProvider != "" {
+		return strings.EqualFold(provider, cred.HostProvider)
+	}
+	p := providers.Lookup(provider)
+	return p != nil && p.ID == cred.Provider
 }
 
 // id returns the gateway id of a model name.
@@ -714,7 +737,7 @@ func (m gatewayModels) id(name string) string {
 // value written as "<provider>/<model>" loses its provider part when it is
 // cred's provider.
 func overrideName(override string, cred *Cred) string {
-	if provider, rest, ok := strings.Cut(override, "/"); ok && cred.HostProvider != "" && strings.EqualFold(provider, cred.HostProvider) {
+	if provider, rest, ok := strings.Cut(override, "/"); ok && ownsModels(cred, provider) {
 		return rest
 	}
 	return override
@@ -727,6 +750,16 @@ func overrideID(override string, cred *Cred) string {
 		return override
 	}
 	return cred.HostProvider + "/" + override
+}
+
+// checkUnlisted checks a model that is sent without a model list: it must
+// be of cred's provider and count against the quota group.
+func checkUnlisted(spec *providers.Provider, group, model string, cred *Cred) error {
+	name := overrideName(model, cred)
+	if provider, _, ok := strings.Cut(model, "/"); ok && name == model {
+		return fmt.Errorf("点火模型 %s 属于 %s，不能用于该账号", model, provider)
+	}
+	return providers.CheckGroup(spec, group, name)
 }
 
 // igniteTarget sends the ignition request, confirms it and records the
@@ -969,6 +1002,11 @@ var errModelList = errors.New("读取模型列表失败")
 // is refused. An account not confirmed before a later candidate returns
 // an error that names that candidate, as the ones before it went out.
 //
+// Without a model list, the configured model or the last working one is
+// sent. Either must be of the account's provider and of the target's quota
+// group (checkUnlisted): a configured model that is not returns ErrNoModel,
+// as with a list, and such a last working model is not used.
+//
 // A model list that fails because the engine stops or ctx ends returns
 // context.Canceled.
 func (e *Engine) execute(ctx context.Context, cfg config.Config, t target, manual bool) (string, sentResponse, error) {
@@ -987,8 +1025,11 @@ func (e *Engine) execute(ctx context.Context, cfg config.Config, t target, manua
 	var candidates []string
 	switch {
 	case err != nil && override != "":
+		if err := checkUnlisted(spec, t.group.SourceLabel, override, t.cred); err != nil {
+			return "", empty, fmt.Errorf("%w: %v", ignite.ErrNoModel, err)
+		}
 		candidates = []string{overrideID(override, t.cred)}
-	case err != nil && ts.LastModel != "":
+	case err != nil && ts.LastModel != "" && checkUnlisted(spec, t.group.SourceLabel, ts.LastModel, t.cred) == nil:
 		// Keep igniting with the last working model while the list is unavailable.
 		candidates = []string{ts.LastModel}
 	case err != nil:

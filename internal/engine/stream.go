@@ -213,7 +213,8 @@ func (e *Engine) executeStream(ctx context.Context, t target, req host.ModelRequ
 	// provider, and its outcome counts even when a withdrawal or a stop came
 	// at the same moment. The host no longer ends the request on reqCtx.
 	answered := opened.StatusCode != 0 || host.StatusOf(err) != 0
-	if admitted != nil && !admitted() && !answered {
+	withdrawn := admitted != nil && !admitted()
+	if withdrawn && !answered {
 		if err == nil && opened.ID != "" {
 			_ = e.host.CloseModelStream(opened.ID)
 		}
@@ -300,6 +301,11 @@ func (e *Engine) executeStream(ctx context.Context, t target, req host.ModelRequ
 			}
 			if ctx.Err() != nil || e.stopping() {
 				return finish("canceled", context.Canceled)
+			}
+			// 撤销恰好赶上 2xx 响应头时，宿主可能已取消读取正文。
+			// 仍能读完的响应和明确的上游拒绝照常处理。
+			if withdrawn && errors.Is(readErr, context.Canceled) {
+				return finish("withdrawn", errIgnitionWithdrawn)
 			}
 			return finish("read_error", errors.New("ignition stream read failed"))
 		}

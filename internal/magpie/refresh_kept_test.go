@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -428,5 +429,50 @@ func TestRefreshKeptSkipsAFreshCardWhenAsked(t *testing.T) {
 				t.Fatalf("the next refresh: found=%v err=%v", found, err)
 			}
 		})
+	}
+}
+
+func TestRefreshCanceledWhenReservingDoesNotStartGap(t *testing.T) {
+	const pin = "claude/0f0e0d0c0b0a0908"
+	for _, save := range []bool{false, true} {
+		_, h := newGateway(t, map[string]string{"GET /v1/magpie/accounts": claudeOn, "GET /v1/magpie/quotas": cardsBefore, "POST /v1/magpie/quotas/refresh": cardsAfter})
+		ctx, cancel := context.WithCancel(context.Background())
+		if save {
+			ctx = host.WithBeforeSend(ctx, func() error { return nil })
+		}
+		// 在最后一次登记刷新时间时取消，此时还没有发出 POST。
+		calls := 0
+		now = func() time.Time {
+			calls++
+			if (!save && calls == 2) || (save && calls == 3) {
+				cancel()
+			}
+			return time.Now()
+		}
+		_, _, err := h.RefreshKept(ctx, pin)
+		now = time.Now
+		cancel()
+		if !errors.Is(err, host.ErrRefreshUnsent) || !errors.Is(err, context.Canceled) {
+			t.Errorf("save=%t: %v", save, err)
+		}
+		if _, found, err := h.RefreshKept(context.Background(), pin); err != nil || !found {
+			t.Errorf("save=%t: next refresh found=%v err=%v", save, found, err)
+		}
+	}
+}
+
+func TestRefreshCanceledBeforeConnectionReleasesGap(t *testing.T) {
+	const pin = "claude/0f0e0d0c0b0a0908"
+	_, h := newGateway(t, map[string]string{"GET /v1/magpie/accounts": claudeOn, "GET /v1/magpie/quotas": cardsBefore, "POST /v1/magpie/quotas/refresh": cardsAfter})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx = host.WithBeforeSend(ctx, func() error {
+		restore := WatchGatewayDials(func(context.Context, string, string) (net.Conn, error) { cancel(); return nil, context.Canceled })
+		t.Cleanup(restore)
+		return nil
+	})
+	_, _, err := h.RefreshKept(ctx, pin)
+	if !errors.Is(err, host.ErrRefreshUnsent) || !h.refreshed[pin].IsZero() {
+		t.Fatalf("err=%v, last=%v", err, h.refreshed[pin])
 	}
 }

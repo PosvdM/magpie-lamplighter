@@ -177,16 +177,19 @@ func (s *Server) Handler() http.Handler { return s.handler }
 
 // routes returns the routes of both listeners, serving page at /. The
 // page of the public listener (public) may be framed only by its own
-// origin; that of the internal listener has no such rule, as Magpie's
-// management page frames it.
+// origin. The internal listener also accepts Magpie's desktop origins
+// (internal/gui/pageframed.go in Magpie). The sandbox alone does not
+// prove the parent receiving screenshots is Magpie.
 func (s *Server) routes(page []byte, public bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if public {
-			w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+		ancestors := "frame-ancestors 'self'"
+		if !public {
+			ancestors += " wails://localhost http://wails.localhost"
 		}
+		w.Header().Set("Content-Security-Policy", ancestors)
 		w.Write(page)
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
@@ -347,10 +350,24 @@ func (s *Server) action(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.status()})
 }
 
+// renewWriteDeadline gives the request the listener's full WriteTimeout
+// from now on. net/http counts it from the end of the request header, so a
+// body that arrives slowly would leave less than the 3 minutes an action
+// may wait for the background loop (engine.commandTimeout).
+func renewWriteDeadline(w http.ResponseWriter, r *http.Request) {
+	server, ok := r.Context().Value(http.ServerContextKey).(*http.Server)
+	if ok && server.WriteTimeout > 0 {
+		// On an error the deadline set by net/http stays.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(server.WriteTimeout))
+	}
+}
+
 // readJSON decodes an optional JSON body into out. An empty body leaves out
-// as it is.
+// as it is. The write timeout starts again once the body is read
+// (renewWriteDeadline).
 func readJSON(w http.ResponseWriter, r *http.Request, out any) bool {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	renewWriteDeadline(w, r)
 	if err == nil && len(raw) > maxBody {
 		err = fmt.Errorf("请求体超过 %d 字节", maxBody)
 	}

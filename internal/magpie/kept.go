@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/host"
@@ -890,20 +892,28 @@ func (h *Host) RefreshKept(caller context.Context, pin string) (_ host.KeptQuota
 			h.unsend(a.Pin, last)
 			return host.KeptQuota{}, false, err
 		}
-		if caller.Err() != nil {
-			h.unsend(a.Pin, last)
-			return host.KeptQuota{}, false, fmt.Errorf("%s: %w", route, ended(caller))
-		}
 		h.markSent(a.Pin)
+	}
+	if caller.Err() != nil {
+		h.unsend(a.Pin, last)
+		return host.KeptQuota{}, false, fmt.Errorf("%s: %w", route, ended(caller))
 	}
 	sent = true
 	ctx, cancel := context.WithTimeout(caller, refreshTimeout)
 	defer cancel()
+	// 等待连接期间也可能被取消。标准 Transport 取得连接后才可能发送 POST；
+	// 取得连接之后即使没有收到响应，也不能排除 Magpie 已经开始刷新。
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
 	query := url.Values{"provider": {a.Provider}, "user": {a.User}}
 	var resp struct {
 		Data *[]json.RawMessage `json:"data"`
 	}
 	if err := h.gatewayJSON(ctx, http.MethodPost, refreshPath+"?"+query.Encode(), &resp); err != nil {
+		if gatewayClient.Transport == gatewayTransport && ctx.Err() != nil && !connected.Load() {
+			h.unsend(a.Pin, last)
+			sent = false
+		}
 		return host.KeptQuota{}, false, refreshError(caller, route, err)
 	}
 	if resp.Data == nil {
