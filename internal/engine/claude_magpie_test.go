@@ -136,15 +136,10 @@ func TestClaudeWindowRenewsAfterItsReset(t *testing.T) {
 // whose kept reading Magpie no longer updates.
 func TestRenewedClaudeWindowIsIgnited(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, shanghai)}
-	h := claudeIgnitionHost(c, nil)
-	h.keptOnly = true
 	read := c.t.Add(-4 * time.Hour)
-	h.kept = []host.KeptQuota{claudeCard("3", read, c.t.Add(-time.Minute), 10)}
-	e, _ := newTestEngine(t, h, c)
+	e, h, _ := newKeptClaudeEngine(t, c, claudeCard("3", read, c.t.Add(-time.Minute), 10))
 	ctx := context.Background()
 	cfg := e.config()
-	cfg.Providers["codex"] = config.Provider{Monitor: true}
-	e.Configure(cfg, nil)
 	e.poll(ctx, cfg, c.t, "", false)
 	if w := statusWindow(e, "3", quota.WindowFiveHour); w.Remaining != 100 || !w.Reset.IsZero() {
 		t.Fatalf("window %+v", w)

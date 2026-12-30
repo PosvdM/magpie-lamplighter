@@ -294,7 +294,12 @@ func TestStorePatchesTopLevelKeys(t *testing.T) {
 	if err != nil || cfg.BarkURL != "https://b/k" {
 		t.Fatalf("reopened %+v %v", cfg, err)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+	want := os.FileMode(0o600)
+	if runtime.GOOS == "windows" {
+		// Stat reports 0666 for a writable file on Windows, not its ACL.
+		want = 0o666
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
 		t.Fatalf("config file mode %v %v", info, err)
 	}
 }
