@@ -397,20 +397,17 @@ test("account cards put the plan by the identity and keep footer actions out of 
   // Masked cards omit tooltips that would reveal account titles or emails.
   ctx.masked = true;
   ctx.renderAccounts();
-  cards.children.forEach((card) => {
+  cards.children.forEach((card, i) => {
     const heading = card.children[0];
     assert.equal(heading.children[0].children[0].attrs.title, null);
     assert.equal(heading.children[1].attrs.title, null);
+    if (!i) assert.equal(heading.children[2].textContent, "Pro");
   });
-  const i18n = vm.createContext({});
-  vm.runInContext(pageVar("I18N"), i18n);
-  assert.equal(vm.runInContext("I18N.zh.plan", i18n), undefined);
-  assert.equal(vm.runInContext("I18N.en.plan", i18n), undefined);
+  // All card widths keep the email on its own second row with single-line ellipsis.
   const css = fs.readFileSync(path.join(__dirname, "page.css"), "utf8");
-  assert.match(css, /\.account-head \{[^}]*flex-wrap: nowrap;/);
-  assert.match(css, /\.account-email \{[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
-  assert.match(css, /\.account-plan \{[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
-  assert.match(css, /@container \(max-width: 292px\) \{[^}]*\.account-head \{ flex-wrap: wrap; \}/);
+  assert.match(css, /\.account-email \{[^}]*grid-row: 2;[^}]*grid-column: 1 \/ -1;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
+  const narrow = css.match(/@container \(max-width: 292px\) \{([^}]*\{[^}]*\}[^}]*)\}/);
+  assert.ok(narrow && !/\.account-(head|email|plan)|\.type-badge/.test(narrow[1]));
   assert.match(source, /copy.querySelectorAll\("\.no-snapshot,/);
 });
 
