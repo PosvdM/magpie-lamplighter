@@ -347,7 +347,7 @@ test("an older confirmation cannot replace a more recent save's progress", () =>
   assert.equal(heading.textContent, "B waiting");
 });
 
-test("account cards keep only identity in the heading and place actions after the footer plan", () => {
+test("account cards put the plan by the identity and keep footer actions out of screenshots", () => {
   const cards = saveNode("DIV");
   const element = (tag, attrs = {}, children = []) => {
     const node = saveNode(tag.toUpperCase(), attrs);
@@ -373,16 +373,17 @@ test("account cards keep only identity in the heading and place actions after th
   assert.equal(cards.children.length, 2);
   cards.children.forEach((card, i) => {
     const heading = card.children[0], footer = card.children.at(-1);
-    assert.equal(heading.children.length, 2);
+    assert.equal(heading.children.length, i ? 2 : 3);
+    if (!i) assert.equal(heading.children[2].textContent, "plan: Pro");
     assert.ok(heading.children.every(node => node.tagName === "SPAN"));
     assert.match(heading.children[0].attrs.class, /type-badge/);
     assert.match(heading.children[1].attrs.class, /account-email account-sensitive/);
     assert.match(heading.children[0].children.at(-1).attrs.class, /account-weight/);
-    assert.equal(footer.attrs.class, "account-head cell-note");
-    assert.equal(footer.children[0].textContent, i ? "" : "plan: Pro");
-    assert.equal(footer.children[1].textContent, "refresh");
-    assert.equal(footer.children[2].attrs["aria-label"], "snapshot_card");
-    footer.children.slice(1).forEach(button => {
+    const tools = footer.children[0];
+    assert.match(tools.attrs.class, /account-tools no-snapshot/);
+    assert.equal(tools.children[0].textContent, "refresh");
+    assert.equal(tools.children[1].attrs["aria-label"], "snapshot_card");
+    tools.children.forEach(button => {
       assert.equal(button.tagName, "BUTTON");
       assert.match(button.attrs.class, /no-snapshot/);
     });
@@ -464,9 +465,10 @@ test("an account whose usage Magpie withholds says so on its card, keeps its pla
   const blocks = withheld.children.filter(node => node.attrs.class === "quota-group");
   assert.deepEqual(blocks.map(block => block.children.map(node => node.textContent)), [["usage_withheld", "usage_withheld_note"]]);
   assert.equal(withheld.children.filter(node => node.attrs.class === "error-text").length, 0);
-  const footer = withheld.children.at(-1);
-  assert.deepEqual(footer.children.map(node => node.textContent || node.attrs["aria-label"]), ["plan: Pro", "snapshot_card"]);
-  assert.deepEqual(codex.children.at(-1).children.map(node => node.textContent || node.attrs["aria-label"] || ""), ["", "refresh", "snapshot_card"]);
+  assert.equal(withheld.children[0].children.at(-1).textContent, "plan: Pro");
+  const buttons = card => card.children.at(-1).children.at(-1).children.map(node => node.textContent || node.attrs["aria-label"]);
+  assert.deepEqual(buttons(withheld), ["snapshot_card"]);
+  assert.deepEqual(buttons(codex), ["refresh", "snapshot_card"]);
 });
 
 test("the card note of an account whose usage Magpie withholds has its text in both languages", () => {
@@ -1097,6 +1099,26 @@ function event(kind, at, fields = {}) {
   return { time: new Date((T0 + at) * 1000).toISOString(), kind, level: "info", ...fields };
 }
 
+test("event dates use the display zone and do not count towards the row limit", () => {
+  const children = [], list = { appendChild: node => children.push(node) }, more = {};
+  const ctx = eventContext({
+    $: id => ({ events: list, "events-more": more })[id], clear: () => { children.length = 0; },
+    badge: () => ({}), showFiveHourResets: false, EVENTS_MAX: 5, EVENTS_COLLAPSED: 2, eventsExpanded: false,
+    shifted: d => new Date(d.getTime() + 8 * 3600000), pad: n => String(n).padStart(2, "0"),
+  });
+  for (const name of ["renderEvents", "fmtDateTime"]) {
+    vm.runInContext(source.match(new RegExp("  function " + name + "\\([^]*?\\n  }"))[0], ctx);
+  }
+  ctx.status.events = [event("ignite", 30), event("ignite", -10), event("reset", -15, { params: { window: "five-hour", label: "5h", kind: "5h" } }), event("ignite", -28860)];
+  const lines = () => children.map(n => n.children[0].text);
+  ctx.renderEvents();
+  assert.equal(more.hidden, false);
+  assert.deepEqual(lines(), ["11/16", "08:00", "07:59"]);
+  ctx.eventsExpanded = true;
+  ctx.renderEvents();
+  assert.deepEqual(lines(), ["11/16", "08:00", "07:59", "11/15", "23:59"]);
+});
+
 test("a notification joins the row of the event it reports", () => {
   const ctx = eventContext();
   const g = { group: "codex:a", label: "GPT" };
@@ -1581,9 +1603,9 @@ test("the detail heading moves left of the plot only where it fits", () => {
   ctx.placeDetailHead(w, { offsetHeight: 180 }, box, { labelW: 190, width: 1000 });
   assert.ok(w.classes.has("side"));
   assert.equal(w.css["--detail-side"], "144px");
-  // Too narrow: the blank of a chart below 640 pixels.
+  // With stacked bands the left margin only fits the y-axis labels.
   w = wrap();
-  ctx.placeDetailHead(w, { offsetHeight: 100 }, { clientWidth: 600, offsetHeight: 206 }, { labelW: 132, width: 600 });
+  ctx.placeDetailHead(w, { offsetHeight: 100 }, { clientWidth: 600, offsetHeight: 206 }, { labelW: 46, width: 600 });
   assert.ok(!w.classes.has("side"));
   // Too tall, such as a long name over several lines.
   w = wrap();
@@ -2324,7 +2346,7 @@ test("time axis labels thin out to fit a narrow chart", () => {
   // Wide: one tick a day over 8 days.
   const wide = spacing(geometry(900, 8));
   assert.equal(wide.labels.length, 8);
-  // The narrowest overview (480 px, 248 px of plot): every other day.
+  // A narrow plot: every other day.
   const narrow = spacing(geometry(248, 8));
   assert.ok(narrow.gap >= 5 * 6.6 + 10, String(narrow.gap));
   assert.ok(narrow.labels.length <= 4 && narrow.labels.length >= 3, narrow.labels.join(" "));
@@ -3328,8 +3350,11 @@ test("the line ends at its estimate, such as full after a reset no reading has c
 test("the overview band looks the same where the row is estimated, and merges by level alone", () => {
   let rects = [];
   const ctx = lineContext(["drawBand", "dataEnd"], {
-    LANE: 22, quotaLevel: (v) => (v > 50 ? "high" : v > 0 ? "medium" : "empty"),
-    hatchRect: () => {}, levelRect: (root, attrs, level, extra) => rects.push([attrs.x, attrs["fill-opacity"], level, extra]),
+    quotaLevel: (v) => (v > 50 ? "high" : v > 0 ? "medium" : "empty"),
+    hatchRect: () => {}, levelRect: (root, attrs, level, extra) => {
+      assert.equal(attrs.height, 13);
+      rects.push([attrs.x, attrs["fill-opacity"], level, extra]);
+    },
   });
   const now = E0 + 3600, g = { from: E0, to: now, now, x: (t) => t - E0 };
   const every = (from, to, value) => { const out = []; for (let t = from; t <= to; t += 300) out.push([t, value, 0]); return out; };
@@ -3338,25 +3363,25 @@ test("the overview band looks the same where the row is estimated, and merges by
   // are one stretch of the same level, as opaque as a measured one.
   const row = lineRow(ctx, [[E0, 60, 0]].concat(every(E0 + 1800, now, 54)), [], now);
   assert.equal(ctx.rowAt(row, E0 + 900, E_LIMIT, "floor")[5], 2);
-  ctx.drawBand({}, g, row, 0, E_LIMIT);
+  ctx.drawBand({}, g, row, 0, E_LIMIT, 13);
   assert.deepEqual(plain(rects), [[0, 0.8, "high", null]]);
   // From 60% to 40% across the gap: the level changes within the
   // estimate, and the medium stretch runs on into the readings as one.
   rects = [];
-  ctx.drawBand({}, g, lineRow(ctx, [[E0, 60, 0]].concat(every(E0 + 1800, now, 40)), [], now), 0, E_LIMIT);
+  ctx.drawBand({}, g, lineRow(ctx, [[E0, 60, 0]].concat(every(E0 + 1800, now, 40)), [], now), 0, E_LIMIT, 13);
   assert.deepEqual(plain(rects.map((r) => [r[1], r[2]])), [[0.8, "high"], [0.8, "medium"]]);
   assert.ok(rects[1][0] > 0 && rects[1][0] < 1800, String(rects[1][0]));
   // An empty level estimated from its reading on keeps the opacity and
   // the stripes of an empty one (levelRect without a fourth argument).
   rects = [];
-  ctx.drawBand({}, g, lineRow(ctx, [[E0, 0, 0]], [], now), 0, E_LIMIT);
+  ctx.drawBand({}, g, lineRow(ctx, [[E0, 0, 0]], [], now), 0, E_LIMIT, 13);
   assert.deepEqual(plain(rects), [[0, 0.95, "empty", null]]);
   // A total where both accounts are estimated looks the same as where
   // one is measured.
   rects = [];
   const pair = totalRow(ctx, [lineRow(ctx, every(E0, E0 + 1800, 60), [], now), lineRow(ctx, [[E0, 80, 0]], [], now)]);
   assert.equal(ctx.rowAt(pair, E0 + 2700, E_LIMIT, "floor")[5], 2);
-  ctx.drawBand({}, g, pair, 0, E_LIMIT);
+  ctx.drawBand({}, g, pair, 0, E_LIMIT, 13);
   assert.deepEqual(plain(rects), [[0, 0.8, "high", null]]);
 });
 
@@ -4681,7 +4706,7 @@ function hiddenChartContext() {
     series({ group: "antigravity:5:cg", label: "Claude / GPT#b2", source_label: "Claude / GPT", auth_index: "5" }, 20),
   ] };
   const state = pageStateContext({ filters: true, expanded: true }, {
-    status, history, chartSelected: "", hoverListeners: [], snapPoints: [], historyLoading: "", historyFailed: "",
+    status, history, chartSelected: "", touchReading: null, hoverListeners: [], snapPoints: [], historyLoading: "", historyFailed: "",
     historyWindow: "5h", historyRange: "6h", RESET_JUMP: 5, SENSITIVE: "account-sensitive", historyCache: {},
     gapLimit: () => 900, sampleStep: () => 300, pooled: () => [], fitName: (name) => name,
     providerTitle: (id) => ({ antigravity: "Antigravity" })[id] || id, providerList: () => [{ id: "antigravity", title: "Antigravity" }],
@@ -4814,6 +4839,69 @@ test("a remembered expanded total shown again is drawn expanded", async () => {
   assert.deepEqual(writes, []);
 });
 
+test("touch keeps the detail reading on release but cancels it on vertical scroll", () => {
+  const { ctx, nodes, find, draw } = hiddenChartContext();
+  const svg = ctx.svg;
+  ctx.svg = (tag, attrs) => {
+    const n = svg(tag, attrs);
+    n.on = {};
+    n.addEventListener = (type, fn) => { n.on[type] = fn; };
+    return n;
+  };
+  draw();
+  const root = nodes["chart-detail"].children[0];
+  const hit = find(root, n => n.attrs.tabindex === "0")[0];
+  let shown = null, prevented = false;
+  ctx.hoverAt = (e, svg, id, source) => { shown = [e.clientX, id, source]; };
+  ctx.setHover = value => { shown = value; };
+  const touch = { pointerType: "touch", clientX: 100, preventDefault: () => { prevented = true; } };
+  hit.on.pointerdown(touch);
+  assert.equal(prevented, true);
+  assert.deepEqual(shown, [100, ctx.chartSelected, "detail"]);
+  hit.on.pointermove({ ...touch, clientX: 156 });
+  root.on.pointerleave(touch);
+  assert.deepEqual(shown, [156, ctx.chartSelected, "detail"]);
+  hit.on.pointercancel(touch);
+  assert.equal(shown, null);
+  hit.on.pointermove({ pointerType: "mouse", clientX: 140 });
+  root.on.pointerleave({ pointerType: "mouse" });
+  assert.equal(shown, null);
+});
+
+test("a touch reading stays on the axis and follows redraws only for the same row, window, range and time", () => {
+  const { ctx, draw } = hiddenChartContext();
+  for (const name of ["hoverAt", "setHover"]) {
+    vm.runInContext(source.match(new RegExp("  function " + name + "\\([^]*?\\n  }"))[0], ctx);
+  }
+  const root = { getBoundingClientRect: () => ({ left: 0, width: 500 }) };
+  ctx.geometry = () => ({ width: 500, from: 100, to: 500, t: x => x + 50, x: t => t - 50 });
+  ctx.snapTime = t => t;
+  draw();
+  const move = (x, pointerType = "touch") => ctx.hoverAt({ clientX: x, pointerType }, root, ctx.chartSelected, "detail");
+  // A captured touch may move into either margin. A mouse leaves the plot.
+  ctx.hoverListeners = [];
+  move(48);
+  assert.equal(ctx.touchReading.t, 100);
+  move(476);
+  assert.equal(ctx.touchReading.t, 500);
+  move(476, "mouse");
+  assert.equal(ctx.touchReading, null);
+  move(200);
+  const saved = ctx.touchReading;
+  assert.equal(saved.t, 250);
+  // Record redraws without running the DOM tooltip code.
+  const calls = [];
+  ctx.setHover = (...args) => calls.push(args);
+  draw();
+  assert.deepEqual(calls, [[250, ctx.chartSelected, true]]);
+  for (const change of [{ row: "other" }, { window: "7d" }, { range: "1h" }, { t: 99 }, { t: 501 }]) {
+    ctx.touchReading = { ...saved, ...change };
+    draw();
+    assert.equal(ctx.touchReading, null);
+  }
+  assert.equal(calls.length, 1);
+});
+
 test("overview names line up after the triangle, and the triangle expands its total in one click", () => {
   const { ctx, nodes, texts, find, draw } = hiddenChartContext();
   vm.runInContext(pageVar("LANE") + pageVar("NAME_X") + source.match(/  function geometry\([^]*?\n  }/)[0], ctx);
@@ -4857,15 +4945,26 @@ test("overview names line up after the triangle, and the triangle expands its to
   assert.equal(ctx.chartSelected, TOTAL);
   assert.equal(ctx.chartExpanded[TOTAL], false);
   assert.equal(saved, 2);
-  // On a narrow screen the names still have room in the 132 px label area.
+  // Stacked bands share the detail plot axis; names use the space above it.
   ctx.chartExpanded[TOTAL] = true;
   nodes.chart.clientWidth = 500;
   rooms.length = 0;
   draw();
   const room = Object.fromEntries(rooms);
-  assert.equal(room["Antigravity · Gemini#am"], 132 - 18 - 6);
-  assert.equal(room["am@example.com"], 132 - 34 - 6);
-  assert.ok(room["Antigravity · Claude / GPT"] > 0 && room["Antigravity · Claude / GPT"] < 132 - 18 - 6);
+  assert.equal(room["Antigravity · Gemini#am"], 500 - 124 - 18 - 6);
+  assert.equal(room["am@example.com"], 500 - 124 - 34 - 6);
+  assert.ok(room["Antigravity · Claude / GPT"] > 0 && room["Antigravity · Claude / GPT"] < room["Antigravity · Gemini#am"]);
+  const bands = find(nodes.chart, n => n.tag === "rect" && n.attrs.width === 402 && n.attrs.height === 13);
+  assert.equal(bands.length, 4);
+  assert.equal(bands[0].attrs.x, 46);
+  const detail = find(nodes["chart-detail"], n => n.tag === "rect" && n.attrs.tabindex === "0")[0];
+  assert.equal(detail.attrs.x, bands[0].attrs.x);
+  assert.equal(detail.attrs.width, bands[0].attrs.width);
+  assert.ok(bands[0].attrs.y > texts(nodes.chart).find(t => t.attrs.class === "row-name").attrs.y);
+  const triangle = find(nodes.chart, n => n.tag === "rect" && n.attrs.width === 36 && n.on.click)[0];
+  assert.equal(triangle.attrs.height, 44);
+  triangle.on.click();
+  assert.equal(ctx.chartExpanded[TOTAL], false);
 });
 
 // A box of "Quota groups shown" with the inputs it holds.
@@ -5117,8 +5216,25 @@ test("the shown groups have their text in both languages", () => {
   }
 });
 
+test("target dates follow local midnights, including short days and New Year", () => {
+  const ctx = context(["targetTime", "parseTime", "shifted", "offsetSeconds", "zoneSet", "fmtClock", "fmtDay", "fmtDateTimeDay"], {
+    status: { timezone: "America/New_York" }, el: (_, attrs) => attrs,
+    translate: key => key === "weekdays" ? "Sun,Mon,Tue,Wed,Thu,Fri,Sat" : key,
+  });
+  ctx.pad = n => String(n).padStart(2, "0");
+  const label = (now, time) => ctx.targetTime("col_reset", time, Math.floor(ctx.shifted(new Date(now)).getTime() / 86400000));
+  const now = "2026-03-08T04:30Z"; // March 7, 23:30
+  assert.equal(label(now, now).text, "today 23:30");
+  assert.equal(label(now, "2026-03-08T07:00Z").text, "tomorrow 03:00");
+  assert.equal(label(now, "2026-03-09T04:00Z").text, "03/09 00:00");
+  const jan = label("2027-01-01T04:30Z", "2027-01-01T05:00Z");
+  assert.equal(jan.text, "tomorrow 00:00");
+  assert.equal(jan.title, "01/01 Fri 00:00");
+  assert.equal(label(now, null).text, "—");
+});
+
 test("a target of an account whose usage Magpie withholds shows how it is scheduled and can be ignited", () => {
-  const rows = saveNode("TBODY"), card = saveNode("DIV"), note = saveNode("P");
+  const rows = saveNode("TBODY"), card = saveNode("DIV"), note = saveNode("P"), slots = saveNode("P");
   const asked = [];
   const element = (tag, attrs = {}, children = []) => {
     const node = saveNode(tag.toUpperCase(), attrs);
@@ -5126,22 +5242,23 @@ test("a target of an account whose usage Magpie withholds shows how it is schedu
     children.filter(Boolean).forEach(child => node.appendChild(child));
     return node;
   };
-  const ctx = context(["targetStatus", "renderTargets", "ignitionSlots"], {
+  const ctx = context(["targetStatus", "renderTargets", "ignitionSlots", "ignitionSlotsText", "targetTime"], {
     actions: {},
     status: { config: { ignition: { enabled: true, start_hour: 7, end_hour: 23 } }, targets: [
       { key: "antigravity:4:gemini", label: "Gemini", usage_withheld: true, next_due: "2026-11-21T12:00:00Z", consecutive_failures: 0 },
       { key: "antigravity:5:gemini", label: "Gemini", next_due: "2026-11-21T10:00:00Z", consecutive_failures: 0 },
     ] },
-    $: id => ({ targets: rows, "ignition-card": card, "ignition-note": note })[id],
+    $: id => ({ targets: rows, "ignition-card": card, "ignition-note": note, "target-slots": slots })[id],
     clear: node => { node.textContent = ""; }, el: element, pad: String, lang: "zh",
     translate: (key, value) => value === undefined ? key : key + ": " + value,
-    groupTitle: (key, label) => label, parseTime: () => null, badge: (kind, text) => element("span", { class: kind, text }),
+    shifted: d => d, zoneSet: () => true, groupTitle: (key, label) => label, parseTime: () => null, badge: (kind, text) => element("span", { class: kind, text }),
     maskedNodes: text => [element("span", { text })], fmtDateTime: String, fmtDateTimeDay: String,
     confirmed: (button, message) => { asked.push(message); return false; },
   });
   ctx.renderTargets();
-  // The note lists the slots of the day.
-  assert.equal(note.textContent, "ignition_note: 7:00、12:00、17:00、22:00");
+  // The slots are visible even with the rules collapsed.
+  assert.equal(slots.textContent, "ignition_slots: 7:00 · 12:00 · 17:00 · 22:00");
+  assert.equal(rows.children[0].children[1].attrs["data-label"], "col_next");
   const buttons = rows.children.map(row => row.children[6].children[0]);
   assert.ok(buttons.every(button => !button.attrs.disabled));
   // Its confirmation does not promise a new 5-hour window.
@@ -5229,7 +5346,7 @@ test("an agy-cli account Magpie reads only when asked shows its reading, says wh
   assert.deepEqual(blocks(read), [["Gemini", "gemini-5h"]]);
   assert.deepEqual(blocks(unread), [["usage_not_read", "usage_not_read_note"]]);
   for (const card of [read, unread]) {
-    const refresh = card.children.at(-1).children[1];
+    const refresh = card.children.at(-1).children.at(-1).children[0];
     assert.equal(refresh.textContent, "refresh");
     assert.equal(refresh.attrs.title, "refresh_asked");
   }
@@ -5596,7 +5713,7 @@ test("while a save replaces the admin key, a 401 to a request with the old key n
 });
 
 test("a status refresh keeps the confirmation and the request under way of the buttons it draws again", async () => {
-  const rows = saveNode("TBODY"), card = saveNode("DIV"), note = saveNode("P");
+  const rows = saveNode("TBODY"), card = saveNode("DIV"), note = saveNode("P"), slots = saveNode("P");
   const toasts = [], requests = [];
   let now = 1000;
   const element = (tag, attrs = {}, children = []) => {
@@ -5606,13 +5723,13 @@ test("a status refresh keeps the confirmation and the request under way of the b
     children.filter(Boolean).forEach(child => node.appendChild(child));
     return node;
   };
-  const ctx = context(["targetStatus", "renderTargets", "ignitionSlots", "confirmed", "runAction"], {
-    SANDBOXED: true, actions: {}, API: "api", lang: "zh", Date: { now: () => now },
+  const ctx = context(["targetStatus", "renderTargets", "ignitionSlots", "ignitionSlotsText", "targetTime", "confirmed", "runAction"], {
+    SANDBOXED: true, actions: {}, API: "api", lang: "zh", Date: class extends Date { static now() { return now; } },
     status: { config: { ignition: { enabled: true, start_hour: 7, end_hour: 23 } }, targets: [{ key: "codex:1:gpt", label: "GPT", consecutive_failures: 0 }] },
-    $: id => ({ targets: rows, "ignition-card": card, "ignition-note": note })[id],
+    $: id => ({ targets: rows, "ignition-card": card, "ignition-note": note, "target-slots": slots })[id],
     clear: node => { node.textContent = ""; }, el: element, pad: String,
     translate: (key, value) => value === undefined ? key : key + ": " + value,
-    groupTitle: (key, label) => label, parseTime: () => null, badge: (kind, text) => element("span", { class: kind, text }),
+    shifted: d => d, zoneSet: () => true, groupTitle: (key, label) => label, parseTime: () => null, badge: (kind, text) => element("span", { class: kind, text }),
     maskedNodes: text => [element("span", { text })], fmtDateTime: String, fmtDateTimeDay: String,
     toast: (text) => toasts.push(text), loadHistory: () => {}, useStatus: () => {},
     api: () => new Promise((resolve) => requests.push(resolve)),
