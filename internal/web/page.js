@@ -214,7 +214,8 @@
       key_format: "管理密钥只能包含英文字母、数字和符号。",
       refresh_all: "立即刷新全部",
       quota: "额度",
-      ignition: "自动点火",
+      ignition: "自动点火", ignition_rules: "点火规则", chart_guide: "图表说明",
+      today: "今天", tomorrow: "明天",
       col_group: "额度组", col_next: "下次点火", col_reset: "当前重置", col_last: "最近成功", col_model: "模型", col_status: "状态",
       chart_title: "额度变化", chart_window: "额度窗口", chart_range: "时间范围", chart_sort: "排序",
       quota_5h: "5 小时额度", quota_7d: "7 天额度",
@@ -327,7 +328,7 @@
       unread_unreadable_note: "Magpie 读不到这个账号的额度，不计入合计。",
       unread_sign_in_note: "Magpie 需要重新登录这个账号，不计入合计。",
       unread_suffix_unreadable: "（读不到）", unread_suffix_sign_in: "（登录失效）",
-      ignition_note: "每天在 {0} 向每个目标发一次点火请求，不管 5 小时窗口是否在计时：窗口已在计时时，这个请求不改变它的重置时间。窗口重置后 {1} 秒仍在时刻后 9 分钟内时（如上一个时刻开始的窗口），等到那时再发。5 小时额度已用完时，跳过重置之前的时刻。时刻后 10 分钟内没点上就等下一个时刻，不补点。",
+      ignition_note: "每个时刻向每个目标发一次请求。5 小时窗口正在计时时，请求不改变重置时间。窗口重置后 {0} 秒仍在时刻后 9 分钟内时，等到那时再发。5 小时额度已用完时，跳过重置之前的时刻。时刻后 10 分钟内未成功就等下一个时刻，不补点。",
       no_targets: "没有启用点火的额度组。",
       ignite_now: "立即点火",
       ignite_confirm: "立即向 {0} 发送一次点火请求？5 小时窗口没在计时时，这会开始一个新窗口；已在计时时不改变它。",
@@ -426,6 +427,8 @@
       refresh_all: "Refresh all",
       quota: "Quota",
       ignition: "Ignition",
+      ignition_rules: "Ignition rules", chart_guide: "Chart guide",
+      today: "Today", tomorrow: "Tomorrow",
       col_group: "Quota group", col_next: "Next ignition", col_reset: "Current reset", col_last: "Last success", col_model: "Model", col_status: "Status",
       chart_title: "Quota history", chart_window: "Quota window", chart_range: "Time range", chart_sort: "Order",
       quota_5h: "5-hour quota", quota_7d: "7-day quota",
@@ -538,7 +541,7 @@
       unread_unreadable_note: "Magpie cannot read this account's quota; it is left out of the total.",
       unread_sign_in_note: "Magpie needs this account signed in again; it is left out of the total.",
       unread_suffix_unreadable: " (unreadable)", unread_suffix_sign_in: " (signed out)",
-      ignition_note: "Sends every target one ignition request at {0} every day, whether its 5-hour window is running or not: a request into a running window does not change its reset. A window whose reset plus {1} seconds is still within 9 minutes after the time (such as the one the previous time started) gets the request then. While the 5-hour quota is used up, the times before its reset are skipped. A time missed by more than 10 minutes is not made up for.",
+      ignition_note: "Sends each target one request per slot. A request during a running 5-hour window leaves its reset time unchanged. If the reset plus {0} seconds falls within 9 minutes after the slot starts, the request waits until then. If the 5-hour quota is used up, slots before the reset are skipped. After 10 minutes without success, ignition waits for the next slot.",
       no_targets: "No quota group has ignition enabled.",
       ignite_now: "Ignite now",
       ignite_confirm: "Send an ignition request to {0} now? It starts a new 5-hour window when none is running, and leaves a running one as it is.",
@@ -1675,9 +1678,11 @@
         el("span", { class: "type-badge type-" + account.provider }, maskedNodes(account.title).concat(
           pooledAccount && weight !== 1 ? [el("span", { class: "account-weight", title: translate("weight"), text: "×" + fmtWeight(weight) })] : []
         )),
-        el("span", { class: "account-email " + SENSITIVE, title: masked ? null : account.email || account.name, text: account.email || account.name })
+        el("span", { class: "account-email " + SENSITIVE, title: masked ? null : account.email || account.name, text: account.email || account.name }),
+        account.plan ? el("span", { class: "account-plan", text: translate("plan", account.plan) }) : null
       ]));
-      groups.forEach(function (group) {
+      var footer = el("div", { class: "account-footer" });
+      groups.forEach(function (group, i) {
         var block = el("div", { class: "quota-group" });
         if (group.source_label && group.source_label !== providerTitle(account.provider)) {
           block.appendChild(el("div", { class: "group-title", text: group.source_label }));
@@ -1685,7 +1690,7 @@
         (group.windows || []).forEach(function (w) { block.appendChild(quotaRow(group, w, meterIndex++, index)); });
         if (group.unread) block.appendChild(unreadNote(account));
         var foot = freshness(group);
-        if (foot) block.appendChild(foot);
+        if (foot) (i === groups.length - 1 ? footer : block).appendChild(foot);
         card.appendChild(block);
       });
       if (account.usage_withheld || account.usage_not_read) {
@@ -1695,10 +1700,11 @@
           el("div", { class: "cell-note", text: translate(why + "_note") })
         ]));
       }
+      footer.appendChild(el("div", { class: "account-tools no-snapshot" }, [
+        refresh, snapshotButton("snapshot_card", function () { return [card]; })
+      ]));
+      card.appendChild(footer);
       if (account.error) card.appendChild(el("div", { class: "error-text" }, maskedNodes(account.error)));
-      card.appendChild(el("div", { class: "account-head cell-note" }, [
-        el("span", { class: "cell-note", text: account.plan ? translate("plan", account.plan) : "" })
-      ].concat(refresh ? [refresh] : [], [snapshotButton("snapshot_card", function () { return [card]; })])));
       box.appendChild(card);
     });
   }
@@ -1777,18 +1783,30 @@
     }, status);
   }
 
-  // The ignition card shows only while ignition is on.
+  // Compare wall dates so a daylight saving change cannot move tomorrow.
+  function targetTime(label, value, today) {
+    var t = parseTime(value), text = "—";
+    if (t) {
+      var day = Math.floor(shifted(t).getTime() / 86400000);
+      var date = day === today ? translate("today") : day === today + 1 ? translate("tomorrow") : fmtDay(t);
+      text = date + " " + fmtClock(t);
+    }
+    return el("td", { class: "target-time mono", "data-label": translate(label), title: fmtDateTimeDay(t), text: text });
+  }
+
   function renderTargets() {
     var body = $("targets");
     clear(body);
     var ignition = (status.config && status.config.ignition) || {};
     $("ignition-card").hidden = !ignition.enabled;
     if (!ignition.enabled) return;
-    $("ignition-note").textContent = translate("ignition_note", ignitionSlots(ignition).map(function (hour) { return pad(hour) + ":00"; }).join(lang === "zh" ? "、" : ", "), ignition.grace_seconds);
+    $("target-slots").textContent = ignitionSlotsText(ignition, status);
+    $("ignition-note").textContent = translate("ignition_note", ignition.grace_seconds);
     if (!status.targets.length) {
       body.appendChild(el("tr", {}, [el("td", { colspan: "7", class: "empty", text: translate("no_targets") })]));
       return;
     }
+    var today = Math.floor(shifted(new Date()).getTime() / 86400000);
     status.targets.forEach(function (t) {
       var st = targetStatus(t), title = groupTitle(t.key, t.label);
       var action = "ignite:" + t.key, state = actions[action] || (actions[action] = {});
@@ -1802,15 +1820,14 @@
         runAction(button, API + "/ignite", { target: t.key }, translate("ignited", title), action);
       } });
       state.button = button;
-      var next = parseTime(t.next_due), reset = parseTime(t.reset), last = parseTime(t.last_success);
-      var statusCell = el("td", {}, [badge(st.kind, st.text)]);
+      var statusCell = el("td", { class: "target-status" }, [badge(st.kind, st.text)]);
       if (st.title) statusCell.appendChild(el("div", { class: "cell-note" }, maskedNodes(st.title)));
       body.appendChild(el("tr", {}, [
-        el("td", { class: "strong" }, maskedNodes(title)),
-        el("td", { class: "mono", text: next ? fmtDateTimeDay(next) : "—" }),
-        el("td", { class: "mono", text: reset ? fmtDateTimeDay(reset) : "—" }),
-        el("td", { class: "mono", text: last ? fmtDateTime(last) : "—" }),
-        el("td", { class: "mono", text: t.last_model || "—" }),
+        el("td", { class: "target-name strong" }, maskedNodes(title)),
+        targetTime("col_next", t.next_due, today),
+        targetTime("col_reset", t.reset, today),
+        targetTime("col_last", t.last_success, today),
+        el("td", { class: "target-model mono", text: t.last_model || "—" }),
         statusCell,
         el("td", { class: "actions" }, [button])
       ]));
@@ -2288,13 +2305,21 @@
       more.hidden = true;
       return;
     }
-    var total = Math.min(built.rows.length, EVENTS_MAX);
+    var total = Math.min(built.rows.length, EVENTS_MAX), previousDay;
+    // Headings follow filtering and limiting, so they never count as events.
     built.rows.slice(0, eventsExpanded ? EVENTS_MAX : EVENTS_COLLAPSED).forEach(function (row) {
       var ev = row.event, view = eventView(ev, row.notifyKind, row.paused), nodes = eventMasked(ev, view);
       var cell = [el("span", { class: "event-text", title: masked ? null : view.tip || view.detail || null }, nodes.detail)];
       if (view.link) cell.push(outsideLink({ class: "event-link", text: translate("ev_appeal") }, view.link, translate("link_appeal")));
+      var stamp = fmtDateTime(parseTime(ev.time)), parts = stamp.split(" "), day = parts[0];
+      if (day !== previousDay) {
+        list.appendChild(el("div", { class: "event-day", role: "row" }, [
+          el("span", { role: "rowheader", "aria-colspan": "4", text: day })
+        ]));
+        previousDay = day;
+      }
       list.appendChild(el("div", { class: "event-row", role: "row" }, [
-        el("span", { class: "event-time", role: "cell", text: fmtDateTime(parseTime(ev.time)) }),
+        el("span", { class: "event-time", role: "cell", text: parts[1] || "—", title: stamp }),
         el("span", { class: "event-type", role: "cell" }, [badge(view.style, view.badge)]),
         el("span", { class: "event-label", role: "cell" }, nodes.label),
         el("span", { class: "event-detail", role: "cell" }, cell.concat(pushMarks(row.pushes)))
@@ -3356,9 +3381,12 @@
   function geometry(width, end) {
     var now = new Date(history.to).getTime() / 1000;
     var to = end || now, from = to - (now - new Date(history.from).getTime() / 1000);
-    var labelW = width < 640 ? 132 : 190, rightW = width < 640 ? 112 : 136;
+    // Stack the names and counters above narrow bands. Both charts then
+    // need only the margins for the y-axis and the values beside the line.
+    var stacked = width < 760;
+    var labelW = stacked ? 46 : 190, rightW = stacked ? 52 : 136;
     var plotW = width - labelW - rightW;
-    return { from: from, to: to, now: now, width: width, labelW: labelW, rightW: rightW, plotW: plotW,
+    return { from: from, to: to, now: now, width: width, stacked: stacked, labelW: labelW, rightW: rightW, plotW: plotW,
       x: function (t) { return labelW + (t - from) / (to - from) * plotW; },
       t: function (px) { return from + (px - labelW) / plotW * (to - from); } };
   }
@@ -3463,10 +3491,10 @@
   // tooltips mark an estimate and the detail chart draws it at 0.7 opacity. The
   // band of an inactive window ends at its last sample, and the rest is hatched
   // as missing data.
-  function drawBand(root, g, row, y0, limit) {
+  function drawBand(root, g, row, y0, limit, bandH) {
     var cursor = g.from, points = row.floor, inactive = ended(row);
     runs(points, limit, inactive && points.length ? points[points.length - 1][0] : g.now).forEach(function (run) {
-      if (run.start > cursor + limit) hatchRect(root, g, cursor, run.start, y0, LANE);
+      if (run.start > cursor + limit) hatchRect(root, g, cursor, run.start, y0, bandH);
       cursor = run.end;
       var segments = [];
       run.pts.forEach(function (p, i) {
@@ -3478,10 +3506,10 @@
       segments.forEach(function (seg) {
         if (seg.end <= g.from) return;
         var x0 = Math.round(g.x(seg.start)), x1 = Math.max(x0 + 1, Math.round(g.x(seg.end)));
-        levelRect(root, { x: x0, y: y0, width: x1 - x0, height: LANE, "fill-opacity": seg.level === "empty" ? 0.95 : 0.8, "shape-rendering": "crispEdges" }, seg.level);
+        levelRect(root, { x: x0, y: y0, width: x1 - x0, height: bandH, "fill-opacity": seg.level === "empty" ? 0.95 : 0.8, "shape-rendering": "crispEdges" }, seg.level);
       });
     });
-    hatchRect(root, g, inactive ? cursor : dataEnd(g, cursor, limit), g.to, y0, LANE);
+    hatchRect(root, g, inactive ? cursor : dataEnd(g, cursor, limit), g.to, y0, bandH);
   }
 
   function ignitionEvents(g) {
@@ -3500,9 +3528,16 @@
   }
 
   function placeTip(tip, box, g, t, top) {
-    var scale = box.clientWidth / g.width, left = g.x(t) * scale + 14;
-    if (left + 280 > box.clientWidth) left = g.x(t) * scale - 294;
-    tip.style.left = Math.max(0, left) + "px";
+    var width = box.clientWidth, x = g.x(t) * width / g.width;
+    var room = width - tip.offsetWidth, left = x + 14;
+    if (left > room) left = x - 14 - tip.offsetWidth;
+    tip.style.left = Math.max(0, Math.min(room, left)) + "px";
+    // On a phone the tooltip may fit on neither side of the crosshair.
+    if (hoverSource === "detail") {
+      var rect = box.getBoundingClientRect(), h = tip.offsetHeight;
+      if (left < 0) top = rect.top >= h ? -h : rect.height;
+      top = Math.max(0, Math.min(window.innerHeight - h, rect.top + top)) - rect.top;
+    }
     tip.style.top = top + "px";
   }
 
@@ -3524,27 +3559,31 @@
   // Overview: one band per row on a shared time axis, the ignition lane
   // below, and a crosshair shared with the detail chart.
   function renderOverview(rows, box, end) {
-    var g = chartGeom = geometry(Math.max(480, box.clientWidth || 800), end);
+    var g = chartGeom = geometry(Math.max(260, box.clientWidth || 800), end);
     var limit = gapLimit();
     var flat = [];
     rows.forEach(function (r) {
       flat.push({ row: r, depth: 0 });
       if (r.children && chartExpanded[r.id]) r.children.forEach(function (c) { flat.push({ row: c, depth: 1 }); });
     });
-    var height = AXIS_H + flat.length * (LANE + LANE_GAP) + EVENT_H + 6;
+    var bandH = g.stacked ? 13 : LANE, above = g.stacked ? 22 : 0;
+    var rx = g.stacked ? g.width - 124 : g.width - g.rightW + 14;
+    var rowH = g.stacked ? 44 : LANE + LANE_GAP;
+    var ey = AXIS_H + flat.length * rowH + 4;
+    var height = ey + above + EVENT_H + 2;
     var root = svg("svg", { viewBox: "0 0 " + g.width + " " + height, role: "img", "aria-label": translate("overview_aria") });
     hatchPattern(root);
     var ticks = chartTicks(g);
     ticks.list.forEach(function (t) {
       root.appendChild(svgText({ x: g.x(t), y: 13, "text-anchor": "middle", "font-size": 11, fill: cssVar("--text-tertiary") }, ticks.label(t)));
-      root.appendChild(svg("line", { x1: g.x(t), x2: g.x(t), y1: AXIS_H - 4, y2: height - 4, stroke: cssVar("--border-color"), "stroke-dasharray": "2 4" }));
+      if (!g.stacked) root.appendChild(svg("line", { x1: g.x(t), x2: g.x(t), y1: AXIS_H - 4, y2: height - 4, stroke: cssVar("--border-color"), "stroke-dasharray": "2 4" }));
     });
     var rowY = {}, textWidth = textMeasure();
     flat.forEach(function (f, i) {
-      var r = f.row, y0 = AXIS_H + i * (LANE + LANE_GAP);
+      var r = f.row, y0 = AXIS_H + i * rowH;
       rowY[r.id] = y0;
       var selected = chartSelected === r.id;
-      if (selected) root.appendChild(svg("rect", { x: 0, y: y0 - 3, width: g.width, height: LANE + 6, rx: 6, fill: cssVar("--chart-select") }));
+      if (selected) root.appendChild(svg("rect", { x: 0, y: y0 - 3, width: g.width, height: rowH, rx: 6, fill: cssVar("--chart-select") }));
       // The triangle of a pooled row sits at the left edge; the names of all
       // rows line up after it, and the accounts of an expanded total one
       // step further in.
@@ -3556,14 +3595,13 @@
       // The accounts in the total; none for a total of accounts Magpie
       // cannot read.
       var count = r.children && counted(r).length ? "×" + counted(r).length : "", countW = count ? textWidth(count, 11, 400) + 6 : 0;
-      var room = g.labelW - nameX - 6 - countW;
+      var room = (g.stacked ? rx : g.labelW) - nameX - 6 - countW;
       var name = f.depth ? fitName(r.sub, "", room, "", measure) : fitName(r.name, r.prefix, room, r.short, measure);
       root.appendChild(svgSensitive(svgText({ x: nameX, y: y0 + 15, "font-size": f.depth ? 12 : 13, "font-weight": f.depth ? 400 : 600,
         fill: cssVar(f.depth ? "--text-secondary" : "--text-primary"), "class": "row-name" }, name), f.depth || hasSecret(f.depth ? r.sub : r.name)));
       if (count) root.appendChild(svgText({ x: nameX + measure(name) + 6, y: y0 + 15, "font-size": 11, fill: cssVar("--text-tertiary") }, count));
-      root.appendChild(svg("rect", { x: g.labelW, y: y0, width: g.plotW, height: LANE, rx: 4, fill: cssVar("--chart-lane") }));
-      drawBand(root, g, r, y0, limit);
-      var rx = g.width - g.rightW + 14;
+      root.appendChild(svg("rect", { x: g.labelW, y: y0 + above, width: g.plotW, height: bandH, rx: 4, fill: cssVar("--chart-lane") }));
+      drawBand(root, g, r, y0 + above, limit, bandH);
       if (ended(r)) {
         root.appendChild(svgText({ x: rx, y: y0 + 15, "font-size": 12, fill: cssVar("--text-tertiary"), "class": "row-name" }, translate(r.unread ? "unread_" + r.unread : "inactive")));
       } else {
@@ -3572,7 +3610,7 @@
       }
       if (r.reset && !ended(r)) root.appendChild(svgText({ x: g.width - 2, y: y0 + 15, "font-size": 11, "text-anchor": "end", fill: cssVar("--text-tertiary") },
         "↻" + fmtCountdown(r.reset * 1000 - Date.now())));
-      var hit = svg("rect", { x: 0, y: y0 - 3, width: g.width, height: LANE + 6, fill: "transparent", style: "cursor:pointer" });
+      var hit = svg("rect", { x: 0, y: y0 - 3, width: g.width, height: rowH, fill: "transparent", style: "cursor:pointer" });
       hit.addEventListener("click", function () {
         if (r.children && chartSelected === r.id) {
           chartExpanded[r.id] = !chartExpanded[r.id];
@@ -3586,7 +3624,7 @@
       // The triangle selects its row and expands or collapses it in one
       // click. Its area lies over the row's, so a click reaches only one.
       if (r.children) {
-        var toggle = svg("rect", { x: 0, y: y0 - 3, width: TOGGLE_W, height: LANE + 6, fill: "transparent", style: "cursor:pointer" });
+        var toggle = svg("rect", { x: 0, y: y0 - 3, width: g.stacked ? 36 : TOGGLE_W, height: rowH, fill: "transparent", style: "cursor:pointer" });
         toggle.addEventListener("click", function () {
           chartExpanded[r.id] = !chartExpanded[r.id];
           saveChartExpanded();
@@ -3599,7 +3637,7 @@
     });
 
     // Ignitions at the same moment merge into one mark with a count.
-    var ey = AXIS_H + flat.length * (LANE + LANE_GAP) + 4, cy = ey + 9;
+    var cy = ey + above + 9;
     root.appendChild(svgText({ x: 4, y: ey + 13, "font-size": 12, fill: cssVar("--text-tertiary"), "class": "row-name" }, translate("ignition_lane")));
     root.appendChild(svg("line", { x1: g.labelW, x2: g.labelW + g.plotW, y1: cy, y2: cy, stroke: cssVar("--border-color") }));
     var events = ignitionEvents(g), clusters = [];
@@ -3618,7 +3656,7 @@
     var failed = events.filter(function (ev) { return ev.failed; }).length;
     root.appendChild(svgText({ x: g.width - 2, y: ey + 13, "font-size": 11, "text-anchor": "end", fill: cssVar(failed ? "--failure-text" : "--text-tertiary") },
       translate("lane_ok", events.length - failed) + (failed ? translate("lane_failed", failed) : "")));
-    var eventHit = svg("rect", { x: g.labelW, y: ey - 2, width: g.plotW, height: 22, fill: "transparent" });
+    var eventHit = svg("rect", { x: g.labelW, y: ey + above - 2, width: g.plotW, height: 22, fill: "transparent" });
     eventHit.addEventListener("pointermove", function (e) { hoverAt(e, root, null, "overview"); });
     root.appendChild(eventHit);
 
@@ -3658,7 +3696,7 @@
       });
       tip.hidden = false;
       var scale = box.clientWidth / g.width;
-      placeTip(tip, box, g, t, ((rowY[rowId] != null ? rowY[rowId] : ey) + 28) * scale);
+      placeTip(tip, box, g, t, (rowY[rowId] != null ? rowY[rowId] + rowH : ey + above + EVENT_H) * scale);
     });
   }
 
@@ -4154,8 +4192,10 @@
     if (row.unread) head.appendChild(badge(row.unread === "sign_in" ? "failure" : "muted", translate("unread_" + row.unread)));
     head.appendChild(el("span", { class: "muted" + (group ? "" : " " + SENSITIVE), text: group ? (counted(row).length ? translate("pooled_note", counted(row).length) : translate("pooled_unread_note", row.children.length)) : row.sub }));
     head.appendChild(el("span", { class: "detail-tools" }, [maskButton(), snapshotButton("snapshot_detail", function () { return [$("chart-detail-wrap")]; })]));
+    var stats = el("div", { class: "detail-stats" });
+    head.appendChild(stats);
     if (ended(row)) {
-      head.appendChild(el("span", { class: "detail-stat" }, [document.createTextNode(translate("stat_last")),
+      stats.appendChild(el("span", { class: "detail-stat" }, [document.createTextNode(translate("stat_last")),
         el("strong", { text: pct(row.last) + (row.lastAt != null ? " · " + fmtDateTime(unixDate(row.lastAt)) : "") })]));
     }
     // The difference from the even pace: green with more left than the pace
@@ -4164,7 +4204,7 @@
     (ended(row) ? [] : [[translate(group ? "stat_total" : "stat_current"), pct(row.last)], [translate("stat_pace"), pct(pace)],
       [translate("stat_diff"), fmtDiff(diff), diff > 0 ? "ahead" : diff < 0 ? "behind" : ""],
       [translate("stat_to_reset"), row.reset ? fmtCountdown(row.reset * 1000 - Date.now()) : "—"]]).forEach(function (stat) {
-      head.appendChild(el("span", { class: "detail-stat" }, [document.createTextNode(stat[0]), el("strong", { class: stat[2] || null, text: stat[1] })]));
+      stats.appendChild(el("span", { class: "detail-stat" }, [document.createTextNode(stat[0]), el("strong", { class: stat[2] || null, text: stat[1] })]));
     });
 
     var H = 206, top = 22, bottom = 24, plotH = H - top - bottom;
@@ -4357,9 +4397,17 @@
     root.appendChild(dot);
     var hit = svg("rect", { x: g.labelW, y: top, width: g.plotW, height: plotH, fill: "transparent", tabindex: "0",
       "aria-label": translate("detail_keys") });
+    // A touch pointer leaves on release. Keep its reading until another
+    // tap. Let the browser take vertical scrolling and pinch zoom.
+    hit.addEventListener("pointerdown", function (e) {
+      if (e.pointerType !== "touch") return;
+      e.preventDefault(); // Mouse focus would replace this time with the last sample.
+      hoverAt(e, root, row.id, "detail");
+    });
     hit.addEventListener("pointermove", function (e) { hoverAt(e, root, row.id, "detail"); });
+    hit.addEventListener("pointercancel", function () { setHover(null); });
     root.appendChild(hit);
-    root.addEventListener("pointerleave", function () { setHover(null); });
+    root.addEventListener("pointerleave", function (e) { if (e.pointerType !== "touch") setHover(null); });
     box.appendChild(root);
     var tip = el("div", { class: "tooltip", hidden: true });
     box.appendChild(tip);
@@ -4449,9 +4497,8 @@
   // The detail chart's heading goes, as a column (.side), into the blank
   // left of the plot that lines the plot up with the overview; the plot
   // stays where it is. The y-axis labels keep the right SIDE_GAP pixels of
-  // the blank. Where the blank is too narrow, in a chart below 640 pixels
-  // wide (labelW 132), or too short for the heading, such as with a long
-  // name, the heading stays above the chart.
+  // the blank. With stacked bands, or a heading taller than the chart,
+  // the heading stays above the chart.
   var SIDE_GAP = 46;
   function placeDetailHead(wrap, head, box, g) {
     wrap.classList.remove("side");
@@ -6521,6 +6568,9 @@
     renderChart();
   });
   renderRangeButtons();
+  document.addEventListener("pointerdown", function (e) {
+    if (hoverSource === "detail" && !e.target.matches("#chart-detail rect[tabindex]")) setHover(null);
+  });
   chartCard.addEventListener("pointerenter", function () { chartPointer = true; });
   chartCard.addEventListener("pointerleave", function () {
     chartPointer = false;
