@@ -314,7 +314,7 @@
       account_order_hint: "拖动手柄调整额度卡片和图表的默认顺序，拖动时按 Esc 可取消。",
       account_name_aria: "{0} 的名称", account_weight_aria: "{0} 的权重", weight_default: "套餐默认值 {0}",
       weight: "权重", weight_hint: "同一服务有多个账号时，合计按权重平均剩余额度。权重须大于 0，可带小数；留空使用输入框中提示的套餐默认值。",
-      plan: "套餐：{0}", weight_invalid: "权重必须是大于 0 的数字",
+      weight_invalid: "权重必须是大于 0 的数字",
       blocked_5h: "5 小时额度已用完", blocked_7d: "7 天额度已用完", blocked_other: "{0}额度已用完",
       blocked_until: "{0} 重置后恢复点火", blocked_wait: "额度恢复后恢复点火",
       paused_until: "暂停至 {0}", failures: "失败 {0} 次", rolling: "窗口未开始", normal: "正常",
@@ -528,7 +528,7 @@
       account_order_hint: "Drag a handle to set the default order of quota cards and charts; press Esc during a drag to cancel.",
       account_name_aria: "Name of {0}", account_weight_aria: "Weight of {0}", weight_default: "Plan default: {0}",
       weight: "Weight", weight_hint: "For services with several accounts, the total averages their remaining quota by weight. Weights must be above 0 and may have decimals; an empty field uses the plan default shown in it.",
-      plan: "Plan: {0}", weight_invalid: "The weight must be a number above 0",
+      weight_invalid: "The weight must be a number above 0",
       blocked_5h: "5-hour quota used up", blocked_7d: "7-day quota used up", blocked_other: "{0} quota used up",
       blocked_until: "Ignition resumes after the reset at {0}", blocked_wait: "Ignition resumes when the quota recovers",
       paused_until: "Paused until {0}", failures: "{0} failures", rolling: "Window not started", normal: "Normal",
@@ -1692,11 +1692,12 @@
         } });
       if (refresh) refreshState.button = refresh;
       card.appendChild(el("div", { class: "account-head" }, [
-        el("span", { class: "type-badge type-" + account.provider }, maskedNodes(account.title).concat(
-          pooledAccount && weight !== 1 ? [el("span", { class: "account-weight", title: translate("weight"), text: "×" + fmtWeight(weight) })] : []
-        )),
+        el("span", { class: "type-badge type-" + account.provider }, [
+          el("span", { class: "type-badge-label", title: masked ? null : account.title }, maskedNodes(account.title)),
+          pooledAccount && weight !== 1 ? el("span", { class: "account-weight", title: translate("weight"), text: "×" + fmtWeight(weight) }) : null
+        ]),
         el("span", { class: "account-email " + SENSITIVE, title: masked ? null : account.email || account.name, text: account.email || account.name }),
-        account.plan ? el("span", { class: "account-plan", text: translate("plan", account.plan) }) : null
+        account.plan ? el("span", { class: "account-plan", title: account.plan, text: account.plan }) : null
       ]));
       var footer = el("div", { class: "account-footer" });
       groups.forEach(function (group, i) {

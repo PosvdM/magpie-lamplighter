@@ -374,10 +374,16 @@ test("account cards put the plan by the identity and keep footer actions out of 
   cards.children.forEach((card, i) => {
     const heading = card.children[0], footer = card.children.at(-1);
     assert.equal(heading.children.length, i ? 2 : 3);
-    if (!i) assert.equal(heading.children[2].textContent, "plan: Pro");
+    if (!i) {
+      assert.equal(heading.children[2].textContent, "Pro");
+      assert.equal(heading.children[2].attrs.title, "Pro");
+    }
     assert.ok(heading.children.every(node => node.tagName === "SPAN"));
     assert.match(heading.children[0].attrs.class, /type-badge/);
+    assert.equal(heading.children[0].children[0].attrs.class, "type-badge-label");
+    assert.equal(heading.children[0].children[0].attrs.title, i ? "GPT#second" : "GPT#first");
     assert.match(heading.children[1].attrs.class, /account-email account-sensitive/);
+    assert.equal(heading.children[1].attrs.title, i ? "second@example.com" : "first@example.com");
     assert.match(heading.children[0].children.at(-1).attrs.class, /account-weight/);
     const tools = footer.children[0];
     assert.match(tools.attrs.class, /account-tools no-snapshot/);
@@ -388,6 +394,23 @@ test("account cards put the plan by the identity and keep footer actions out of 
       assert.match(button.attrs.class, /no-snapshot/);
     });
   });
+  // Masked cards omit tooltips that would reveal account titles or emails.
+  ctx.masked = true;
+  ctx.renderAccounts();
+  cards.children.forEach((card) => {
+    const heading = card.children[0];
+    assert.equal(heading.children[0].children[0].attrs.title, null);
+    assert.equal(heading.children[1].attrs.title, null);
+  });
+  const i18n = vm.createContext({});
+  vm.runInContext(pageVar("I18N"), i18n);
+  assert.equal(vm.runInContext("I18N.zh.plan", i18n), undefined);
+  assert.equal(vm.runInContext("I18N.en.plan", i18n), undefined);
+  const css = fs.readFileSync(path.join(__dirname, "page.css"), "utf8");
+  assert.match(css, /\.account-head \{[^}]*flex-wrap: nowrap;/);
+  assert.match(css, /\.account-email \{[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
+  assert.match(css, /\.account-plan \{[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
+  assert.match(css, /@container \(max-width: 292px\) \{[^}]*\.account-head \{ flex-wrap: wrap; \}/);
   assert.match(source, /copy.querySelectorAll\("\.no-snapshot,/);
 });
 
@@ -465,7 +488,7 @@ test("an account whose usage Magpie withholds says so on its card, keeps its pla
   const blocks = withheld.children.filter(node => node.attrs.class === "quota-group");
   assert.deepEqual(blocks.map(block => block.children.map(node => node.textContent)), [["usage_withheld", "usage_withheld_note"]]);
   assert.equal(withheld.children.filter(node => node.attrs.class === "error-text").length, 0);
-  assert.equal(withheld.children[0].children.at(-1).textContent, "plan: Pro");
+  assert.equal(withheld.children[0].children.at(-1).textContent, "Pro");
   const buttons = card => card.children.at(-1).children.at(-1).children.map(node => node.textContent || node.attrs["aria-label"]);
   assert.deepEqual(buttons(withheld), ["snapshot_card"]);
   assert.deepEqual(buttons(codex), ["refresh", "snapshot_card"]);
