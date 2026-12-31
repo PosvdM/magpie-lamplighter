@@ -1714,7 +1714,8 @@
       var footer = el("div", { class: "account-footer" });
       groups.forEach(function (group, i) {
         var block = el("div", { class: "quota-group" });
-        if (group.source_label && group.source_label !== providerTitle(account.provider)) {
+        // A title only tells the groups shown on this card apart.
+        if (groups.length > 1 && group.source_label && group.source_label !== providerTitle(account.provider)) {
           block.appendChild(el("div", { class: "group-title", text: group.source_label }));
         }
         (group.windows || []).forEach(function (w) { block.appendChild(quotaRow(group, w, meterIndex++, index)); });
