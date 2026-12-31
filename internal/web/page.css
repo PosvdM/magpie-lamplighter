@@ -616,6 +616,7 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
 .reset-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
 .reset-footer .hint { margin-left: auto; }
 #reset-message:not(:empty) { margin-top: 8px; }
+#reset-more[aria-disabled="true"] { opacity: 0.6; cursor: wait; }
 @media (min-width: 901px) {
   .reset-when, .reset-state, .reset-service { white-space: nowrap; }
   #reset-table .badge { white-space: nowrap; }

@@ -1139,6 +1139,35 @@ test("更新重置首屏时保留未变化的历史，首屏变化后重新分�
   assert.equal(feed.failed, true);
   assert.equal(feed.loading, false);
   assert.equal(feed.pages[0].items[0].id, "c");
+  assert.deepEqual(plain(feed.previous.map(p => p.items[0].id)), ["a", "b"]);
+});
+
+test("重读已展开的重置历史时不逐页收缩，再次轮询保留重试按钮", () => {
+  const pages = ids => ids.map((id, i) => ({ items: [{ id, state: "completed" }], more: i === 0 }));
+  const feed = { source: "agy", site: "Agy Reset", pages: pages(["c"]), previous: pages(["a", "b"]), due: Infinity, loading: true };
+  const nodes = {};
+  const ctx = context(["updateResets", "resetRows", "resetOrder", "resetMessage", "nextResetPage", "parseTime"], {
+    contentReady: true, magpie: { visible: true }, document: {}, keyAsked: () => false,
+    resetFeeds: [feed], resetLimit: 15, resetFilter: "all", resetDrawn: "", lang: "zh", status: {},
+    zoneKey: () => "UTC", shifted: d => d, translate: key => key, el: (tag, attrs, children) => ({ tag, attrs, children }),
+    $: id => nodes[id] ||= { appendChild(v) { this.nodes.push(v); }, setAttribute(k, v) { this[k] = v; }, querySelectorAll: () => [] },
+    clear: el => { el.nodes = []; }, appendReset: (body, row) => body.appendChild(row.item.id),
+  });
+  ctx.updateResets();
+  assert.deepEqual(nodes["reset-rows"].nodes, ["a", "b"]);
+  assert.equal(nodes["reset-more"].hidden, false);
+  assert.equal(nodes["reset-more"]["aria-disabled"], "true");
+  Object.assign(feed, { loading: false, failed: true, retry: Infinity });
+  ctx.updateResets();
+  const error = nodes["reset-message"].nodes[0];
+  assert.equal(error.children[1].tag, "button");
+  ctx.updateResets();
+  assert.equal(nodes["reset-message"].nodes[0], error);
+  assert.deepEqual(nodes["reset-rows"].nodes, ["a", "b"]);
+  Object.assign(feed, { failed: false, pages: pages(["c", "d"]) });
+  ctx.updateResets();
+  assert.deepEqual(nodes["reset-rows"].nodes, ["c", "d"]);
+  assert.equal(feed.previous, null);
 });
 
 // ---- Events ----

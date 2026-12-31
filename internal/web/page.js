@@ -1888,9 +1888,9 @@
 
   // 上游新增记录时页码会移动。先按站内信号 ID 去重，再合并同一排期的不同帖子。
   // 各站点独立处理，时间和范围恰好相同的两个服务不能合并。
-  function resetRows(feed, now) {
+  function resetRows(feed, now, pages) {
     var signals = new Map(), events = new Map();
-    feed.pages.forEach(function (page) {
+    (pages || feed.pages).forEach(function (page) {
       page.items.forEach(function (r) {
         var prev = signals.get(r.id);
         if (!prev || (r.version || 1) > (prev.version || 1)) signals.set(r.id, r);
@@ -1979,8 +1979,11 @@
       if (page === 1) {
         feed.due = Date.now() + (data.fresh_for || 300) * 1000;
         delete data.fresh_for;
-        // 首屏有变化时重新按需翻页，避免沿用已经移动或撤销的旧记录。
-        if (JSON.stringify(feed.pages[0]) !== JSON.stringify(data)) feed.pages = [];
+        // 页码可能已移动。重读时单独保留上次展开的记录，不把两次读取混排。
+        if (JSON.stringify(feed.pages[0]) !== JSON.stringify(data)) {
+          if (!feed.previous && feed.pages.length > 1) feed.previous = feed.pages;
+          feed.pages = [];
+        }
       }
       feed.pages[page - 1] = data;
     }).catch(function () {
@@ -2000,35 +2003,45 @@
     return 0;
   }
 
+  function resetMessage(failed, loading, empty) {
+    var message = $("reset-message"), stamp = [lang, loading, empty].concat(failed.map(function (f) { return f.source; })).join("/");
+    // 相同的失败提示无需重复播报，也不应把焦点从“重试”上移开。
+    if (message.resetStamp === stamp) return;
+    message.resetStamp = stamp;
+    clear(message);
+    failed.forEach(function (feed) {
+      message.appendChild(el("div", { class: "error-text" }, [translate("reset_error", feed.site),
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", text: translate("retry"), onclick: function () {
+          feed.failed = false;
+          updateResets();
+        } })]));
+    });
+    if (loading || (empty && !failed.length)) message.appendChild(el("div", {
+      class: empty ? "empty" : "hint", text: translate(loading ? "loading" : "reset_none")
+    }));
+  }
+
   // 切换筛选时，尚未返回的请求只更新自己的来源。
   function updateResets() {
     if (!contentReady || $("view-quota").hidden || !magpie.visible || document.hidden || keyAsked()) return;
-    var now = Date.now(), rows = [], more = false, loading = false, message = $("reset-message");
-    clear(message);
+    var now = Date.now(), rows = [], more = false, loading = false, failed = [];
     resetFeeds.forEach(function (feed) {
       if (resetFilter !== "all" && feed.source !== resetFilter) return;
       var entries = resetRows(feed, now), last = feed.pages[feed.pages.length - 1];
-      rows = rows.concat(entries);
       var need = nextResetPage(feed, entries, resetLimit, now);
       if (need && !feed.loading && (!feed.failed || now >= feed.retry)) loadResetPage(feed, need);
-      if (feed.failed && need) {
-        message.appendChild(el("div", { class: "error-text" }, [translate("reset_error", feed.site),
-          el("button", { class: "btn btn-ghost btn-sm", type: "button", text: translate("retry"), onclick: function () {
-            feed.failed = false;
-            updateResets();
-          } })]));
-      }
-      if (last && last.more && !need) more = true;
+      if (!need) feed.previous = null;
+      rows = rows.concat(feed.previous ? resetRows(feed, now, feed.previous) : entries);
+      if (feed.failed && need) failed.push(feed);
+      else if (last && last.more) more = true;
       if (feed.loading) loading = true;
     });
     rows.sort(resetOrder);
     var limit = rows.filter(function (r) { return r.pending; }).length + resetLimit;
     $("reset-more").hidden = rows.length <= limit && !more;
-    $("reset-more").disabled = loading;
+    $("reset-more").setAttribute("aria-disabled", String(loading));
     $("reset-collapse").hidden = resetLimit === 5;
-    if (loading || (!rows.length && !message.firstChild)) message.appendChild(el("div", {
-      class: rows.length ? "hint" : "empty", text: translate(loading ? "loading" : "reset_none")
-    }));
+    resetMessage(failed, loading, !rows.length);
     var visible = rows.slice(0, limit), body = $("reset-rows");
     $("reset-table").hidden = !visible.length;
     // 状态轮询只更新倒计时，避免打断阅读、选取原文和键盘操作。
@@ -6763,7 +6776,11 @@
     resetLimit = 5;
     updateResets();
   });
-  $("reset-more").addEventListener("click", function () { resetLimit += 10; updateResets(); });
+  $("reset-more").addEventListener("click", function () {
+    if (this.getAttribute("aria-disabled") === "true") return;
+    resetLimit += 10;
+    updateResets();
+  });
   $("reset-collapse").addEventListener("click", function () { resetLimit = 5; updateResets(); });
   document.addEventListener("visibilitychange", updateResets);
   $("events-more").addEventListener("click", function () { eventsExpanded = !eventsExpanded; renderEvents(); });
