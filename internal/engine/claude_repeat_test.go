@@ -62,6 +62,36 @@ func TestClaudeRepeatedReading(t *testing.T) {
 	}
 }
 
+func TestClaudeRepeatAfterReset(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{t: round3At(13, 0, 0, 0)}
+	at, reset := c.t.Add(-time.Minute), c.t.Add(30*time.Minute)
+	card := claudeCard("3", at, reset, 90)
+	e, h, _ := newKeptClaudeEngine(t, c, card)
+	e.poll(ctx, e.config(), c.t, "", false)
+	elapsed := claudeCard("3", at, time.Time{}, 100)
+	elapsed.ReadAt = at.Add(-80 * time.Nanosecond)
+	poll := func(since time.Time, want string) {
+		t.Helper()
+		elapsed.Groups[0].Windows[0].Elapsed = since
+		setKept(h, elapsed)
+		e.poll(ctx, e.config(), c.t, "", false)
+		if got := claudeError(e); got != want {
+			t.Fatalf("now %s, notReadSince %s: got %q, want %q", c.t, since, got, want)
+		}
+	}
+	poll(reset, errOlderKeptCard.Error()) // The reset is still in the future.
+	c.add(35 * time.Minute)
+	poll(reset, "")
+	if w := statusWindow(e, "3", quota.WindowFiveHour); !w.ReadAt.Equal(at) || w.Remaining != 100 || !w.Reset.IsZero() {
+		t.Fatalf("renewed window: %+v", w)
+	}
+	poll(time.Time{}, errOlderKeptCard.Error())
+	poll(reset.Add(-time.Second), errOlderKeptCard.Error())
+	elapsed.Groups[0].Windows[1].Remaining++
+	poll(reset, errOlderKeptCard.Error())
+}
+
 func TestClaudeRepeatRequiresIdenticalContent(t *testing.T) {
 	for name, change := range map[string]func(*host.KeptQuota){
 		"plan":           func(k *host.KeptQuota) { k.Plan = "max" },

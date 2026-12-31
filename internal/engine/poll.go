@@ -287,20 +287,30 @@ func (e *Engine) setKeptNotRead(pin string, notRead bool) {
 // repeatedClaudeCard recognizes the earlier timestamp of the same Claude
 // headers. Magpie's NoteClaudeLimits samples the clock twice: claudeReadAt
 // uses the first time, withHeardClaude the second (yetone/magpie#12090).
-func repeatedClaudeCard(k, last host.KeptQuota) bool {
+func repeatedClaudeCard(k, last host.KeptQuota, now time.Time) bool {
 	if gap := last.ReadAt.Sub(k.ReadAt); gap <= 0 || gap > time.Millisecond {
 		return false
 	}
 	k.ReadAt = last.ReadAt
+	if reflect.DeepEqual(k, last) {
+		return true
+	}
+	// Magpie may show the same reading after a reset. Compare it with
+	// what renewElapsed shows now, including the exact reset time Magpie
+	// must supply as notReadSince. Never advance the saved snapshot.
+	last = cloneClaudeCard(last)
+	for _, g := range last.Groups {
+		for i, w := range g.Windows {
+			if w.Reset.After(last.ReadAt) && !w.Reset.After(now) {
+				g.Windows[i] = elapsedWindow(w)
+			}
+		}
+	}
 	return reflect.DeepEqual(k, last)
 }
 
-// keptSnapshot owns its slices even if the host reuses them. Only Claude
-// needs more than the time of the reading.
-func keptSnapshot(cred *Cred, k host.KeptQuota) host.KeptQuota {
-	if cred.Provider != "claude" {
-		return host.KeptQuota{ReadAt: k.ReadAt}
-	}
+// cloneClaudeCard owns its slices even if the host reuses them.
+func cloneClaudeCard(k host.KeptQuota) host.KeptQuota {
 	k.Groups = slices.Clone(k.Groups)
 	for i := range k.Groups {
 		k.Groups[i].Windows = slices.Clone(k.Groups[i].Windows)
@@ -374,12 +384,14 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) (ta
 	if !k.Unreadable && !(k.NotRead && len(k.Groups) == 0) {
 		last := e.keptGood[k.Pin]
 		if k.ReadAt.Before(last.ReadAt) {
-			if cred.Provider != "claude" || !repeatedClaudeCard(k, last) {
+			if cred.Provider != "claude" || !repeatedClaudeCard(k, last, e.now()) {
 				return true, errOlderKeptCard
 			}
 			stale = errRepeatedClaudeCard
+		} else if cred.Provider == "claude" {
+			e.keptGood[k.Pin] = cloneClaudeCard(k)
 		} else {
-			e.keptGood[k.Pin] = keptSnapshot(cred, k)
+			e.keptGood[k.Pin] = host.KeptQuota{ReadAt: k.ReadAt}
 		}
 		e.mu.Lock()
 		if e.pollErrs[k.Pin] == errOlderKeptCard.Error() {
@@ -1852,6 +1864,12 @@ func alertBaseline(g *store.GroupState) *store.GroupState {
 	return &before
 }
 
+// elapsedWindow is the full window shown after its known reset passes.
+func elapsedWindow(w quota.Window) quota.Window {
+	w.Remaining, w.Reset, w.Elapsed = 100, time.Time{}, w.Reset
+	return w
+}
+
 // renewElapsed renews the windows of cred, an account whose quota comes
 // only from Magpie, whose reset has passed: each becomes a full window
 // (remaining 100) of a cycle that has not started (no reset), as the
@@ -1907,9 +1925,7 @@ func (e *Engine) renewElapsed(ctx context.Context, cfg config.Config, cred *Cred
 				rg = &quota.RawGroup{Key: strings.TrimPrefix(key, prefix), SourceLabel: g.SourceLabel}
 				renewed[at][key] = rg
 			}
-			full := w.Window
-			full.Remaining, full.Reset, full.Elapsed = 100, time.Time{}, w.Reset
-			rg.Windows = append(rg.Windows, full)
+			rg.Windows = append(rg.Windows, elapsedWindow(w.Window))
 			magpieRead := w.MagpieReadAt
 			if magpieRead.IsZero() {
 				magpieRead = w.ReadAt

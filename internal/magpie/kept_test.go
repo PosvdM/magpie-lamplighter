@@ -147,6 +147,18 @@ func TestKeptIdleWindows(t *testing.T) {
 	}
 }
 
+func TestClaudeKeptResetMarker(t *testing.T) {
+	reset := time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC)
+	zero := 0.0
+	groups, err := keptClaude([]keptWindow{{Name: "5 hours", Used: &zero, NotReadSince: &reset}})
+	if err != nil || len(groups) != 1 || len(groups[0].Windows) != 1 {
+		t.Fatalf("Claude groups %+v, %v", groups, err)
+	}
+	if w := groups[0].Windows[0]; !w.Elapsed.Equal(reset) || w.Remaining != 100 || !w.Reset.IsZero() {
+		t.Fatalf("elapsed window: %+v", w)
+	}
+}
+
 // keptOf carries the card's plan, and tells a card whose last reading
 // failed or was put off.
 func TestKeptOfPlanAndUnreadable(t *testing.T) {
