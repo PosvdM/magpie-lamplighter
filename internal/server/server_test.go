@@ -65,6 +65,20 @@ func do(t *testing.T, h http.Handler, method, path, body string) (int, map[strin
 	return rec.Code, out
 }
 
+func TestResetPageRequiresTokenAndKnownSource(t *testing.T) {
+	s, _ := newServer(t)
+	h := s.Handler()
+	rec := internalRequest(h, http.MethodGet, "/api/resets?source=codex&page=1", "127.0.0.1:8317", nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("no token: %d", rec.Code)
+	}
+	for _, query := range []string{"source=other&page=1", "source=codex&page=-1", "source=agy&page=0", "source=agy", "page=1"} {
+		if code, _ := do(t, h, http.MethodGet, "/api/resets?"+query, ""); code != http.StatusBadRequest {
+			t.Errorf("%s: %d", query, code)
+		}
+	}
+}
+
 func TestConfigPatchIsSavedAndApplied(t *testing.T) {
 	s, store := newServer(t)
 	h := s.Handler()

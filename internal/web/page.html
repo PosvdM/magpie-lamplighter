@@ -130,6 +130,27 @@
     </details>
   </section>
 
+  <section class="card" id="reset-card">
+    <div class="block-head">
+      <h2 class="block-title" data-i18n="resets">重置</h2>
+      <div class="segmented" id="reset-filter" role="group" aria-label="重置来源" data-i18n-aria-label="reset_source">
+        <button type="button" class="seg" data-value="all" aria-pressed="true" data-i18n="reset_all">全部</button>
+        <button type="button" class="seg" data-value="codex" aria-pressed="false">Codex</button>
+        <button type="button" class="seg" data-value="agy" aria-pressed="false">Antigravity</button>
+      </div>
+    </div>
+    <table id="reset-table" hidden aria-label="重置" data-i18n-aria-label="resets">
+      <thead><tr><th data-i18n="reset_time">时间</th><th data-i18n="col_status">状态</th><th data-i18n="col_service">服务</th><th data-i18n="reset_scope">重置范围</th><th class="num" data-i18n="reset_confidence">置信度</th><th></th></tr></thead>
+      <tbody id="reset-rows"></tbody>
+    </table>
+    <div id="reset-message" role="status" aria-atomic="false"></div>
+    <div class="reset-footer">
+      <button id="reset-more" class="btn btn-ghost btn-sm" type="button" hidden data-i18n="reset_more">显示更多</button>
+      <button id="reset-collapse" class="btn btn-ghost btn-sm" type="button" hidden data-i18n="collapse">收起</button>
+      <span class="hint" data-i18n="reset_hint">来自 Did Codex Reset 和 Agy Reset，不代表你的账号已重置。</span>
+    </div>
+  </section>
+
   <section class="card">
     <div class="block-head">
       <h2 class="block-title" data-i18n="events">事件</h2>

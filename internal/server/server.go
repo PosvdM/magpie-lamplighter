@@ -19,6 +19,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -194,6 +195,23 @@ func (s *Server) routes(page []byte, public bool) http.Handler {
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.status())
+	})
+	mux.HandleFunc("GET /api/resets", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		page, err := strconv.Atoi(q.Get("page"))
+		if err != nil || page < 1 {
+			writeError(w, http.StatusBadRequest, errors.New("page 必须为正整数"))
+			return
+		}
+		data, err := s.engine.ResetPage(r.Context(), q.Get("source"), page)
+		switch {
+		case errors.Is(err, engine.ErrResetSource):
+			writeError(w, http.StatusBadRequest, err)
+		case err != nil:
+			writeError(w, http.StatusBadGateway, errors.New("暂时无法读取重置记录"))
+		default:
+			writeJSON(w, http.StatusOK, data)
+		}
 	})
 	mux.HandleFunc("GET /api/history", func(w http.ResponseWriter, r *http.Request) {
 		resp, err := s.engine.HistoryRange(r.Context(), r.URL.Query().Get("range"), r.URL.Query().Get("window"))

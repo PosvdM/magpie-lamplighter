@@ -93,7 +93,7 @@ Antigravity 的 `model` 作用于所有未在 `models` 中单独指定模型的�
 
 ## 重置信号转发
 
-`codex_reset_updates` 控制 [Did Codex Reset](https://didcodexreset.com/zh.html)（Codex）的转发，`agy_reset_updates` 控制 [Agy Reset](https://agyreset.com/zh)（Antigravity）的转发。两者互不影响，配置项相同：
+`codex_reset_updates` 控制 [Did Codex Reset](https://didcodexreset.com/zh.html)（Codex）的转发，`agy_reset_updates` 控制 [Agy Reset](https://agyreset.com/zh)（Antigravity）的转发。开关只控制后台转发。打开额度页时，即使两个开关都关闭，插件也会向两个站点查询[重置排期和历史记录](./architecture.md#重置排期和历史记录)。两者互不影响，配置项相同：
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |

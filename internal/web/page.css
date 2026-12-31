@@ -600,6 +600,56 @@ td.actions { text-align: right; }
 .tooltip .note.failed { color: var(--failure-text); }
 details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; margin-top: 10px; }
 
+/* 第三方重置记录。窄屏时，时间和状态在上，范围和置信度在下。 */
+#reset-table { overflow-wrap: anywhere; }
+#reset-table .badge { white-space: normal; }
+#reset-table .badge-dot { flex: none; }
+#reset-table .actions { padding: 0; width: 1%; white-space: nowrap; }
+.reset-when { font: 12px/1.6 var(--font-mono); color: var(--text-secondary); }
+.reset-countdown { color: var(--amber-text); font-family: var(--font); }
+.reset-service { font-weight: 600; }
+.reset-scope, .reset-confidence { color: var(--text-secondary); }
+.reset-confidence span { display: none; }
+.reset-detail td { background-color: var(--bg-tertiary); }
+.reset-links { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--text-secondary); }
+.reset-original { margin-top: 8px; line-height: 1.6; white-space: pre-wrap; }
+.reset-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.reset-footer .hint { margin-left: auto; }
+#reset-message > :not([hidden]) { margin-top: 8px; }
+#reset-more[aria-disabled="true"] { opacity: 0.6; cursor: wait; }
+@media (min-width: 901px) {
+  .reset-when, .reset-state, .reset-service { white-space: nowrap; }
+  #reset-table .badge { white-space: nowrap; }
+  .reset-scope { width: 100%; }
+}
+@media (max-width: 900px) {
+  #reset-table:not([hidden]), #reset-rows, #reset-table td, #reset-table .reset-detail:not([hidden]) { display: block; }
+  #reset-table thead { display: none; }
+  #reset-table .actions { width: auto; grid-area: action; }
+  .reset-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px 10px;
+    grid-template-areas: "when state service action" "scope scope confidence confidence";
+    border-bottom: 1px solid var(--border-color); padding: 8px 0;
+  }
+  .reset-row td { padding: 0; min-width: 0; border: 0; }
+  .reset-when { grid-area: when; overflow-wrap: normal; }
+  .reset-state { grid-area: state; }
+  .reset-service { grid-area: service; }
+  .reset-scope { grid-area: scope; font-size: 12px; }
+  .reset-confidence { grid-area: confidence; font-size: 12px; }
+  .reset-confidence span { display: inline; font-family: var(--font); }
+}
+@media (520px < width <= 900px) {
+  #reset-rows { display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content max-content; column-gap: 10px; }
+  .reset-row, .reset-detail { grid-column: 1 / -1; }
+  .reset-row { grid-template-columns: subgrid; }
+}
+@media (max-width: 520px) {
+  #reset-filter .seg { padding-inline: 8px; }
+  .reset-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "when state" "service confidence" "scope action"; }
+  .reset-state { text-align: right; max-width: 124px; }
+}
+
 /* The rows share columns (subgrid). On a small screen each detail gets
    its own line under the type and group. */
 .events {
