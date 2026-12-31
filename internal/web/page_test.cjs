@@ -449,7 +449,8 @@ test("cards leave out hidden groups and groups without windows", () => {
   ctx.renderAccounts();
   assert.deepEqual(cards.children.map(card => card.attrs["data-account"]), ["a", "c"]);
   const blocks = card => card.children.filter(node => node.attrs.class === "quota-group");
-  assert.deepEqual(blocks(cards.children[0]).map(block => block.children[0].textContent), ["Gemini"]);
+  // The retired and hidden groups do not count: the one shown has no title.
+  assert.deepEqual(blocks(cards.children[0]).map(block => block.children.map(node => node.attrs.class)), [["quota-row"]]);
   assert.equal(blocks(cards.children[1]).length, 0);
   assert.deepEqual(cards.children[1].children.filter(node => node.attrs.class === "error-text").map(node => node.textContent), ["failed"]);
 });
@@ -4704,12 +4705,16 @@ test("a hidden quota group leaves its card block, and an account with only hidde
   assert.deepEqual(cards.children.map(card => card.attrs["data-account"]), ["ag", "broken"]);
   const blocks = cards.children[0].children.filter(node => node.attrs.class === "quota-group");
   assert.equal(blocks.length, 1);
-  // The one group left keeps its title.
-  assert.equal(blocks[0].children[0].attrs.class, "group-title");
-  assert.equal(blocks[0].children[0].textContent, "Gemini");
+  // The one group left has no title: its windows follow the card's head.
+  assert.deepEqual(blocks[0].children.map(node => [node.attrs.class, node.textContent]), [["quota-row", "Gemini"]]);
+  assert.equal(cards.children[0].children[1], blocks[0]);
   ctx.status.config = {};
   ctx.renderAccounts();
   assert.deepEqual(cards.children.map(card => card.attrs["data-account"]), ["ag", "ag-cg", "broken"]);
+  // Titles tell several groups apart, counted for each card on its own.
+  const titles = card => card.children.filter(node => node.attrs.class === "quota-group")
+    .map(block => block.children.filter(node => node.attrs.class === "group-title").map(node => node.textContent));
+  assert.deepEqual(cards.children.map(titles), [[["Gemini"], ["Claude / GPT"]], [[]], []]);
 });
 
 test("a hidden quota group has no chart rows, total or table rows, also from history alone", () => {
@@ -5503,7 +5508,7 @@ test("an agy-cli account Magpie reads only when asked shows its reading, says wh
   ctx.renderAccounts();
   const [read, unread] = cards.children;
   const blocks = card => card.children.filter(node => node.attrs.class === "quota-group").map(block => block.children.map(node => node.textContent));
-  assert.deepEqual(blocks(read), [["Gemini", "gemini-5h"]]);
+  assert.deepEqual(blocks(read), [["gemini-5h"]]);
   assert.deepEqual(blocks(unread), [["usage_not_read", "usage_not_read_note"]]);
   for (const card of [read, unread]) {
     const refresh = card.children.at(-1).children.at(-1).children[0];
