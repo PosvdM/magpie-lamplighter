@@ -2004,21 +2004,27 @@
   }
 
   function resetMessage(failed, loading, empty) {
-    var message = $("reset-message"), stamp = [lang, loading, empty].concat(failed.map(function (f) { return f.source; })).join("/");
-    // 相同的失败提示无需重复播报，也不应把焦点从“重试”上移开。
-    if (message.resetStamp === stamp) return;
-    message.resetStamp = stamp;
-    clear(message);
-    failed.forEach(function (feed) {
-      message.appendChild(el("div", { class: "error-text" }, [translate("reset_error", feed.site),
-        el("button", { class: "btn btn-ghost btn-sm", type: "button", text: translate("retry"), onclick: function () {
-          feed.failed = false;
-          updateResets();
-        } })]));
-    });
-    if (loading || (empty && !failed.length)) message.appendChild(el("div", {
-      class: empty ? "empty" : "hint", text: translate(loading ? "loading" : "reset_none")
-    }));
+    var message = $("reset-message");
+    // 两个站点独立刷新。保留各自的“重试”按钮，避免另一站点的进度变化移走焦点。
+    if (message.resetLang !== lang) {
+      message.resetLang = lang;
+      clear(message);
+      resetFeeds.forEach(function (feed) {
+        feed.alert = el("div", { class: "error-text" }, [translate("reset_error", feed.site),
+          el("button", { class: "btn btn-ghost btn-sm", type: "button", text: translate("retry"), onclick: function () {
+            feed.failed = false;
+            updateResets();
+          } })]);
+        message.appendChild(feed.alert);
+      });
+      message.progress = el("div");
+      message.appendChild(message.progress);
+    }
+    resetFeeds.forEach(function (feed) { feed.alert.hidden = !failed.includes(feed); });
+    var text = loading ? translate("loading") : empty && !failed.length ? translate("reset_none") : "";
+    message.progress.className = empty ? "empty" : "hint";
+    message.progress.hidden = !text;
+    if (message.progress.textContent !== text) message.progress.textContent = text;
   }
 
   // 切换筛选时，尚未返回的请求只更新自己的来源。

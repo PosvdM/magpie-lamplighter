@@ -1163,11 +1163,15 @@ test("重读已展开的重置历史时不逐页收缩，再次轮询保留重�
   assert.equal(error.children[1].tag, "button");
   ctx.updateResets();
   assert.equal(nodes["reset-message"].nodes[0], error);
+  ctx.resetMessage([feed], true, false);
+  assert.equal(nodes["reset-message"].nodes[0], error, "另一站点加载时保留重试按钮");
+  assert.equal(error.hidden, false);
   assert.deepEqual(nodes["reset-rows"].nodes, ["a", "b"]);
   Object.assign(feed, { failed: false, pages: pages(["c", "d"]) });
   ctx.updateResets();
   assert.deepEqual(nodes["reset-rows"].nodes, ["c", "d"]);
   assert.equal(feed.previous, null);
+  assert.equal(error.hidden, true);
 });
 
 // ---- Events ----
