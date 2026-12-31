@@ -237,9 +237,9 @@ func (e *Engine) pollKept(ctx context.Context) {
 		if !known[k.Pin] {
 			continue
 		}
-		if taken, older := e.takeKept(ctx, k, true); taken {
+		if taken, stale := e.takeKept(ctx, k, true); taken {
 			carded[k.Pin] = true
-			if !older {
+			if stale == nil {
 				e.noteKeptCardOK(ctx, k)
 			}
 		}
@@ -284,6 +284,30 @@ func (e *Engine) setKeptNotRead(pin string, notRead bool) {
 	}
 }
 
+// repeatedClaudeCard recognizes the earlier timestamp of the same Claude
+// headers. Magpie's NoteClaudeLimits samples the clock twice: claudeReadAt
+// uses the first time, withHeardClaude the second (yetone/magpie#12090).
+func repeatedClaudeCard(k, last host.KeptQuota) bool {
+	if gap := last.ReadAt.Sub(k.ReadAt); gap <= 0 || gap > time.Millisecond {
+		return false
+	}
+	k.ReadAt = last.ReadAt
+	return reflect.DeepEqual(k, last)
+}
+
+// keptSnapshot owns its slices even if the host reuses them. Only Claude
+// needs more than the time of the reading.
+func keptSnapshot(cred *Cred, k host.KeptQuota) host.KeptQuota {
+	if cred.Provider != "claude" {
+		return host.KeptQuota{ReadAt: k.ReadAt}
+	}
+	k.Groups = slices.Clone(k.Groups)
+	for i := range k.Groups {
+		k.Groups[i].Windows = slices.Clone(k.Groups[i].Windows)
+	}
+	return k
+}
+
 // takeKept applies k, Magpie's kept card of an account, and reports
 // whether it is the account's card: an account Magpie reads no usage of,
 // or that is not loaded, has none, and a card without groups is none of a
@@ -319,10 +343,9 @@ func (e *Engine) setKeptNotRead(pin string, notRead bool) {
 // A good card read before the latest good card taken (keptGood) changes
 // nothing, its plan included: the failed reading, the sign-in Magpie
 // asked for, the held ignition and the windows stay as they are, as
-// Magpie has said more since. takeKept then reports older, and the
-// callers count it as no reading: no working query, no credential
-// problem ended, no new reading of a refresh (applyKeptCard,
-// settleRefresh, pollKept). The same card again is taken as any card.
+// Magpie has said more since. A non-nil stale result prevents both
+// credential recovery and refresh success. A repeat of the latest Claude
+// reading clears only the warning about older cards.
 //
 // For the confirmation of a manual ignition (track false), which only
 // tells whether that ignition worked, a card of an account whose quota
@@ -332,32 +355,44 @@ func (e *Engine) setKeptNotRead(pin string, notRead bool) {
 // ignition goes on as before. A good card is applied as for a tracked
 // read, with its new reading (applyKeptQuota): it ends what a reading
 // ends.
-func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) (taken, older bool) {
+func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) (taken bool, stale error) {
 	e.mu.Lock()
 	cred := e.creds[k.Pin]
 	e.mu.Unlock()
 	switch {
 	case cred == nil || cred.usageWithheld() || e.keptLocked(k.Pin) || !e.monitored(cred):
-		return false, false
+		return false, nil
 	case !cred.keptOnly():
 		if len(k.Groups) == 0 {
-			return false, false
+			return false, nil
 		}
 		e.applyKeptQuota(ctx, cred, k, track)
-		return true, false
+		return true, nil
 	case !track && (k.Unreadable || k.NotRead && len(k.Groups) == 0):
-		return true, false
+		return true, nil
 	}
 	if !k.Unreadable && !(k.NotRead && len(k.Groups) == 0) {
-		if k.ReadAt.Before(e.keptGood[k.Pin]) {
-			return true, true
+		last := e.keptGood[k.Pin]
+		if k.ReadAt.Before(last.ReadAt) {
+			if cred.Provider != "claude" || !repeatedClaudeCard(k, last) {
+				return true, errOlderKeptCard
+			}
+			stale = errRepeatedClaudeCard
+		} else {
+			e.keptGood[k.Pin] = keptSnapshot(cred, k)
 		}
-		e.keptGood[k.Pin] = k.ReadAt
 		e.mu.Lock()
 		if e.pollErrs[k.Pin] == errOlderKeptCard.Error() {
-			delete(e.pollErrs, k.Pin)
+			if trouble := e.keptTrouble[k.Pin]; stale != nil && trouble != "" {
+				e.pollErrs[k.Pin] = trouble
+			} else {
+				delete(e.pollErrs, k.Pin)
+			}
 		}
 		e.mu.Unlock()
+		if stale != nil {
+			return true, stale
+		}
 	}
 	if k.Plan != "" && e.state != nil && !cred.askedOnly() {
 		e.recordPlan(ctx, cred, e.state.PlanFor(k.Pin), k.Plan, e.now())
@@ -370,7 +405,7 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) (ta
 		e.pruneKeptWindows(cred, nil, false)
 		delete(e.keptAt, k.Pin)
 		delete(e.keptGood, k.Pin)
-		return true, false
+		return true, nil
 	}
 	v := unreadOf(cred, k)
 	if v.unread {
@@ -387,10 +422,10 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) (ta
 		e.mu.Lock()
 		e.pollErrs[k.Pin] = keptUnreadable(k).Error()
 		e.mu.Unlock()
-		return true, false
+		return true, nil
 	}
 	e.applyKeptQuota(ctx, cred, k, track)
-	return true, false
+	return true, nil
 }
 
 // unreadVerdict is what a card of an account whose quota comes only from
@@ -1466,15 +1501,9 @@ func (e *Engine) applyKeptFrom(ctx context.Context, cred *Cred, kept []host.Kept
 // (takeKept), when the account has no keptTrouble.
 var errOlderKeptCard = errors.New("Magpie 给出的额度记录早于已显示的读数，没有应用")
 
-// olderKeptCard is the error of a query of cred that read a good card
-// older than the latest one taken: the account's keptTrouble, or
-// errOlderKeptCard. It counts as no working query.
-func (e *Engine) olderKeptCard(cred *Cred) error {
-	if trouble := e.keptTroubleOf(cred.AuthIndex); trouble != "" {
-		return errors.New(trouble)
-	}
-	return errOlderKeptCard
-}
+// errRepeatedClaudeCard is internal: a repeated reading is silent in a
+// query, but cannot count as a new reading in a refresh.
+var errRepeatedClaudeCard = errors.New("repeated Claude reading")
 
 // errNoKeptCard is the error of an account Magpie has no kept reading of.
 var errNoKeptCard = errors.New("Magpie 没有这个账号的额度记录")
@@ -1504,15 +1533,18 @@ func (e *Engine) applyKeptCard(ctx context.Context, cred *Cred, kept []host.Kept
 		if k.Pin != cred.AuthIndex {
 			continue
 		}
-		taken, older := e.takeKept(ctx, k, track)
+		taken, stale := e.takeKept(ctx, k, track)
 		if !taken {
 			continue
 		}
 		if cred.keptOnly() && k.Unreadable {
 			return k, keptUnreadable(k)
 		}
-		if older {
-			return k, e.olderKeptCard(cred)
+		if stale != nil {
+			if trouble := e.keptTroubleOf(cred.AuthIndex); trouble != "" {
+				return k, errors.New(trouble)
+			}
+			return k, stale
 		}
 		return k, nil
 	}
@@ -2168,7 +2200,7 @@ func (e *Engine) settleRefresh(ctx context.Context, cred *Cred, before time.Time
 	var readAt time.Time
 	var err error
 	if r.answered {
-		if _, older := e.takeKept(ctx, r.card, true); older {
+		if _, stale := e.takeKept(ctx, r.card, true); stale != nil {
 			// A card older than the latest good one is no new reading:
 			// the refresh is stale, with the account's trouble, if any.
 			if refreshErr == nil {
@@ -2185,6 +2217,12 @@ func (e *Engine) settleRefresh(ctx context.Context, cred *Cred, before time.Time
 		}
 	} else {
 		readAt, err = e.applyKeptFrom(ctx, cred, r.kept, r.keptErr, true)
+		if err == errRepeatedClaudeCard {
+			err = nil
+			if refreshErr == nil {
+				refreshErr = staleRefresh("", nil)
+			}
+		}
 	}
 	if !r.cards && refreshErr == nil && err == nil && !readAt.After(before) {
 		// Magpie reported the refresh as done, but its reading is the one
@@ -2302,11 +2340,10 @@ func (e *Engine) queryCredWith(ctx context.Context, cfg config.Config, cred *Cre
 // (renewElapsed), except for the confirmation of a manual ignition (track
 // false) that read no reading.
 //
-// Magpie's kept reading counts as a working query (noteCredentialOK) when
-// it can be read, Magpie's card does not say that its last attempt to
-// read the account failed, and the card is no older than the latest good
-// one (applyKeptCard returns an error for an older one, olderKeptCard); a
-// refresh, only when it brought a new reading.
+// A good card no older than the latest good one counts as a working
+// query (noteCredentialOK). A repeat with an earlier timestamp is silent
+// but does not end a credential problem. A refresh counts only when it
+// brought a new reading.
 // A tracked query also reads the sign-in of an agy-cli account
 // (noteSignIn).
 func (e *Engine) queryKept(ctx context.Context, cfg config.Config, cred *Cred, track bool, renew context.Context, kind queryKind) error {
@@ -2335,6 +2372,9 @@ func (e *Engine) queryKept(ctx context.Context, cfg config.Config, cred *Cred, t
 	}
 	if track {
 		e.noteSignIn(ctx, cred)
+	}
+	if err == errRepeatedClaudeCard {
+		return nil
 	}
 	if err == nil && track {
 		e.noteCredentialOK(ctx, cred, sourceQuery)

@@ -184,11 +184,10 @@ type Engine struct {
 	// Claude card whose last reading failed is not applied, and one with
 	// only an error forgets it (takeKept).
 	keptAt map[string]time.Time
-	// keptGood is the time of the latest good card taken per account
-	// whose quota comes only from Magpie (takeKept), kept when a card
-	// with an error makes keptAt forget it: a good card read before it
-	// changes nothing, as Magpie has said more since.
-	keptGood map[string]time.Time
+	// keptGood holds the latest good reading per kept-only account, even
+	// when an error clears keptAt. For Claude it includes the contents
+	// needed to recognize the two timestamps of one reading.
+	keptGood map[string]host.KeptQuota
 	// keptHeld is the time of the kept quota applied per account whose
 	// 5-hour window withoutUnknownResets left out: the same card is
 	// applied again once the window is no longer left out
@@ -267,7 +266,7 @@ func New(opts Options) *Engine {
 		now:            now,
 		cfg:            cfg,
 		keptAt:         map[string]time.Time{},
-		keptGood:       map[string]time.Time{},
+		keptGood:       map[string]host.KeptQuota{},
 		keptHeld:       map[string]time.Time{},
 		renewedAt:      map[string]time.Time{},
 		keptMem:        map[string]*store.KeptRefreshState{},
