@@ -528,7 +528,11 @@ func keptClaude(ws []keptWindow) ([]quota.RawGroup, error) {
 			index[spec.group] = i
 			groups = append(groups, quota.RawGroup{Key: spec.group, SourceLabel: spec.source})
 		}
-		groups[i].Windows = append(groups[i].Windows, keptWindowOf(w, spec.id, spec.label, spec.period))
+		window := keptWindowOf(w, spec.id, spec.label, spec.period)
+		if w.NotReadSince != nil && w.ResetsAt == nil && *w.Used == 0 {
+			window.Elapsed = w.NotReadSince.UTC()
+		}
+		groups[i].Windows = append(groups[i].Windows, window)
 	}
 	return groups, nil
 }
