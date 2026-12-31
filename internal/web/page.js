@@ -364,8 +364,8 @@
       total: "合计", total_suffix: " 合计", estimated_suffix: "（估算）", more_accounts: "　… 另 {0} 个账号",
       pooled_note: "{0} 个账号合计", pooled_unread_note: "{0} 个账号都读不到额度",
       stat_total: "合计", stat_current: "当前", stat_pace: "匀速", stat_diff: "差值", stat_to_reset: "距重置",
-      projected_5h: "按当前速度", projected_7d: "按本周期日均",
-      legend_projection_5h: "按当前速度的延长线", legend_projection_7d: "按本周期日均的延长线", legend_hatch: "无数据或尚未到来",
+      projected_5h: "按当前速度", projected_7d: "按加权日均预测",
+      legend_projection_5h: "按当前速度的延长线", legend_projection_7d: "加权日均预测线", legend_hatch: "无数据或尚未到来",
       detail_aria: "{0} 剩余百分比",
       detail_keys: "按左右方向键查看各时刻的数值",
       passive_sample: "（被动）", active_sample: "（主动）",
@@ -584,8 +584,8 @@
       total: "Total", total_suffix: " total", estimated_suffix: " (estimated)", more_accounts: "　… {0} more accounts",
       pooled_note: "Total of {0} accounts", pooled_unread_note: "Magpie cannot read any of the {0} accounts",
       stat_total: "Total", stat_current: "Now", stat_pace: "Even pace", stat_diff: "Difference", stat_to_reset: "Until reset",
-      projected_5h: "At the current rate", projected_7d: "At this cycle's daily average",
-      legend_projection_5h: "Projection at the current rate", legend_projection_7d: "Projection at this cycle's daily average", legend_hatch: "No data, or not yet",
+      projected_5h: "At the current rate", projected_7d: "At the weighted daily rate",
+      legend_projection_5h: "Projection at the current rate", legend_projection_7d: "Projection at the weighted daily rate", legend_hatch: "No data, or not yet",
       detail_aria: "{0} remaining percent",
       detail_keys: "Use the left and right arrow keys to step through the values",
       passive_sample: " (passive)", active_sample: " (active)",
@@ -4342,33 +4342,31 @@
     return { rate: recentSlope(pts), held: held };
   }
 
-  // The rate of a 7-day window, in points per second: what this cycle has
-  // used so far, from its lowest reading (cycleFloor), over the time since it
-  // began, its reset less the window. The hours without use count too, so
-  // the rate follows the daily rhythm of use rather than its latest hours.
-  // A pooled row averages the rates of its accounts by their weights, each
-  // from its own reset, over the accounts with a cycle under way and a
-  // sample in it. The estimates of estimateLine do not count. Null when
-  // there is none.
+  // Match weeklyRate in mcp.go using the latest reading, not an estimate
+  // or a minimum that may belong to a previous cycle. The even pace gets
+  // up to one day of weight to temper an early burst, never to raise a low
+  // rate. Average the individual rates before returning a slope per second.
   function cycleRate(row, now) {
     var length = WINDOW_SECONDS[historyWindow], sum = 0, total = 0;
     (row.children ? counted(row) : [row]).forEach(function (r) {
-      var floor = r.sampleFloor, start = r.reset - length, low = floor[floor.length - 1];
-      if (!low || !r.reset || start >= now || r.reset <= now || low[0] < start) return;
-      sum += r.weight * (100 - low[1]) / (now - start);
+      var last = r.samples[r.samples.length - 1], start = r.reset - length;
+      if (!last || !r.reset || start >= now || r.reset <= now || last[0] < start) return;
+      var elapsedHours = (now - start) / 3600, used = 100 - last[1], referenceDays = last[1] / 100;
+      var adjusted = (used + (100 / 7) * referenceDays) / (elapsedHours + 24 * referenceDays);
+      sum += r.weight * Math.min(used / elapsedHours, adjusted);
       total += r.weight;
     });
-    return total ? -sum / total : null;
+    return total ? -sum / total / 3600 : null;
   }
 
   // The projection: from the latest value along the rate of use until the
   // quota runs out (out) or the window resets, with what is left then
-  // (left). A 5-hour window keeps its current rate; a 7-day window, whose
-  // use comes in daily bursts, takes the rate of its cycle so far. A rate
-  // that does not fall stays level. It starts (t0) where the line of samples
-  // ends, now; for a 5-hour window whose rate does not yet hold the latest
-  // value until now, at the latest sample, so the line does not level off
-  // before a projection that still falls. Null without a reset ahead on the
+  // (left). A 5-hour window keeps its current rate; a 7-day window uses
+  // the weighted daily rate. A rate that does not fall stays level.
+  // The projection starts (t0) at the end of the line of samples, normally
+  // now. For a 5-hour window whose rate does not yet hold the latest value
+  // until now, it starts at the latest sample, so the line does not level
+  // off before a projection that still falls. Null without a reset ahead on the
   // axis, without current data, with nothing left, without a rate, or when
   // the latest value is estimated (estimateLine, pooled).
   function projection(row, g, lastRun, limit) {

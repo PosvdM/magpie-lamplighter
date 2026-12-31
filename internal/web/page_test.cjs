@@ -3547,6 +3547,42 @@ test("the rate of use takes the readings alone, of an account and of a total", (
   assert.ok(rate < 0, String(rate));
 });
 
+test("weekly projections use the same rates as MCP and stop at exhaustion or reset", () => {
+  const now = E0;
+  const ctx = lineContext(["cycleRate", "projection"], { historyWindow: "7d", WINDOW_SECONDS: { "7d": WEEK } });
+  for (const { elapsedHours, remaining, perHour } of require("../../testdata/weekly-forecast.json")) {
+    const row = lineRow(ctx, [[now, remaining, 0]]);
+    row.reset = now + WEEK - elapsedHours * HOUR;
+    const ahead = ctx.projection(row, { now, to: row.reset }, { end: now }, E_LIMIT);
+    assert.ok(Math.abs(-ctx.cycleRate(row, now) * HOUR - perHour) < 1e-12, `${elapsedHours}h, ${remaining}%`);
+    assert.equal(ahead.at(now), remaining);
+    const out = now + remaining / perHour * HOUR;
+    if (out <= row.reset) {
+      assert.ok(Math.abs(ahead.out - out) < 1e-6);
+      assert.equal(ahead.left, 0);
+    } else {
+      assert.equal(ahead.out, null);
+      assert.ok(Math.abs(ahead.left - (remaining - perHour * (168 - elapsedHours))) < 1e-9);
+    }
+  }
+});
+
+test("weekly rates use each account's latest reading and reset before pooling", () => {
+  const now = E0;
+  const ctx = lineContext(["cycleRate"], { historyWindow: "7d", WINDOW_SECONDS: { "7d": WEEK } });
+  const fast = lineRow(ctx, [[now, 70, 0]], [], now, 2);
+  fast.reset = now + WEEK - 12 * HOUR;
+  // A rise of less than RESET_JUMP leaves the previous low in sampleFloor.
+  const idle = lineRow(ctx, [[now - 600, 96, 0], [now, 100, 0]]);
+  idle.reset = now + WEEK - 300;
+  assert.equal(Math.abs(ctx.cycleRate(idle, now)), 0);
+  const old = lineRow(ctx, [[now - 600, 50, 0]]);
+  old.reset = idle.reset;
+  assert.equal(ctx.cycleRate(old, now), null);
+  const total = totalRow(ctx, [fast, idle, old]);
+  assert.ok(Math.abs(-ctx.cycleRate(total, now) * HOUR - (2 / 3) * (40 / 28.8)) < 1e-12);
+});
+
 test("the pointer snaps to readings, and within an estimated stretch only to one close by", () => {
   const ctx = lineContext(["snapTime"], { gapLimit: () => E_LIMIT, sampleStep: () => E_STEP, SNAP_PX: 4 });
   const snap = (row, geom) => {
