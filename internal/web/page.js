@@ -350,6 +350,12 @@
       ev_window_left: "{0} · 剩余 {1}", ev_window_next: "{0} · 剩余 {1} · 下次重置 {2}", ev_window_due: "{0} · 剩余 {1} · {2} 重置",
       ev_limited_until: "{0} · 限流到 {1}", ev_ignite_paused_note: "{0} · 点火已暂停", ev_ignite_paused_until: "{0} · 点火暂停到 {1}", ev_appeal: "申诉", ev_source_ignite: "点火时确认", ev_source_query: "额度查询时确认",
       ev_show_5h: "显示 5 小时重置", ev_show_5h_count: "显示 5 小时重置（{0}）",
+      resets: "重置", reset_source: "重置来源", reset_all: "全部", reset_time: "时间", reset_scope: "重置范围", reset_confidence: "置信度",
+      reset_hint: "来自 Did Codex Reset 和 Agy Reset，不代表你的账号已重置。",
+      reset_pending_state: "待重置", reset_completed_state: "已重置", reset_credited: "已到账", reset_credit_due: "待到账", reset_elapsed_state: "已过期未确认", reset_unknown_state: "未确认",
+      reset_by: "{0} 前", reset_due: "还有 {0}", reset_opens: "距窗口开始 {0}", reset_closes: "距窗口结束 {0}",
+      reset_posted: "{0} 发布", reset_details: "详情", reset_post: "查看原帖", reset_link: "复制下面的地址，在浏览器中查看来源：",
+      reset_more: "显示更多", reset_none: "暂无重置记录", reset_error: "{0} 加载失败，请稍后重试。",
       no_events: "暂无事件", collapse: "收起", show_more: "显示更多（共 {0} 条）",
       failed: "失败：{0}",
       range_h: "{0} 小时", range_d: "{0} 天", range_mo: "{0} 个月",
@@ -564,6 +570,12 @@
       ev_window_left: "{0} · {1} left", ev_window_next: "{0} · {1} left · next reset {2}", ev_window_due: "{0} · {1} left · resets {2}",
       ev_limited_until: "{0} · limited until {1}", ev_ignite_paused_note: "{0} · ignition paused", ev_ignite_paused_until: "{0} · ignition paused until {1}", ev_appeal: "Appeal", ev_source_ignite: "Confirmed by ignition", ev_source_query: "Confirmed by a quota query",
       ev_show_5h: "Show 5-hour resets", ev_show_5h_count: "Show 5-hour resets ({0})",
+      resets: "Resets", reset_source: "Reset source", reset_all: "All", reset_time: "Time", reset_scope: "Scope", reset_confidence: "Confidence",
+      reset_hint: "Did Codex Reset and Agy Reset report public signals, not the status of your account.",
+      reset_pending_state: "Scheduled", reset_completed_state: "Completed", reset_credited: "Credited", reset_credit_due: "Scheduled", reset_elapsed_state: "Expired, unconfirmed", reset_unknown_state: "Unconfirmed",
+      reset_by: "By {0}", reset_due: "In {0}", reset_opens: "Opens in {0}", reset_closes: "Ends in {0}",
+      reset_posted: "{0} (posted)", reset_details: "Details", reset_post: "Original post", reset_link: "Copy this address to view the source in a browser:",
+      reset_more: "Show more", reset_none: "No resets yet", reset_error: "Could not load {0}. Try again later.",
       no_events: "No events yet", collapse: "Show less", show_more: "Show more ({0} in total)",
       failed: "Failed: {0}",
       range_h: "{0}h", range_d: "{0}d", range_mo: "{0} month",
@@ -1866,6 +1878,172 @@
     });
   }
 
+  // ---- 第三方重置信号 ----
+
+  var resetFeeds = [
+    { source: "codex", product: "Codex", site: "Did Codex Reset", pages: [] },
+    { source: "agy", product: "Antigravity", site: "Agy Reset", pages: [] }
+  ];
+  var resetFilter = "all", resetLimit = 5, resetOpen = new Set(), resetDrawn = "";
+
+  // 上游新增记录时页码会移动。先按站内信号 ID 去重，再合并同一排期的不同帖子。
+  // 各站点独立处理，时间和范围恰好相同的两个服务不能合并。
+  function resetRows(feed, now) {
+    var signals = new Map(), events = new Map();
+    feed.pages.forEach(function (page) {
+      page.items.forEach(function (r) {
+        var prev = signals.get(r.id);
+        if (!prev || (r.version || 1) > (prev.version || 1)) signals.set(r.id, r);
+      });
+    });
+    signals.forEach(function (r) {
+      var key = r.schedule || "id:" + r.id, prev = events.get(key);
+      if (prev && +parseTime(prev.announced) >= +parseTime(r.announced)) return;
+      events.set(key, r);
+    });
+    var rows = [];
+    events.forEach(function (r, key) {
+      var start = parseTime(r.start), end = parseTime(r.end) || start, state = r.state;
+      // 窗口结束不是完成信号。等待站点确认期间不显示“已重置”。
+      if (state === "pending" && end && +end <= now) state = "elapsed";
+      rows.push({ item: r, key: feed.source + "/" + key, site: feed.site, product: feed.product,
+        state: state, pending: state === "pending", at: +(start || parseTime(r.announced)) });
+    });
+    return rows;
+  }
+
+  function resetOrder(a, b) {
+    if (a.pending !== b.pending) return a.pending ? -1 : 1;
+    return a.pending ? (a.at || Infinity) - (b.at || Infinity) : b.at - a.at;
+  }
+
+  function resetStamp(t, now) {
+    if (!t) return "—";
+    var year = shifted(t).getUTCFullYear();
+    return (year === shifted(new Date(now)).getUTCFullYear() ? "" : year + "/") + fmtDateTime(t);
+  }
+
+  function resetTime(row, now) {
+    var r = row.item, start = parseTime(r.start), end = parseTime(r.end), announced = parseTime(r.announced);
+    var label = resetStamp(start, now), until = start, hint = "reset_due";
+    if (!start) label = announced ? translate("reset_posted", resetStamp(announced, now)) : "—";
+    if (r.deadline && end) {
+      label = translate("reset_by", resetStamp(end, now));
+      until = end;
+    } else if (start && end > start) {
+      label += " ～ " + resetStamp(end, now);
+      hint = now < +start ? "reset_opens" : "reset_closes";
+      until = now < +start ? start : end;
+    }
+    var left = row.pending && until && +until > now ? +until - now : 0;
+    return { label: label, note: left ? translate(hint, left < 60000 ? "<1m" : fmtCountdown(left)) : "" };
+  }
+
+  function appendReset(body, row, now) {
+    var r = row.item, timing = resetTime(row, now), expanded = resetOpen.has(row.key);
+    var style = row.pending ? "warning" : row.state === "completed" ? "success" : "muted";
+    var label = "reset_" + row.state + "_state";
+    if (r.banked && row.pending) label = "reset_credit_due";
+    if (r.banked && row.state === "completed") label = "reset_credited";
+    var links = el("div", { class: "reset-links" });
+    var url = localized(r.details);
+    if (r.announced) links.appendChild(el("span", { text: translate("reset_posted", resetStamp(parseTime(r.announced), now)) }));
+    links.appendChild(url ? outsideLink({ class: "event-link", text: row.site }, url, translate("reset_link")) : el("span", { text: row.site }));
+    if (r.post) links.appendChild(outsideLink({ class: "event-link", text: translate("reset_post") }, r.post, translate("reset_link")));
+    var detail = el("tr", { class: "reset-detail", hidden: !expanded }, [el("td", { colspan: "6" }, [
+      links, r.text ? el("div", { class: "reset-original", text: r.text }) : null
+    ])]);
+    var action = el("button", { type: "button", class: "btn btn-sm btn-ghost", "aria-expanded": String(expanded),
+      text: translate(expanded ? "collapse" : "reset_details"), onclick: function () {
+        detail.hidden = !detail.hidden;
+        if (detail.hidden) resetOpen.delete(row.key); else resetOpen.add(row.key);
+        action.setAttribute("aria-expanded", String(!detail.hidden));
+        action.textContent = translate(detail.hidden ? "reset_details" : "collapse");
+      } });
+    body.appendChild(el("tr", { class: "reset-row" }, [
+      el("td", { class: "reset-when" }, [timing.label, el("div", { class: "reset-countdown", text: timing.note })]),
+      el("td", { class: "reset-state" }, [badge(style, translate(label))]),
+      el("td", { class: "reset-service", text: row.product }),
+      el("td", { class: "reset-scope", text: localized(r.scope) }),
+      el("td", { class: "reset-confidence num" }, [el("span", { text: translate("reset_confidence") + " " }), pct(r.confidence == null ? null : r.confidence * 100)]),
+      el("td", { class: "actions" }, [action])
+    ]));
+    body.appendChild(detail);
+  }
+
+  function loadResetPage(feed, page) {
+    feed.loading = true;
+    feed.failed = false;
+    return api("GET", API + "/resets?source=" + feed.source + "&page=" + page, undefined, 30000).then(function (data) {
+      if (!Array.isArray(data.items) || typeof data.more !== "boolean") throw new Error(translate("bad_response"));
+      if (page === 1) {
+        feed.due = Date.now() + (data.fresh_for || 300) * 1000;
+        delete data.fresh_for;
+        // 首屏有变化时重新按需翻页，避免沿用已经移动或撤销的旧记录。
+        if (JSON.stringify(feed.pages[0]) !== JSON.stringify(data)) feed.pages = [];
+      }
+      feed.pages[page - 1] = data;
+    }).catch(function () {
+      feed.failed = true;
+      feed.retry = Date.now() + 300000;
+    }).then(function () {
+      feed.loading = false;
+      updateResets();
+    });
+  }
+
+  // 每个来源先取一页。上游将待重置排期放在最前，它们不占历史条数。
+  function nextResetPage(feed, entries, limit, now) {
+    if (!feed.pages.length || now >= feed.due) return 1;
+    var last = feed.pages[feed.pages.length - 1];
+    if (last.more && entries.filter(function (row) { return !row.pending; }).length < limit) return feed.pages.length + 1;
+    return 0;
+  }
+
+  // 切换筛选时，尚未返回的请求只更新自己的来源。
+  function updateResets() {
+    if (!contentReady || $("view-quota").hidden || !magpie.visible || document.hidden || keyAsked()) return;
+    var now = Date.now(), rows = [], more = false, loading = false, message = $("reset-message");
+    clear(message);
+    resetFeeds.forEach(function (feed) {
+      if (resetFilter !== "all" && feed.source !== resetFilter) return;
+      var entries = resetRows(feed, now), last = feed.pages[feed.pages.length - 1];
+      rows = rows.concat(entries);
+      var need = nextResetPage(feed, entries, resetLimit, now);
+      if (need && !feed.loading && (!feed.failed || now >= feed.retry)) loadResetPage(feed, need);
+      if (feed.failed && need) {
+        message.appendChild(el("div", { class: "error-text" }, [translate("reset_error", feed.site),
+          el("button", { class: "btn btn-ghost btn-sm", type: "button", text: translate("retry"), onclick: function () {
+            feed.failed = false;
+            updateResets();
+          } })]));
+      }
+      if (last && last.more && !need) more = true;
+      if (feed.loading) loading = true;
+    });
+    rows.sort(resetOrder);
+    var limit = rows.filter(function (r) { return r.pending; }).length + resetLimit;
+    $("reset-more").hidden = rows.length <= limit && !more;
+    $("reset-more").disabled = loading;
+    $("reset-collapse").hidden = resetLimit === 5;
+    if (loading || (!rows.length && !message.firstChild)) message.appendChild(el("div", {
+      class: rows.length ? "hint" : "empty", text: translate(loading ? "loading" : "reset_none")
+    }));
+    var visible = rows.slice(0, limit), body = $("reset-rows");
+    $("reset-table").hidden = !visible.length;
+    // 状态轮询只更新倒计时，避免打断阅读、选取原文和键盘操作。
+    var stamp = JSON.stringify([lang, zoneKey(status), shifted(new Date(now)).getUTCFullYear(), visible]);
+    if (stamp === resetDrawn) {
+      body.querySelectorAll(".reset-countdown").forEach(function (node, i) {
+        if (visible[i].pending) node.textContent = resetTime(visible[i], now).note;
+      });
+      return;
+    }
+    resetDrawn = stamp;
+    clear(body);
+    visible.forEach(function (row) { appendReset(body, row, now); });
+  }
+
   // ---- Events ----
 
   // Badge style per event type; the label is ev_<kind> in the dictionary.
@@ -2476,6 +2654,7 @@
     if ((renderWindowButtons() || dropped) && (history || historyLoading)) loadHistory(dropped);
     renderAccounts();
     renderTargets();
+    updateResets();
     renderEvents();
     renderLanguageNote();
     renderHiddenChange();
@@ -6559,6 +6738,7 @@
     pressSegment("view-buttons", settings ? "settings" : "quota", bounce);
     try { localStorage.setItem(VIEW_STORE, settings ? "settings" : "quota"); } catch (err) {}
     if (!settings && history && status) renderChart();
+    if (!settings && contentReady) updateResets();
   }
   $("view-buttons").addEventListener("click", function (e) {
     var button = e.target.closest(".seg");
@@ -6575,6 +6755,17 @@
       e.target.blur();
     }
   });
+  $("reset-filter").addEventListener("click", function (e) {
+    var button = e.target.closest(".seg");
+    if (!button || button.getAttribute("aria-pressed") === "true") return;
+    resetFilter = button.getAttribute("data-value");
+    pressSegment("reset-filter", resetFilter, true);
+    resetLimit = 5;
+    updateResets();
+  });
+  $("reset-more").addEventListener("click", function () { resetLimit += 10; updateResets(); });
+  $("reset-collapse").addEventListener("click", function () { resetLimit = 5; updateResets(); });
+  document.addEventListener("visibilitychange", updateResets);
   $("events-more").addEventListener("click", function () { eventsExpanded = !eventsExpanded; renderEvents(); });
   $("events-5h").addEventListener("change", function (e) {
     showFiveHourResets = e.target.checked;

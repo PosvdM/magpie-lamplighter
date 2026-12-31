@@ -1070,6 +1070,77 @@ test("a total of an idle and a running account stays continuous", () => {
   assert.ok(total(now) > 90);
 });
 
+// ---- 第三方重置 ----
+
+function resetContext() {
+  const ctx = context(["resetRows", "resetOrder", "resetTime", "resetStamp", "parseTime", "offsetSeconds", "zoneSet", "shifted", "fmtDateTime", "fmtCountdown", "translate", "nextResetPage", "loadResetPage"], {
+    lang: "zh", status: { timezone: "Asia/Shanghai" }, pad: n => String(n).padStart(2, "0"), updateResets() {},
+  });
+  vm.runInContext(pageVar("I18N"), ctx);
+  return ctx;
+}
+
+test("重置排期按时间置顶，窗口结束后仍等站点确认，历史按时间倒序", () => {
+  const ctx = resetContext();
+  const start = "2026-12-31T08:00:00Z", end = "2027-01-01T08:00:00Z";
+  const feed = { source: "codex", pages: [{ items: [
+    { id: "old", state: "completed", start: "2025-12-31T08:00:00Z" },
+    { id: "new", state: "completed", announced: "2026-12-29T08:00:00Z" },
+    { id: "later", state: "pending", start: end, end, deadline: true },
+    { id: "soon", state: "pending", start, end },
+  ] }] };
+  const now = Date.parse(start) - 3600000;
+  const rows = ctx.resetRows(feed, now).sort(ctx.resetOrder);
+  assert.deepEqual(plain(rows.map(r => r.item.id)), ["soon", "later", "new", "old"]);
+  assert.deepEqual(plain(ctx.resetTime(rows[0], now)), { label: "12/31 16:00 ～ 2027/01/01 16:00", note: "距窗口开始 1h 00m" });
+  assert.equal(ctx.resetTime(rows[0], Date.parse(end) - 1).note, "距窗口结束 <1m");
+  assert.equal(ctx.resetTime(rows[1], now).label, "2027/01/01 16:00 前");
+  assert.equal(ctx.resetTime(rows[2], now).label, "12/29 16:00 发布");
+  assert.equal(ctx.resetTime(rows[3], now).label, "2025/12/31 16:00");
+  assert.deepEqual(plain(ctx.resetRows(feed, Date.parse(end)).map(r => r.state)), ["completed", "completed", "elapsed", "elapsed"]);
+  ctx.lang = "en";
+  ctx.status.timezone = "UTC";
+  assert.equal(ctx.resetTime(rows[1], now).label, "By 2027/01/01 08:00");
+});
+
+test("重置跨页按站内信号和排期去重，不合并不同模型的排期，也不占历史条数", () => {
+  const ctx = resetContext();
+  const first = { id: "a", state: "pending", schedule: "gemini", announced: "2026-12-30T08:00:00Z" };
+  const feed = { source: "agy", due: 2000, pages: [
+    { items: [first, { ...first, id: "b", announced: "2026-12-31T08:00:00Z" }, { id: "x", state: "completed" }] },
+    { items: [{ id: "x", state: "completed", version: 2 }, { ...first, id: "c", schedule: "other" }], more: true }
+  ] };
+  const rows = ctx.resetRows(feed, 1000);
+  assert.deepEqual(plain(rows.map(r => r.item.id)), ["b", "x", "c"]);
+  assert.equal(rows[1].item.version, 2);
+  assert.equal(ctx.nextResetPage(feed, rows, 1, 1000), 0);
+  assert.equal(ctx.nextResetPage(feed, rows, 5, 1000), 3);
+  feed.pages[1].more = false;
+  assert.equal(ctx.nextResetPage(feed, rows, 5, 1000), 0);
+  assert.equal(ctx.nextResetPage(feed, rows, 5, 2000), 1);
+});
+
+test("更新重置首屏时保留未变化的历史，首屏变化后重新分页，读取失败保留原有记录", async () => {
+  const ctx = resetContext();
+  const feed = { source: "codex", pages: [] };
+  let first = "a";
+  ctx.api = async (_, path) => ({ items: [{ id: path.endsWith("1") ? first : "b" }], more: true, fresh_for: 20 });
+  ctx.API = "api";
+  await ctx.loadResetPage(feed, 1);
+  assert.ok(feed.due > Date.now() && feed.due <= Date.now() + 20000);
+  await ctx.loadResetPage(feed, 2);
+  await ctx.loadResetPage(feed, 1);
+  assert.equal(feed.pages.length, 2);
+  first = "c";
+  await ctx.loadResetPage(feed, 1);
+  assert.equal(feed.pages.length, 1);
+  ctx.api = async () => { throw new Error("timeout"); };
+  await ctx.loadResetPage(feed, 1);
+  assert.equal(feed.failed, true);
+  assert.equal(feed.loading, false);
+  assert.equal(feed.pages[0].items[0].id, "c");
+});
+
 // ---- Events ----
 
 // A var statement of page.js, such as the NOTIFY_TRIGGERS table.

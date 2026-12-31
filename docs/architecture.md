@@ -19,7 +19,7 @@ Lamplighter 是一个 Go 程序。Magpie 的插件 `magpie-lamplighter`（npm �
 | `internal/models` | 缓存网关的模型列表，提供按新旧排列候选模型的工具 |
 | `internal/ignite` | 点火时间计算、滑动重置判断、失败分类和失败保护 |
 | `internal/failure` | 把点火和额度查询的上游错误分成凭证失效、账号停用、限流，并提炼一句话摘要 |
-| `internal/notify` | Bark 和 webhook 发送、额度提醒、重置信号转发 |
+| `internal/notify` | Bark 和 webhook 发送、额度提醒、第三方重置信号的读取和转发 |
 | `internal/release` | 读取 GitHub 上的最新 Release，比较版本号 |
 | `internal/store` | `state.json`、额度历史和实例锁 |
 | `internal/redact` | 错误文本离开进程或写入磁盘前的脱敏，见“错误文本的脱敏” |
@@ -228,6 +228,7 @@ Lamplighter 有两个监听，使用同一套路由（`server.Server.routes`）�
 | `POST /api/test-notify` | 同时向已配置的渠道发送测试通知，`results` 中每个渠道一项：`channel`、`ok`、`error`，webhook 还有 `response`（允许显示时取脱敏后的前 200 字，见“渠道”）和 `unchecked`（没有设置 `success_json`，只检查了 HTTP 状态码） |
 | `POST /api/language` | 记录通知语言，`{"language": "zh-CN"}`；中文的各种写法记为 `zh`，其他语言记为 `en` |
 | `POST /api/check-update` | 检查新版本，返回状态；页面打开时调用 |
+| `GET /api/resets?source=codex\|agy&page=…` | [重置排期和历史记录](#重置排期和历史记录)。`page` 从 1 开始，每页最多 10 条。返回 `items`、`more`、上游记录数 `total` 和缓存剩余秒数 `fresh_for` |
 | `GET /api/config` | 已保存的配置原文，含密钥，供设置页填表 |
 | `PATCH /api/config` | 替换给出的顶层键，值为 `null` 时删除该键；合并结果必须能解析并通过 `config.Config.Check`，然后整体写入 `config.json` 并应用。返回保存后的原文。`Check` 拒绝去掉首尾空白后相同的非空 `admin_key` 和 `mcp_key`，以及 `time.LoadLocation` 不认识的非空 `timezone` 和 `Local`（`time.LoadLocation` 把它当作进程的时区，空值已表示这个意思），还拒绝不是 http 或 https 地址的非空 `mcp_public_url`（见“页面功能”的“页面状态”），返回 400，错误信息只写字段名，不含值。`remember_chart_filters`、`remember_chart_expanded` 不为真时，合并结果中的 `chart_view`、`chart_expanded` 在解析之前被删除，类型不对的值也不会让请求失败；所以开关关闭后，别处尚未刷新的页面写入的状态不会留下，请求照常成功。只含页面状态键的请求（`config.IsPageState`）只写盘，并用 `engine.ConfigurePageState` 更新引擎内存中配置的这几个字段，供状态接口返回：不调用 `engine.Configure` 和 `mcp.Configure`，不唤醒后台循环，`config_applied_token` 不变。合并、写盘、应用到引擎和对外监听、生成响应在 `server.Server.patchMu` 内依次完成，并发的请求按保存的顺序应用，运行中的配置与文件一致。进程开始退出后返回 503，不写盘 |
 | `POST /api/tools/{name}` | 执行一个 MCP 工具，请求体为参数对象，返回 `{"result": …}` 或 `{"error": "…"}`；插件宿主的 tool 经这里调用，最长 50 秒 |
@@ -290,7 +291,7 @@ iframe 设置了 `sandbox allow-scripts`，页面服务的响应也带同样的 
 - 需要确认的操作（立即点火、替换管理密钥或 MCP 密钥）经 `confirmed` 询问：沙箱外调用 `confirm()`；沙箱中在提示框里显示确认文字，5 秒内再点一次同一个按钮才执行。卡片和点火表的按钮随每次状态重画，确认期限和进行中的请求按操作（`actions`，如 `ignite:<目标>`、`refresh:<pin>`）记录：两次点击之间按钮重画过也算同一个按钮，请求进行中重画的按钮保持禁用。
 - 复制文字时，沙箱中不调用 Clipboard API，改用选中文本加 `execCommand("copy")`；失败时提示手动复制，或经对外地址在浏览器中打开页面。截图见下文。
 - 管理密钥输入框的按钮为 `type="button"`，点击按钮和在输入框中按回车都提交密钥，不依赖表单的提交事件。
-- 指向其他网站的链接（事件的“申诉”、版本号旁的更新图标）由 `outsideLink` 生成：沙箱外在新标签页打开；沙箱中点击时 `showAddress` 在提示框里显示一行说明和只读输入框中已选中的网址，供手动复制，输入框有焦点时提示框不消失。标题和 logo 在沙箱外由 `setupHome` 设为指向 GitHub 仓库的链接，沙箱中是普通文字。
+- 指向其他网站的链接（重置记录的来源和原帖、事件的“申诉”、版本号旁的更新图标）由 `outsideLink` 生成：沙箱外在新标签页打开；沙箱中点击时 `showAddress` 在提示框里显示一行说明和只读输入框中已选中的网址，供手动复制，输入框有焦点时提示框不消失。标题和 logo 在沙箱外由 `setupHome` 设为指向 GitHub 仓库的链接，沙箱中是普通文字。
 
 页面在沙箱中请求自己的 `api/…` 也是跨源请求（`Origin: null`）。内部监听把进程启动时生成的令牌写入页面的 `<meta name="lamplighter-page" content="">`，页面读取它（`pageToken`），非空时在每个请求中以 `X-Lamplighter-Page` 发送；内部监听拒绝不带正确令牌的接口请求，只对带正确令牌的 `Origin: null` 请求返回 CORS 头，见“HTTP 接口”的“内部监听”。其他网站读不到页面，也就拿不到令牌。页面的请求只由自己的代码发出（`api`），不按父窗口的消息发请求或返回数据，嵌入页面的网站无法借用令牌。
 
@@ -351,9 +352,9 @@ Magpie 的桌面窗口和 `magpie web` 总是把插件页面放进 `sandbox allo
 
 页面标题旁的 logo 是 `internal/web/logo.png`，即 `assets/logo.png` 缩小到 64 × 64 像素（页面显示 30 px 的 2 倍左右）。它经 `go:embed` 内嵌，`web.Page` 把 `page.html` 中的 `/*LOGO*/` 替换为 data: URI，页面不从网络加载图片，也不需要单独的路由。更换 `assets/logo.png` 时同步重新生成这个文件。Bark 通知的默认图标（`bark_icon`）仍指向仓库中的 `assets/logo.png`。
 
-图表的筛选按钮（`.segmented`）和设置中的三选一开关（`.mode-switch`）共用一套滑块：`page.js` 的 `placeThumb` 测量选中项的位置和尺寸（取不含缩放的小数值），写入滑块的 CSS 变量。各选项宽度不同，所以按测量值定位。用户点选时滑块带回弹滑过去并挤压一下；其他情况直接定位：代码改变选中项时（如首次填入设置、恢复筛选条件）直接调用 `placeThumb`，切换语言、窗口尺寸变化和从隐藏变为可见时由监听控件及其选项尺寸的 `ResizeObserver` 调用。时间范围按钮只在切换额度窗口或语言时重建，点选时原地更新 `aria-pressed`，滑块才能滑动。点击已选中的按钮不改变选择；图表读取失败时，这样的点击会重新读取。系统设置减少动态效果时，`prefers-reduced-motion` 规则关闭这些动画；该规则放在 `page.css` 末尾，以覆盖前面定义的过渡。
+图表和重置的筛选按钮（`.segmented`）和设置中的三选一开关（`.mode-switch`）共用一套滑块：`page.js` 的 `placeThumb` 测量选中项的位置和尺寸（取不含缩放的小数值），写入滑块的 CSS 变量。各选项宽度不同，所以按测量值定位。用户点选时滑块带回弹滑过去并挤压一下；其他情况直接定位：代码改变选中项时（如首次填入设置、恢复筛选条件）直接调用 `placeThumb`，切换语言、窗口尺寸变化和从隐藏变为可见时由监听控件及其选项尺寸的 `ResizeObserver` 调用。时间范围按钮只在切换额度窗口或语言时重建，点选时原地更新 `aria-pressed`，滑块才能滑动。点击已选中的按钮不改变选择；图表读取失败时，这样的点击会重新读取。系统设置减少动态效果时，`prefers-reduced-motion` 规则关闭这些动画；该规则放在 `page.css` 末尾，以覆盖前面定义的过渡。
 
-页面文字都在 `page.js` 的 `I18N` 词典中，中文和英文各一份；`page.html` 中的静态文字用 `data-i18n`（以及 `data-i18n-placeholder`、`data-i18n-title`、`data-i18n-aria-label`）标出词条，其中的中文原文只在脚本应用语言前显示。语言跟随 Magpie（hello 答复和 `theme` 事件中的 `lang`，如 `zh`、`zh-TW`、`en`），单独打开时跟随浏览器语言（`navigator.languages[0]`）并监听 `languagechange`；`zh` 开头的显示中文，其余显示英文（`pageLanguage`）。状态接口的 `language` 与页面语言不同时，页面调用 `POST .../language` 上报，失败时在下一次刷新状态时重试。
+页面的界面文案在 `page.js` 的 `I18N` 词典中，中文和英文各一份；`page.html` 中的静态文字用 `data-i18n`（以及 `data-i18n-placeholder`、`data-i18n-title`、`data-i18n-aria-label`）标出词条，其中的中文原文只在脚本应用语言前显示。语言跟随 Magpie（hello 答复和 `theme` 事件中的 `lang`，如 `zh`、`zh-TW`、`en`），单独打开时跟随浏览器语言（`navigator.languages[0]`）并监听 `languagechange`；`zh` 开头的显示中文，其余显示英文（`pageLanguage`）。状态接口的 `language` 与页面语言不同时，页面调用 `POST .../language` 上报，失败时在下一次刷新状态时重试。
 
 事件文字由页面按事件的 `params` 用当前语言拼出（见下文“数据”）。没有 `params` 的旧事件显示存下的中文原文。上游返回的错误原文和推送标题不翻译：推送标题本来就是按通知语言生成的。
 
@@ -497,7 +498,7 @@ Magpie 在转发请求时按自己的规则选择账号。Lamplighter 读不到�
 
 Magpie 停用插件时会重启插件宿主，Lamplighter 随宿主的进程组一起退出，所以没有“停用”状态。
 
-`ObservePassive` 和 HTTP 接口不直接执行网络请求：前者只把读数放入队列（队列满时丢弃，丢一个被动样本没有影响），目前没有生产调用方，只有测试用它模拟被动读数，生产中的被动读数（Magpie 的额度记录由 `applyUsage`、点火响应头由 `applyGroups`）都直接应用；后者把操作交给后台循环并等待结果（`engine.dispatch`），最多 3 分钟；请求的 context 结束（如客户端断开）或引擎停止时立即返回，已交给后台循环的操作仍会执行完。唯一的例外是 `check-update`，见下文。
+`ObservePassive` 和 HTTP 接口不直接执行网络请求：前者只把读数放入队列（队列满时丢弃，丢一个被动样本没有影响），目前没有生产调用方，只有测试用它模拟被动读数，生产中的被动读数（Magpie 的额度记录由 `applyUsage`、点火响应头由 `applyGroups`）都直接应用；后者把操作交给后台循环并等待结果（`engine.dispatch`），最多 3 分钟；请求的 context 结束（如客户端断开）或引擎停止时立即返回，已交给后台循环的操作仍会执行完。检查版本和[读取重置记录](#重置排期和历史记录)例外，这两项在 HTTP 请求中访问外部站点，不经过后台循环。
 
 新版本检查读取 GitHub API 的 `releases/latest`（不含草稿和预发布版本），后台循环开始工作后读一次，之后每 6 小时读一次，失败后 30 分钟重试。页面打开时调用 `check-update` 再读一次，距上次尝试读取（无论成败）不到 1 分钟（`releaseRecheckPeriod`）时不读：未登录的 GitHub API 每个地址每小时只能请求 60 次，GitHub 不响应时也不会让每次打开页面都等到超时。这次读取在处理请求的 goroutine 中进行，不经过后台循环，以免排在查询和点火之后；插件停止时请求随之取消。同一时间只有一个读取（`releaseMu`）：已有读取在进行时，页面的请求直接返回，后台循环不等待并在 30 分钟后重试；距上次成功读取不到 1 分钟时，后台循环也不读。请求使用与重置信号相同的出口（环境变量中的代理或直连）。版本号按数字逐段比较；最新版本比当前版本新时，状态接口返回 `latest_version` 和 `release_url`，页面在版本号右边显示更新图标。失败只记 debug 日志，保留上一次的结果。当前版本不是纯数字版本时（开发版本 `dev`、`0.0.0-dev.<commit>` 和预发布版本）不检查；最新 Release 的标签不是纯数字版本时视为没有新版本。
 
@@ -833,6 +834,15 @@ Bark 错误只显示 HTTP 状态或返回的 `code` 和可识别的固定原因�
 只推送仍有意义的记录，其余只标为已见：排期必须是 `scheduleState = pending` 且窗口尚未结束；完成记录的时间（`completedAt`、`effectiveAt`、`announcedAt` 中最晚的一个）不能早于 48 小时前。已兑现的排期会离开 `kind=all` 列表，失去关联后又会以 `elapsed` 回到列表，旧记录因此可能在任意时间出现。每条 X 帖子是一条记录，主帖和回复会给同一次排期各建一条。重置种类、窗口起点、范围（`scope.plans`、`scope.windows`）和模型相同的排期视为同一次排期。只用起点比较，因为同一次排期的记录有的只有 `effectiveAt`，有的带完整的 `scheduleWindow`。与网站首页一致，同一次查询中只推送其中 `announcedAt` 最晚、且本身可推送的一条，时间相同时按记录键取一条，其余只标为已见。回复可能晚一两次查询才进入最新 10 条，所以推送过的排期连同帖子的 `announcedAt` 和通知内容（`eventContent`，只含时间和置信度，按 UTC 和英文生成，时间不带星期；0.1.23 之前写入的内容末尾有 `Plans:` 一行，比较时去掉）记在 `sent_events` 中，最多 100 个。之后出现的同一排期帖子，只有 `announcedAt` 更晚且内容有变化时，才以“排期更新”为标题再推送；其余只标为已见。
 
 排期时间取 `scheduleWindow`，没有时取 `effectiveAt`，按插件时区显示：起止相同时显示时刻，`scheduleConstraint = deadline` 时显示“终点 前”，其余（日期级排期）显示“起点～终点”。日期级窗口覆盖来源时区的一整天，起点通常早于公布时间，只显示起点会被误读为已经过去的时刻。
+
+## 重置排期和历史记录
+
+额度页的“重置”卡片使用两个站点的 `kind=all` 分页接口，不从通知事件推断重置。它与后台转发共用站点地址、排期窗口和范围的解析规则，查询、缓存和去重独立。页面查询不写入 `state.json`，不触发推送、额度刷新或点火。事件列表仍记录转发结果。
+
+- **读取**：额度视图可见时，页面按来源分别请求第一页。`engine.ResetPage` 在各站点内串行读取，按页在内存中缓存 5 分钟，多个设备共享。请求使用插件的 User-Agent，不附带账号信息。请求取消或插件停止时中止读取。两个站点各自限制同一出口 IP 在连续 1 小时内查询 60 次，插件每个实例的页面查询为每站每小时最多 36 次，给转发和其他客户端留出余量。读取失败后至少等 30 秒，站点要求更久时按 `Retry-After` 等待。页面标出失败的来源，保留已显示的记录。
+- **分页**：上游把未过期的排期放在最前面，已兑现的排期只返回完成记录。页面置顶待重置排期，历史按时间倒序显示 5 条，每次“显示更多”增加 10 条。每个来源读到足够的历史条数或没有下一页为止。页面轮询状态时按缓存剩余时间检查第一页；首页数据变化可能引起后续页移动，服务端和页面都会丢弃该来源的后续页，页面按已展开的条数重读。站点不提供跨页快照，历史以站点仍公开的记录为准。
+- **合并**：在同一站点内，按 `signalId` 去重并保留较高的 `signalVersion`，没有 `signalId` 时使用 `RecordKey`。再按转发使用的 `eventKey` 合并同一排期，保留最新公告。`total` 是上游记录条数，不是合并后的重置次数。
+- **时间和来源**：`pending` 排期按窗口开始时间排序，窗口结束仍未确认时显示“已过期未确认”。只有完成记录或明确的 `fulfilled` 才算完成。没有完成时间或生效时间时，标明所示时间是发布时间。重置范围由 `notify.resetScope` 返回中英两种文字，时间由页面按显示时区换算。原帖按纯文本展示，链接由插件根据站点、时间和帖子编号生成，不使用上游提供的网址。
 
 ## 错误文本的脱敏
 
