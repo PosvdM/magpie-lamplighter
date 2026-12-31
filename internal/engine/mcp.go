@@ -329,10 +329,9 @@ var listHistoryHook func() error
 // span.
 const listSeriesBuckets = 18000
 
-// fitStart returns the start of the cycle of w when its forecast fits the
-// samples of the cycle (forecastWindowContext): a window of another kind
-// than 7d (whose rate is the cycle's average) that has started, with a
-// reading that is not stale. false means the forecast needs no history.
+// fitStart returns the cycle start when forecastWindowContext fits samples
+// from that cycle. Seven-day windows need only the current reading and reset.
+// A window that has not started or has a stale reading needs no history.
 func fitStart(w WindowStatus, rolling bool, now time.Time, poll time.Duration) (time.Time, bool) {
 	if w.Kind == quota.KindSevenDay || w.Kind == quota.KindFiveHour && rolling || w.Reset.IsZero() {
 		return time.Time{}, false
@@ -530,7 +529,7 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 			total.Remaining /= total.weight
 		}
 	}
-	out := map[string]any{"as_of": describeTime(s.Now, s.Now), "model": args["model"], "certain": args["model"] == "", "routing_note": "Model requests list conservative candidate pools: Magpie's aliases, routing rules and live account selection are not visible to this plugin.", "forecast_note": "Rates are percentage points/hour. Forecasts assume unchanged consumption; null means unknown or stale. Seven-day rate is this cycle's average; five-hour rate is a recent piecewise linear fit.", "groups": groups, "accounts_without_windows": withoutWindows}
+	out := map[string]any{"as_of": describeTime(s.Now, s.Now), "model": args["model"], "certain": args["model"] == "", "routing_note": "Model requests list conservative candidate pools: Magpie's aliases, routing rules and live account selection are not visible to this plugin.", "forecast_note": "Forecasts assume a constant rate in percentage points/hour; null means unknown or stale. For seven-day windows, a cycle average above the even pace is adjusted toward that pace, with less adjustment as quota runs low. The five-hour rate comes from a recent piecewise linear fit.", "groups": groups, "accounts_without_windows": withoutWindows}
 	if historyErr != nil {
 		// The current quota stands without the history; only the
 		// forecasts that fit its samples are unknown.
@@ -544,6 +543,18 @@ func (b *MCPBackend) listContext(ctx context.Context, args map[string]string) (a
 func forecastWindow(w WindowStatus, target TargetView, points [][3]float64, now time.Time, poll time.Duration) quotaWindowDTO {
 	dto, _ := forecastWindowContext(context.Background(), w, target, points, now, poll)
 	return dto
+}
+
+const sevenDayBudgetPerDay = 100.0 / 7
+
+// Match cycleRate in page.js. A burst early in the week can dominate the
+// average. Give the even pace up to one day of weight, in proportion to the
+// quota left, without speeding up a slower account.
+func weeklyRate(remaining, elapsedHours float64) float64 {
+	used := 100 - remaining
+	referenceDays := remaining / 100
+	adjusted := (used + sevenDayBudgetPerDay*referenceDays) / (elapsedHours + 24*referenceDays)
+	return min(used/elapsedHours, adjusted)
 }
 
 func forecastWindowContext(ctx context.Context, w WindowStatus, target TargetView, points [][3]float64, now time.Time, poll time.Duration) (quotaWindowDTO, error) {
@@ -587,7 +598,7 @@ func forecastWindowContext(ctx context.Context, w WindowStatus, target TargetVie
 	}
 	if w.Kind == quota.KindSevenDay {
 		expected := min(100.0, max(0.0, 100*w.Reset.Sub(now).Seconds()/period.Seconds()))
-		dto.Pace = map[string]float64{"expected_remaining_percent": expected, "actual_remaining_percent": w.Remaining, "difference_percent": w.Remaining - expected, "even_budget_percent_per_day": 100.0 / 7, "remaining_budget_percent_per_day": w.Remaining / (w.Reset.Sub(now).Hours() / 24)}
+		dto.Pace = map[string]float64{"expected_remaining_percent": expected, "actual_remaining_percent": w.Remaining, "difference_percent": w.Remaining - expected, "even_budget_percent_per_day": sevenDayBudgetPerDay, "remaining_budget_percent_per_day": w.Remaining / (w.Reset.Sub(now).Hours() / 24)}
 	}
 	if dto.Stale {
 		return dto, nil
@@ -600,7 +611,7 @@ func forecastWindowContext(ctx context.Context, w WindowStatus, target TargetVie
 	rate := 0.0
 	base := now
 	if w.Kind == quota.KindSevenDay {
-		rate = max(0.0, (100-w.Remaining)/now.Sub(start).Hours())
+		rate = weeklyRate(w.Remaining, now.Sub(start).Hours())
 	} else {
 		var floor [][3]float64
 		for _, p := range points {

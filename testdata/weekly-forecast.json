@@ -1,0 +1,8 @@
+[
+  { "elapsedHours": 1,   "remaining": 90,  "perHour": 1.011378002528445 },
+  { "elapsedHours": 12,  "remaining": 70,  "perHour": 1.388888888888889 },
+  { "elapsedHours": 48,  "remaining": 100, "perHour": 0 },
+  { "elapsedHours": 84,  "remaining": 50,  "perHour": 0.5952380952380952 },
+  { "elapsedHours": 96,  "remaining": 60,  "perHour": 0.4166666666666667 },
+  { "elapsedHours": 108, "remaining": 3.5, "perHour": 0.8912164645350974 }
+]

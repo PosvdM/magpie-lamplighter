@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,45 @@ func TestMCPDTOsAndTools(t *testing.T) {
 	}
 	if _, err := b.CallTool(ctx, "refresh_quotas", map[string]string{"account": "does not exist"}); err == nil {
 		t.Fatal("unknown account accepted")
+	}
+}
+
+func TestWeeklyForecast(t *testing.T) {
+	// The chart runs the same cases in page_test.cjs.
+	raw, err := os.ReadFile("../../testdata/weekly-forecast.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		ElapsedHours int
+		Remaining    float64
+		PerHour      float64
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 10, 4, 10, 0, 0, 0, time.UTC)
+	for _, tc := range cases {
+		reset := now.Add(quota.SevenDays - time.Duration(tc.ElapsedHours)*time.Hour)
+		w := WindowStatus{Kind: quota.KindSevenDay, Remaining: tc.Remaining, Reset: reset, ObservedAt: now}
+		dto := forecastWindow(w, TargetView{}, nil, now, 5*time.Minute)
+		if dto.Rate == nil {
+			t.Fatalf("%+v: missing rate", tc)
+		}
+		if math.Abs(*dto.Rate-tc.PerHour) > 1e-12 {
+			t.Errorf("%+v: got %g points per hour", tc, *dto.Rate)
+		}
+		if tc.PerHour == 0 {
+			if dto.Exhaustion != nil || dto.BeforeReset == nil || *dto.BeforeReset {
+				t.Errorf("idle account: %+v", dto)
+			}
+			continue
+		}
+		want := time.Duration(tc.Remaining / tc.PerHour * float64(time.Hour))
+		if dto.Exhaustion == nil || dto.Exhaustion.Relative != describeTime(now.Add(want), now).Relative ||
+			dto.BeforeReset == nil || *dto.BeforeReset != (want < reset.Sub(now)) {
+			t.Errorf("%+v: exhaustion %+v, want in %v", tc, dto.Exhaustion, want)
+		}
 	}
 }
 
