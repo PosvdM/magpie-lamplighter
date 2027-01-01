@@ -358,7 +358,9 @@ Magpie 的桌面窗口和 `magpie web` 总是把插件页面放进 `sandbox allo
 
 页面的界面文案在 `page.js` 的 `I18N` 词典中，中文和英文各一份；`page.html` 中的静态文字用 `data-i18n`（以及 `data-i18n-placeholder`、`data-i18n-title`、`data-i18n-aria-label`）标出词条，其中的中文原文只在脚本应用语言前显示。语言跟随 Magpie（hello 答复和 `theme` 事件中的 `lang`，如 `zh`、`zh-TW`、`en`），单独打开时跟随浏览器语言（`navigator.languages[0]`）并监听 `languagechange`；`zh` 开头的显示中文，其余显示英文（`pageLanguage`）。状态接口的 `language` 与页面语言不同时，页面调用 `POST .../language` 上报，失败时在下一次刷新状态时重试。
 
-事件文字由页面按事件的 `params` 用当前语言拼出（见下文“数据”）。没有 `params` 的旧事件显示存下的中文原文。上游返回的错误原文和推送标题不翻译：推送标题本来就是按通知语言生成的。
+Antigravity 的额度卡片和刷新提示用 `agyQuotaHint` 识别 agy-cli 的 `servedIneligible` 错误：`agy usage` 拒绝查询，但 `agy acp` 能识别套餐。页面按当前语言提示查询被拒绝不代表无法聊天，不探测聊天是否可用。匹配只用套餐名之前的文字，因为刷新结果和卡片的错误可能在不同位置截断。同一次刷新中两处相同的拒绝提示只显示一次，其他错误保留。未打码时，悬停在卡片提示上可查看状态接口返回的错误原文。
+
+事件文字由页面按事件的 `params` 用当前语言拼出（见下文“数据”）。没有 `params` 的旧事件显示存下的中文原文。事件中的上游错误原文和推送标题不翻译：推送标题本来就是按通知语言生成的。
 
 事件列表的规则：
 

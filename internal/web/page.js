@@ -307,6 +307,7 @@
       usage_withheld_note: "Magpie 从 v0.1.5042 起不提供 Antigravity 的额度，Lamplighter 不显示也不刷新它，仍为它点火。",
       usage_not_read: "Magpie 还没读过这个账号的额度",
       usage_not_read_note: "点「刷新」可让 Magpie 读一次。剩余额度未知，不是 0% 也不是 100%。",
+      agy_usage_denied: "额度查询被拒绝，不代表无法聊天",
       refresh_asked: "让 Magpie 读一次这个账号的额度。每次读取都会通过官方 agy 客户端向 Google 发请求，同一账号 10 分钟内只能刷新一次。",
       refresh_all_asked: "不刷新 Antigravity 账号：它们只能在各自的额度卡片上单独刷新。",
       account_settings: "账号", rename: "名称",
@@ -527,6 +528,7 @@
       usage_withheld_note: "Since v0.1.5042, Magpie provides no Antigravity quota. Lamplighter neither shows nor refreshes it, and still ignites the account.",
       usage_not_read: "Magpie hasn't read this account's quota yet",
       usage_not_read_note: "Click Refresh to have Magpie read it once. The remaining quota is unknown, neither 0% nor 100%.",
+      agy_usage_denied: "Quota check denied. Chat may still work.",
       refresh_asked: "Have Magpie read this account's quota once. Each read sends a request to Google through the official agy client; an account can be refreshed once every 10 minutes.",
       refresh_all_asked: "Antigravity accounts are not refreshed: refresh each on its own quota card.",
       account_settings: "Accounts", rename: "Name",
@@ -1662,6 +1664,18 @@
     }
   }
 
+  // Only agy-cli's servedIneligible distinguishes a refused quota check
+  // from a general eligibility error. The plan after this prefix can be
+  // truncated. A refresh can report the same refusal again from the card.
+  function agyQuotaHint(message) {
+    var refusal = "agy's usage command reports that this account is not eligible for Antigravity, while agy acp names a tier for it";
+    if (typeof message !== "string" || !message.includes(refusal)) return "";
+    var parts = message.split("；").map(function (part) {
+      return part.includes(refusal) ? translate("agy_usage_denied") : part;
+    });
+    return Array.from(new Set(parts)).join("；");
+  }
+
   function renderAccounts() {
     // Rebuilding the cards would drop the one being dragged.
     if (accountDrag) { accountsBehind = true; return; }
@@ -1697,10 +1711,11 @@
       // An account whose usage Magpie withholds has nothing to refresh. The
       // refresh of an account Magpie reads only when asked is the one way
       // to have Magpie read it, and its title says what that costs.
+      var errorHint = account.provider === "antigravity" ? agyQuotaHint : null;
       var action = "refresh:" + account.auth_index, refreshState = actions[action] || (actions[action] = {});
       var refresh = account.usage_withheld ? null : el("button", { type: "button", class: "btn btn-ghost btn-sm no-snapshot", text: translate("refresh"),
         title: account.read_when_asked ? translate("refresh_asked") : null, disabled: !!refreshState.busy, onclick: function () {
-          runAction(refresh, API + "/refresh", { auth_index: account.auth_index }, translate("refreshed", account.title), action);
+          runAction(refresh, API + "/refresh", { auth_index: account.auth_index }, translate("refreshed", account.title), action, errorHint);
         } });
       if (refresh) refreshState.button = refresh;
       card.appendChild(el("div", { class: "account-head" }, [
@@ -1743,7 +1758,10 @@
         refresh, snapshotButton("snapshot_card", function () { return [card]; })
       ]));
       card.appendChild(footer);
-      if (account.error) card.appendChild(el("div", { class: "error-text" }, maskedNodes(account.error)));
+      if (account.error) {
+        var hint = errorHint && errorHint(account.error);
+        card.appendChild(el("div", { class: "error-text", title: hint && !masked ? account.error : null }, maskedNodes(hint || account.error)));
+      }
       box.appendChild(card);
     });
   }
@@ -2756,7 +2774,7 @@
   // action names the state of the button in actions, for a button that
   // each status draws anew: a button drawn while the request is under way
   // is disabled too.
-  function runAction(button, path, body, success, action) {
+  function runAction(button, path, body, success, action, errorHint) {
     var state = action ? actions[action] || (actions[action] = {}) : null;
     var busy = function (on) {
       button.disabled = on;
@@ -2767,7 +2785,8 @@
     busy(true);
     return api("POST", path, body).then(function (data) {
       if (data.status) useStatus(data.status);
-      toast(data.ok ? success : translate("failed", data.error));
+      var hint = !data.ok && errorHint && errorHint(data.error);
+      toast(data.ok ? success : hint || translate("failed", data.error));
       loadHistory(true);
     }).catch(function (err) {
       if (err.message !== "unauthorized") toast(translate("failed", err.message));
