@@ -213,6 +213,14 @@ func (s *Server) routes(page []byte, public bool) http.Handler {
 			writeJSON(w, http.StatusOK, data)
 		}
 	})
+	mux.HandleFunc("GET /api/reset-observations", func(w http.ResponseWriter, r *http.Request) {
+		items, err := s.engine.ResetObservations(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, errors.New("暂时无法读取账号重置记录"))
+			return
+		}
+		writeJSON(w, http.StatusOK, items)
+	})
 	mux.HandleFunc("GET /api/history", func(w http.ResponseWriter, r *http.Request) {
 		resp, err := s.engine.HistoryRange(r.Context(), r.URL.Query().Get("range"), r.URL.Query().Get("window"))
 		if err != nil {

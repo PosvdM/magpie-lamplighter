@@ -792,8 +792,9 @@ type Series struct {
 	SourceLabel string       `json:"source_label"` // label without the account suffix
 	Provider    string       `json:"provider"`
 	AuthIndex   string       `json:"auth_index"`
-	Points      [][3]float64 `json:"points"` // [unix seconds, remaining, 1 for passive]
-	Resets      [][2]int64   `json:"resets"` // [sample time, scheduled reset; 0 means unknown]
+	Points      [][3]float64 `json:"points"`          // [unix seconds, remaining, 1 for passive]
+	Resets      [][2]int64   `json:"resets"`          // [sample time, scheduled reset; 0 means unknown]
+	Early       []int64      `json:"early,omitempty"` // 实测提前重置的样本时间。
 }
 
 // HistoryResponse is the response of the history endpoint.
@@ -893,7 +894,8 @@ func historyBucket(span time.Duration) int64 {
 const historyLead = 24 * time.Hour
 
 // History returns quota samples and events for the last span. Long spans are
-// reduced to the last sample per bucket. Each series also starts with its
+// reduced to the last sample per bucket, retaining both sides of quota
+// jumps in the page history. Each series also starts with its
 // last sample before the span, within historyLead, so that the chart line
 // reaches the left edge instead of starting at the first sample in the span.
 // With kind "5h" or "7d" only windows of that kind are returned, otherwise
@@ -986,7 +988,7 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 	var order []string
 	resetEvents := map[string][][2]int64{}
 	knownReset := window.KnownReset
-	previousReset := map[string]int64{}
+	previous := map[string]resetReading{}
 	// newSeries starts the series of record's window, with the sample
 	// before the span as its first point.
 	newSeries := func(record store.Record) *Series {
@@ -1019,19 +1021,30 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		order = append(order, key)
 		return s
 	}
+	keepLast := map[string]bool{}
 	visit := func(record store.Record) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		key := record.Group + "|" + record.Window
+		var jump, early bool
 		if !bounded && record.Kind == "s" {
 			changes := resetEvents[key]
 			if record.Reset != 0 {
 				knownReset[key] = true
 			}
-			previous, seen := previousReset[key]
-			previousReset[key] = record.Reset
-			if !seen || (record.Reset == 0) != (previous == 0) || absInt64(record.Reset-previous) > 60 {
+			old, seen := previous[key]
+			cur := reading(record)
+			previous[key] = cur
+			if seen {
+				provider := labels[record.Group].Provider
+				early = earlyReset(provider, old, cur)
+				// 已知两个周期的 Codex 读数按提前重置判定，不能把同一周期
+				// 内来源切换造成的回升也当作必须保留的重置。
+				infer := provider != "codex" || old.due == 0 || cur.due == 0
+				jump = early || (infer && cur.left-old.left >= notify.RecoveryJump && (old.due == 0 || old.due > cur.at))
+			}
+			if !seen || (record.Reset == 0) != (old.due == 0) || absInt64(record.Reset-old.due) > 60 {
 				change := [2]int64{record.Time, record.Reset}
 				if record.Time < resp.From.Unix() {
 					changes = [][2]int64{change}
@@ -1068,14 +1081,19 @@ func (e *Engine) historyContext(ctx context.Context, span time.Duration, kind st
 		if !ok {
 			s = newSeries(record)
 		}
-		// The sample before the span stays its own point.
-		if resp.Bucket > 0 && len(s.Points) > 0 {
+		// 每段保留末值，额外保留回升前后两个读数。否则首次回满可能
+		// 被之后的读数覆盖，重置标记推迟，甚至整次重置消失。
+		if early {
+			s.Early = append(s.Early, record.Time)
+		}
+		if resp.Bucket > 0 && len(s.Points) > 0 && !jump && !keepLast[key] {
 			last := s.Points[len(s.Points)-1]
 			if int64(last[0]) >= from && int64(last[0])/resp.Bucket == record.Time/resp.Bucket {
 				s.Points[len(s.Points)-1] = point
 				return nil
 			}
 		}
+		keepLast[key] = jump
 		s.Points = append(s.Points, point)
 		return nil
 	}
