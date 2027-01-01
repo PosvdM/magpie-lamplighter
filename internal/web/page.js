@@ -1946,14 +1946,16 @@
     return matches(item.windows, function (w) { return w === (kind === "7d" ? "weekly" : "five_hour"); }) &&
       matches(item.plans, function (p) {
         var plan = (account.plan || "").toLowerCase();
-        return plan === p || (p === "pro" && plan.startsWith("pro $")) || (p === "business" && plan === "business premium");
+        return plan === p || (p === "pro" && plan.startsWith("pro $")) ||
+          ((p === "business" || p === "team") && (plan === "business" || plan === "business premium"));
       }) && matches(item.models, function (m) {
         if (m === "all_models") return true;
-        return group.source_label === "Gemini" ? m.includes("gemini") : group.source_label === "Claude / GPT" && /claude|gpt/.test(m);
+        if (group.source_label === "Gemini") return m.includes("gemini");
+        return group.source_label === "Claude / GPT" && (m === "third_party" || /claude|gpt/.test(m));
       });
   }
 
-  function attachObservations(feed, rows, items) {
+  function attachObservations(feed, rows, items, comparing) {
     var groups = new Map(), hidden = hiddenGroups(), local = [];
     (status.accounts || []).forEach(function (a, i) {
       if (a.usage_withheld || a.provider !== (feed.source === "codex" ? "codex" : "antigravity")) return;
@@ -1977,7 +1979,7 @@
       if (best && duplicate(best)) best = null;
       if (!best) best = local.find(function (row) { return at - row.at <= 1800000 && !duplicate(row); });
       if (!best) {
-        best = { item: {}, product: feed.product, state: "local", pending: false, at: at, readings: [],
+        best = { item: {}, product: feed.product, state: "local", comparing: comparing, pending: false, at: at, readings: [],
           key: feed.source + "/local:" + at + ":" + obs.group + ":" + obs.kind };
         local.push(best);
       }
@@ -2018,7 +2020,7 @@
   function appendReset(body, row, now) {
     var r = row.item, timing = resetTime(row, now), expanded = resetOpen.has(row.key);
     var style = row.pending ? "warning" : row.state === "completed" ? "success" : "muted";
-    var label = "reset_" + row.state + "_state";
+    var label = row.comparing ? "reset_observed" : "reset_" + row.state + "_state";
     if (r.banked && row.pending) label = "reset_credit_due";
     if (r.banked && row.state === "completed") label = "reset_credited";
     var links = el("div", { class: "reset-links" });
@@ -2065,13 +2067,15 @@
 
   // 本地实测与两个站点独立加载。站点不可用时仍可查看账号的提前重置。
   function loadObservations() {
+    // 与图表共用分组变更序号。请求期间账号有变化时，丢弃旧结果并重新读取。
+    observations.generation = historyGen;
     observations.loading = true;
     observations.failed = false;
     return api("GET", API + "/reset-observations", undefined, 30000).then(function (data) {
       if (!Array.isArray(data)) throw new Error(translate("bad_response"));
-      observations.items = data;
+      if (observations.generation === historyGen) observations.items = data;
     }).catch(function () {
-      observations.failed = true;
+      observations.failed = observations.generation === historyGen;
     }).then(function () {
       observations.loading = false;
       observations.due = Date.now() + 300000;
@@ -2140,7 +2144,7 @@
   function updateResets() {
     if (!contentReady || $("view-quota").hidden || !magpie.visible || document.hidden || keyAsked()) return;
     var now = Date.now(), rows = [], more = false, loading = false, failed = [];
-    if (!observations.loading && now >= observations.due) loadObservations();
+    if (!observations.loading && (observations.generation !== historyGen || now >= observations.due)) loadObservations();
     if (observations.failed) failed.push(observations);
     resetFeeds.forEach(function (feed) {
       if (resetFilter !== "all" && feed.source !== resetFilter) return;
@@ -2148,7 +2152,9 @@
       var need = nextResetPage(feed, entries, resetLimit, now);
       if (need && !feed.loading && (!feed.failed || now >= feed.retry)) loadResetPage(feed, need);
       if (!need) feed.previous = null;
-      rows = rows.concat(attachObservations(feed, feed.previous ? resetRows(feed, now, feed.previous) : entries, observations.items));
+      // 首屏或新一页尚未加载时，只写“账号实测”，不提前断言只有实测。
+      var comparing = !!need && (feed.failed || !feed.pages.length || (need > 1 && !feed.previous));
+      rows = rows.concat(attachObservations(feed, feed.previous ? resetRows(feed, now, feed.previous) : entries, observations.items, comparing));
       if (feed.failed && need) failed.push(feed);
       else if (last && last.more) more = true;
       if (feed.loading) loading = true;

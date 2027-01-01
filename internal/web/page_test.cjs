@@ -1078,7 +1078,7 @@ const resetObservations = ["resetFits", "attachObservations", "groupHidden", "hi
 function resetContext() {
   const ctx = context([...resetObservations, "resetRows", "resetOrder", "resetTime", "resetStamp", "parseTime", "offsetSeconds", "zoneSet", "shifted", "fmtDateTime", "fmtCountdown", "translate", "nextResetPage", "loadResetPage"], {
     lang: "zh", status: { timezone: "Asia/Shanghai" }, pad: n => String(n).padStart(2, "0"), updateResets() {},
-    masked: false, accountAlias: i => "#" + (i + 1), observations: { items: [] },
+    masked: false, accountAlias: i => "#" + (i + 1), observations: { items: [] }, historyGen: 0,
   });
   vm.runInContext(pageVar("I18N"), ctx);
   return ctx;
@@ -1146,17 +1146,23 @@ test("更新重置首屏时保留未变化的历史，首屏变化后重新分�
   assert.deepEqual(plain(feed.previous.map(p => p.items[0].id)), ["a", "b"]);
 });
 
-test("重读已展开的重置历史时不逐页收缩，再次轮询保留重试按钮", () => {
-  const pages = ids => ids.map((id, i) => ({ items: [{ id, state: "completed" }], more: i === 0 }));
-  const feed = { source: "agy", site: "Agy Reset", pages: pages(["c"]), previous: pages(["a", "b"]), due: Infinity, loading: true };
+function resetView(feed) {
   const nodes = {};
   const ctx = context([...resetObservations, "updateResets", "resetRows", "resetOrder", "resetMessage", "nextResetPage", "parseTime"], {
-    contentReady: true, magpie: { visible: true }, document: {}, keyAsked: () => false, observations: { items: [], due: Infinity },
+    contentReady: true, magpie: { visible: true }, document: {}, keyAsked: () => false, historyGen: 0,
+    observations: { items: [], due: Infinity, generation: 0 },
     resetFeeds: [feed], resetLimit: 15, resetFilter: "all", resetDrawn: "", lang: "zh", status: {}, masked: false,
     zoneKey: () => "UTC", shifted: d => d, translate: key => key, el: (tag, attrs, children) => ({ tag, attrs, children }),
     $: id => nodes[id] ||= { appendChild(v) { this.nodes.push(v); }, setAttribute(k, v) { this[k] = v; }, querySelectorAll: () => [] },
     clear: el => { el.nodes = []; }, appendReset: (body, row) => body.appendChild(row.item.id),
   });
+  return { ctx, nodes };
+}
+
+test("重读已展开的重置历史时不逐页收缩，再次轮询保留重试按钮", () => {
+  const pages = ids => ids.map((id, i) => ({ items: [{ id, state: "completed" }], more: i === 0 }));
+  const feed = { source: "agy", site: "Agy Reset", pages: pages(["c"]), previous: pages(["a", "b"]), due: Infinity, loading: true };
+  const { ctx, nodes } = resetView(feed);
   ctx.updateResets();
   assert.deepEqual(nodes["reset-rows"].nodes, ["a", "b"]);
   assert.equal(nodes["reset-more"].hidden, false);
@@ -1176,6 +1182,45 @@ test("重读已展开的重置历史时不逐页收缩，再次轮询保留重�
   assert.deepEqual(nodes["reset-rows"].nodes, ["c", "d"]);
   assert.equal(feed.previous, null);
   assert.equal(error.hidden, true);
+});
+
+test("站点首屏未读到或翻页失败时暂不判定为仅有实测", () => {
+  const feed = { source: "codex", pages: [], loading: true };
+  const { ctx, nodes } = resetView(feed);
+  ctx.status.accounts = [{ provider: "codex", groups: [{ key: "g" }] }];
+  ctx.observations.items = [{ group: "g", kind: "7d", at: 1000 }];
+  ctx.appendReset = (body, row) => body.appendChild(row.comparing);
+  ctx.updateResets();
+  assert.deepEqual(nodes["reset-rows"].nodes, [true]);
+  Object.assign(feed, { pages: [{ items: [], more: true }], due: Infinity, loading: false, failed: true, retry: Infinity });
+  ctx.updateResets();
+  assert.deepEqual(nodes["reset-rows"].nodes, [true]);
+  feed.failed = feed.pages[0].more = false;
+  ctx.updateResets();
+  assert.deepEqual(nodes["reset-rows"].nodes, [false]);
+});
+
+test("额度组变化立即重读实测，请求未完成时忽略旧响应再补读", async () => {
+  const { ctx } = resetView({ source: "codex", pages: [{ items: [] }], due: Infinity });
+  const pending = [];
+  ctx.API = "api";
+  ctx.api = () => new Promise(resolve => pending.push(resolve));
+  ctx.updateResets();
+  assert.equal(pending.length, 0);
+  ctx.historyGen++;
+  ctx.updateResets();
+  assert.equal(pending.length, 1);
+  ctx.historyGen++;
+  ctx.updateResets();
+  assert.equal(pending.length, 1);
+  pending[0]([{ group: "old" }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ctx.observations.items.length, 0);
+  assert.equal(pending.length, 2);
+  pending[1]([{ group: "new" }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ctx.observations.items[0].group, "new");
+  assert.equal(ctx.observations.loading, false);
 });
 
 test("多账号按首次实测对照公告，未公布的提前重置单列，打码后不显示邮箱", () => {
@@ -1221,6 +1266,18 @@ test("不跨服务、套餐、模型、窗口合并实测，也不匹配重置�
   assert.equal(ctx.attachObservations({ source: "agy" }, [], items).length, 1);
   account.usage_withheld = true;
   assert.equal(ctx.attachObservations({ source: "agy" }, [], items).length, 0);
+});
+
+test("第三方模型匹配 Claude / GPT，Team 匹配 Business 套餐", () => {
+  const ctx = resetContext();
+  const item = { state: "completed", announced: "2026-12-28T21:11:06Z", models: ["third_party"] };
+  for (const name of ["Gemini", "Claude / GPT"]) {
+    assert.equal(ctx.resetFits(item, { provider: "antigravity" }, { source_label: name }, "7d"), name !== "Gemini");
+  }
+  for (const plan of ["Business", "Business Premium", "Enterprise"]) {
+    const team = { ...item, models: [], plans: ["team"] };
+    assert.equal(ctx.resetFits(team, { provider: "codex", plan }, {}, "7d"), plan !== "Enterprise");
+  }
 });
 
 test("实测加载独立于站点，重试失败保留上次数据", async () => {

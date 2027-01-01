@@ -191,3 +191,62 @@ func TestPreviewsOptionalAndShareBudget(t *testing.T) {
 		t.Error("ignored Retry-After")
 	}
 }
+
+func TestResetPreviewsUpdateBelowPinnedSchedule(t *testing.T) {
+	now := time.Now()
+	var updated atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var items string
+		if r.URL.Query().Get("kind") == "reset_scheduled" {
+			items = `{"id":"p0","kind":"reset_scheduled","scheduleState":"fulfilled","completionRecordId":"c0","announcedAt":"2026-12-25T00:00:00Z"}`
+			if updated.Load() {
+				items += `,{"id":"p2","kind":"reset_scheduled","scheduleState":"fulfilled","completionRecordId":"c2","announcedAt":"2026-12-27T00:00:00Z"}`
+			}
+		} else {
+			items = `{"id":"pin","kind":"reset_scheduled","scheduleState":"pending"}`
+			if updated.Load() {
+				items += `,{"id":"c2","kind":"reset_completed","relatedRecordIds":["p2"]}`
+			}
+			items += `,{"id":"c0","kind":"reset_completed","relatedRecordIds":["p0"]}`
+		}
+		fmt.Fprintf(w, `{"ok":true,"data":{"page":1,"items":[%s],"hasNext":false}}`, items)
+	}))
+	defer srv.Close()
+	e := New(Options{Now: func() time.Time { return now }})
+	e.resetPages["codex"].source.RecordsURL = srv.URL
+	first, err := e.ResetPage(t.Context(), "codex", 1)
+	if err != nil || len(first.Items) != 2 || first.Items[1].Preview.IsZero() {
+		t.Fatalf("initial page %+v, %v", first, err)
+	}
+	now = now.Add(5 * time.Minute)
+	updated.Store(true)
+	next, err := e.ResetPage(t.Context(), "codex", 1)
+	if err != nil || len(next.Items) != 3 || next.Items[1].Preview.Format(time.DateOnly) != "2026-12-27" {
+		t.Fatalf("updated page %+v, %v", next, err)
+	}
+}
+
+func TestPreviewDeadlineDoesNotBlockHistory(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("kind") == "reset_scheduled" {
+			<-r.Context().Done()
+			return
+		}
+		if r.URL.Query().Get("page") == "1" {
+			fmt.Fprint(w, `{"ok":true,"data":{"page":1,"items":[{"id":"a","kind":"reset_completed","relatedRecordIds":["p"]}],"hasNext":true}}`)
+		} else {
+			fmt.Fprint(w, `{"ok":true,"data":{"page":2,"items":[],"hasNext":false}}`)
+		}
+	}))
+	defer srv.Close()
+	e := New(Options{})
+	e.resetPages["codex"].source.RecordsURL = srv.URL
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if p, err := e.ResetPage(ctx, "codex", 1); err != nil || len(p.Items) != 1 {
+		t.Fatalf("first page: %+v, %v", p, err)
+	}
+	if _, err := e.ResetPage(t.Context(), "codex", 2); err != nil {
+		t.Fatalf("next page: %v", err)
+	}
+}

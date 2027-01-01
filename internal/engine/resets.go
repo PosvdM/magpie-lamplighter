@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/notify"
@@ -84,11 +85,11 @@ func (e *Engine) ResetPage(ctx context.Context, source string, page int) (notify
 		return notify.ResetPage{}, err
 	}
 	// 预告查询失败不丢掉已经读到的完成记录。只有主查询成功才补预告。
-	if page == 1 && len(data.Items) > 0 {
-		prev := site.pages[1].page.Items
-		if len(prev) > 0 && (prev[0].RecordID != data.Items[0].RecordID || prev[0].State != data.Items[0].State) {
-			site.previews = previewIndex{}
-		}
+	// 待重置排期可能一直置顶。比较整页的关联字段，忽略缓存中补出的预告时间。
+	if page == 1 && !slices.EqualFunc(site.pages[1].page.Items, data.Items, func(a, b notify.ResetItem) bool {
+		return a.RecordID == b.RecordID && a.Version == b.Version && a.State == b.State && slices.Equal(a.Related, b.Related)
+	}) {
+		site.previews = previewIndex{}
 	}
 	site.fillPreviews(ctx, &data, e.now, "magpie-lamplighter/"+e.version)
 	if errors.Is(ctx.Err(), context.Canceled) {
@@ -149,7 +150,8 @@ func (s *resetPages) fillPreviews(ctx context.Context, page *notify.ResetPage, n
 		s.attempts = append(s.attempts, now())
 		data, wait, err := notify.FetchResetSchedules(ctx, s.source, index.next, http.DefaultClient, agent)
 		if err != nil {
-			if !errors.Is(err, context.Canceled) {
+			// 补查用完自己的时间不代表站点故障，不能挡住主列表翻页。
+			if wait > 0 || ctx.Err() == nil {
 				s.retryAt = now().Add(max(wait, 30*time.Second))
 			}
 			return
