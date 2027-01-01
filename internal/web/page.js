@@ -307,7 +307,8 @@
       usage_withheld_note: "Magpie 从 v0.1.5042 起不提供 Antigravity 的额度，Lamplighter 不显示也不刷新它，仍为它点火。",
       usage_not_read: "Magpie 还没读过这个账号的额度",
       usage_not_read_note: "点「刷新」可让 Magpie 读一次。剩余额度未知，不是 0% 也不是 100%。",
-      agy_usage_denied: "额度查询被拒绝，不代表无法聊天",
+      agy_usage_denied: "额度查询被拒绝，不代表无法聊天", agy_usage_denied_limited: "额度查询被拒绝",
+      limit_until: "预计恢复 {0}", limit_source: "来自 Magpie 限额记录，仅限所列模型",
       refresh_asked: "让 Magpie 读一次这个账号的额度。每次读取都会通过官方 agy 客户端向 Google 发请求，同一账号 10 分钟内只能刷新一次。",
       refresh_all_asked: "不刷新 Antigravity 账号：它们只能在各自的额度卡片上单独刷新。",
       account_settings: "账号", rename: "名称",
@@ -529,7 +530,8 @@
       usage_withheld_note: "Since v0.1.5042, Magpie provides no Antigravity quota. Lamplighter neither shows nor refreshes it, and still ignites the account.",
       usage_not_read: "Magpie hasn't read this account's quota yet",
       usage_not_read_note: "Click Refresh to have Magpie read it once. The remaining quota is unknown, neither 0% nor 100%.",
-      agy_usage_denied: "Quota check denied. Chat may still work.",
+      agy_usage_denied: "Quota check denied. Chat may still work.", agy_usage_denied_limited: "Quota check denied.",
+      limit_until: "est. {0}", limit_source: "From Magpie's limit records, listed models only",
       refresh_asked: "Have Magpie read this account's quota once. Each read sends a request to Google through the official agy client; an account can be refreshed once every 10 minutes.",
       refresh_all_asked: "Antigravity accounts are not refreshed: refresh each on its own quota card.",
       account_settings: "Accounts", rename: "Name",
@@ -1391,7 +1393,9 @@
   }
 
   // An empty window shows no fill: its whole track turns dark red and
-  // striped instead.
+  // striped instead. A row of a limit record (w.limited, see groupLimits)
+  // names the model, marks the time as an estimate and has a hollow track,
+  // as it is no reading.
   function quotaRow(group, w, index, account) {
     var remaining = Math.max(0, Math.min(100, w.remaining));
     var level = quotaLevel(w.remaining);
@@ -1399,7 +1403,7 @@
     var meta = [el("span", { class: "quota-percent" + (level === "empty" ? " percent-empty" : ""), text: Math.round(remaining) + "%" })];
     if (reset) {
       var left = reset.getTime() - Date.now();
-      meta.push(el("span", { class: "quota-reset", text: fmtDateTimeDay(reset) }));
+      meta.push(el("span", { class: "quota-reset", text: w.limited ? translate("limit_until", fmtDateTimeDay(reset)) : fmtDateTimeDay(reset) }));
       meta.push(el("span", { class: "quota-countdown" + (left > 0 && left <= 3600000 ? " soon" : ""), text: fmtCountdown(left) }));
     }
     return el("div", { class: "quota-row" }, [
@@ -1407,7 +1411,7 @@
         el("span", { class: "quota-name", text: windowName(w) }),
         el("span", { class: "quota-meta" }, meta)
       ]),
-      el("div", { class: "quota-bar" + (level === "empty" ? " bar-empty" : ""), role: "meter", "aria-valuemin": "0", "aria-valuemax": "100",
+      el("div", { class: "quota-bar" + (level === "empty" ? " bar-empty" : "") + (w.limited ? " bar-limited" : ""), role: "meter", "aria-valuemin": "0", "aria-valuemax": "100",
         "aria-valuenow": String(Math.round(remaining)), "aria-label": translate("remaining_aria", masked ? accountAlias(account) : group.label, windowName(w)) }, [
         level === "empty" ? null : el("span", { class: "quota-fill fill-" + level, style: "width:" + remaining + "%;--meter-index:" + index })
       ])
@@ -1432,6 +1436,42 @@
       el("span", { class: "source source-" + (passive ? "passive" : "active"), text: passive ? translate("source_passive") : translate("source_active") }),
       el("span", { title: fmtDateTime(latest), text: text })
     ]);
+  }
+
+  // The models of a group that Magpie's limit records name as used up
+  // (limit_notices), as rows for quotaRow, the earliest recovery first.
+  // They stand in for a failed quota query only: a group with windows, an
+  // account not read yet and one with a credential problem have none. The
+  // page drops a record when its time passes, without waiting for the next
+  // status.
+  function groupLimits(account, group) {
+    if (account.provider !== "antigravity" || account.usage_withheld || account.usage_not_read || account.credential_problem ||
+      group.unread || (group.windows || []).length || !Array.isArray(group.limit_notices)) return [];
+    var now = Date.now(), latest = new Map();
+    group.limit_notices.forEach(function (n) {
+      var until = n && typeof n.model === "string" && n.model && typeof n.until === "string" ? parseTime(n.until) : null;
+      if (!until || until.getTime() <= now) return;
+      var known = latest.get(n.model);
+      if (!known || until > known) latest.set(n.model, until);
+    });
+    return Array.from(latest, function (entry) { return { label: entry[0], remaining: 0, reset: entry[1], limited: true }; })
+      .sort(function (a, b) { return a.reset - b.reset || (a.label < b.label ? -1 : 1); });
+  }
+
+  // Whether the card of the account shows a limit record.
+  function accountLimited(account) {
+    var hidden = hiddenGroups();
+    return (account.groups || []).some(function (g) {
+      return !groupHidden(hidden, account.provider, g.source_label) && groupLimits(account, g).length > 0;
+    });
+  }
+
+  // Draws the cards again when the next limit record shown ends, also while
+  // the status cannot be read. setTimeout takes at most 2^31 - 1 ms; a
+  // later time is set again by the draw that follows.
+  function watchLimits(next) {
+    if (watchLimits.timer) clearTimeout(watchLimits.timer);
+    watchLimits.timer = next ? setTimeout(renderAccounts, Math.min(next - Date.now(), 2147483647)) : null;
   }
 
   // ---- Account order ----
@@ -1669,11 +1709,13 @@
   // Only agy-cli's servedIneligible distinguishes a refused quota check
   // from a general eligibility error. The plan after this prefix can be
   // truncated. A refresh can report the same refusal again from the card.
-  function agyQuotaHint(message) {
+  // limited is set while the card shows a limit record (accountLimited): the
+  // hint then does not say that chat may still work.
+  function agyQuotaHint(message, limited) {
     var refusal = "agy's usage command reports that this account is not eligible for Antigravity, while agy acp names a tier for it";
     if (typeof message !== "string" || !message.includes(refusal)) return "";
     var parts = message.split("；").map(function (part) {
-      return part.includes(refusal) ? translate("agy_usage_denied") : part;
+      return part.includes(refusal) ? translate(limited ? "agy_usage_denied_limited" : "agy_usage_denied") : part;
     });
     return Array.from(new Set(parts)).join("；");
   }
@@ -1694,7 +1736,7 @@
       box.appendChild(el("p", { class: "empty", text: status.running ? translate("no_accounts", listText(titles)) : translate("first_query") }));
       return;
     }
-    var meterIndex = 0;
+    var meterIndex = 0, nextLimit = 0;
     // Weights only matter for a total, so they show on services with
     // several accounts.
     var counts = {};
@@ -1703,17 +1745,28 @@
     status.accounts.forEach(function (account, index) {
       // A group without windows is a retired pool the plugin keeps so old
       // readings cannot bring it back; it has nothing to show. A group kept
-      // while Magpie cannot read the account (unread) shows why.
-      var live = (account.groups || []).filter(function (g) { return (g.windows || []).length || g.unread; });
-      var groups = live.filter(function (g) { return !groupHidden(hidden, account.provider, g.source_label); });
-      // An account whose quota groups are all hidden shows no card.
+      // while Magpie cannot read the account (unread) shows why, and one
+      // whose query failed the limit records of its models (groupLimits).
+      var isLive = function (g) { return (g.windows || []).length || g.unread; };
+      var live = (account.groups || []).filter(isLive);
+      var groups = (account.groups || []).filter(function (g) {
+        return !groupHidden(hidden, account.provider, g.source_label) && (isLive(g) || groupLimits(account, g).length);
+      });
+      // An account whose quota groups are all hidden shows no card. Limit
+      // records do not count: with them hidden, the card still shows the
+      // error of the query.
       if (!groups.length && live.length) return;
       var card = el("div", { class: "card account", "data-account": account.name });
       var pooledAccount = counts[account.provider] > 1, weight = accountWeight(account);
       // An account whose usage Magpie withholds has nothing to refresh. The
       // refresh of an account Magpie reads only when asked is the one way
       // to have Magpie read it, and its title says what that costs.
-      var errorHint = account.provider === "antigravity" ? agyQuotaHint : null;
+      // The hint follows the status shown when it is asked for, which a
+      // refresh replaces before its result shows.
+      var errorHint = account.provider !== "antigravity" ? null : function (message) {
+        var shown = status.accounts.find(function (a) { return a.auth_index === account.auth_index; });
+        return agyQuotaHint(message, accountLimited(shown || account));
+      };
       var action = "refresh:" + account.auth_index, refreshState = actions[action] || (actions[action] = {});
       var refresh = account.usage_withheld ? null : el("button", { type: "button", class: "btn btn-ghost btn-sm no-snapshot", text: translate("refresh"),
         title: account.read_when_asked ? translate("refresh_asked") : null, disabled: !!refreshState.busy, onclick: function () {
@@ -1736,8 +1789,11 @@
           block.appendChild(el("div", { class: "group-title", text: group.source_label }));
         }
         (group.windows || []).forEach(function (w) { block.appendChild(quotaRow(group, w, meterIndex++, index)); });
+        var limits = groupLimits(account, group);
+        limits.forEach(function (w) { block.appendChild(quotaRow(group, w, meterIndex++, index)); });
+        if (limits.length && (!nextLimit || limits[0].reset < nextLimit)) nextLimit = limits[0].reset;
         if (group.unread) block.appendChild(unreadNote(account));
-        var foot = freshness(group);
+        var foot = limits.length ? el("div", { class: "group-foot", text: translate("limit_source") }) : freshness(group);
         if (foot) (i === groups.length - 1 ? footer : block).appendChild(foot);
         card.appendChild(block);
       });
@@ -1766,6 +1822,7 @@
       }
       box.appendChild(card);
     });
+    watchLimits(nextLimit);
   }
 
   // The badge and note of a quota group kept while Magpie cannot read its
