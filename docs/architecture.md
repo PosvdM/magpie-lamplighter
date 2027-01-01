@@ -57,7 +57,7 @@ npm 包 `magpie-lamplighter` 是 Go 程序在 Magpie 中的外壳，源码在 `n
 
 ## 与 Magpie 的接口
 
-引擎只通过 `host.Host` 访问 Magpie，测试使用假的实现。`internal/magpie` 按下表实现它，同时实现两个可选接口：`host.IdentityChecker`（`ConfirmIdentity`）和 `host.KeptRefresher`（`RefreshKept`）。引擎用类型断言使用它们。宿主没有实现 `host.IdentityChecker` 时，引擎无法核对 agy-cli 账号的身份，不为这类账号发送点火请求；没有实现 `host.KeptRefresher` 时改用 `RefreshQuota` 加 `KeptQuotas`：
+引擎只通过 `host.Host` 访问 Magpie，测试使用假的实现。`internal/magpie` 按下表实现它，同时实现三个可选接口：`host.IdentityChecker`（`ConfirmIdentity`）、`host.KeptRefresher`（`RefreshKept`）和 `host.LimitNoticeReader`（`AgyLimitNotices`）。引擎用类型断言使用它们。宿主没有实现 `host.IdentityChecker` 时，引擎无法核对 agy-cli 账号的身份，不为这类账号发送点火请求；没有实现 `host.KeptRefresher` 时改用 `RefreshQuota` 加 `KeptQuotas`；没有实现 `host.LimitNoticeReader` 时状态接口不带限额记录：
 
 | 方法 | 来源 |
 | --- | --- |
@@ -67,11 +67,12 @@ npm 包 `magpie-lamplighter` 是 Go 程序在 Magpie 中的外壳，源码在 `n
 | `KeptQuotas` | 网关的 `GET /v1/magpie/quotas?kept=1`：Magpie 记下的最近读数，不向厂商发请求。见下文“额度记录” |
 | `RefreshQuota` | 网关的 `POST /v1/magpie/quotas/refresh?provider=<服务>&user=<账号名>`。发送前重新读取账号列表，确认目标仍是启用的订阅账号且有账号名：网关收到没有 `user` 的请求会刷新该服务的所有账号。确认失败或网关不可用时返回 `host.Error`，`Code` 为 `account_not_found`（没有这个 pin、不是订阅账号或没有账号名）、`account_off`（已在 Magpie 中停用）、`gateway_unavailable`（连不上网关、网关返回 5xx 或超时）或 `usage_withheld`（账号所属的服务 Magpie 不读取额度，`providers.UsageWithheld`，即已撤下的 `antigravity`；不发送刷新，见“额度记录”），`Message` 为中文短句；网关返回的 4xx 和格式错误照原样返回。Claude 的刷新会运行 Claude Code 的 `/usage`，所以同一个 Claude 账号 10 分钟（`claudeRefreshGap`）内只刷新一次；agy-cli 账号的刷新让 agy 读取额度，每次都向 Google 发请求，同一个账号 10 分钟（`agyRefreshGap`）内只刷新一次；其他账号 1 分钟（`refreshGap`）内只刷新一次，按上次发出刷新的时间计算，过早时返回包装 `host.ErrRefreshLimited` 的错误（`magpie.ErrRefreshLimited` 即它）；刷新发出之前的确认、读取失败的调用不计入。网关对同一张额度卡 30 秒内只读一次，最多等 30 秒；没有重新读取（30 秒内读过、读取失败或 Magpie 按设置暂不读取）时照样返回缓存的额度卡。所以发送刷新前先用 `kept=1` 记下这个账号的卡的读取时间（`readAt`，没有时取 `asOf`；`kept=1` 与刷新端点返回的卡都来自 Magpie 的 `CachedCards`，时间可以比较），刷新后在返回的卡中按服务和账号名（不区分大小写，不含 `from` 不为空的远程卡）找到这个账号：找不到，卡上有 `readDeferred`、`readError` 或 `error`，没有读取时间，或读取时间没有晚于刷新前时，返回 `Code` 为 `refresh_stale` 的 `host.Error`（`refreshStale`）。`Message` 是中文短句，带 Magpie 给出的原因时只保留一行、最多 120 个字符，邮箱只留用户名末两位（如 `***rk`），32 个字符以上的类 token 字符串替换为省略号（`shortReason`）。刷新前的读取完成后，发送前一刻调用调用方经 `host.WithBeforeSend` 给出的函数（`host.BeforeSend`）；刷新前的读取已完成、调用方的 context 却已结束，或这个函数返回错误时，不发送刷新，返回包装 `host.ErrRefreshUnsent` 的错误，也不计入刷新间隔。刷新间隔从这个函数返回之后、发送前一刻算起。调用方没有给出这个函数时（Codex 账号的刷新），间隔从第二次检查间隔时算起，之后不再检查调用方的 context，随即发送。调用方经 `host.WithStaleAge` 给出时长时（引擎的 Claude 后台刷新，6 小时），刷新前读到的这个账号的卡如果读取时间在这个时长之内、没有读取错误（`readError`、`error`，`readDeferred` 和 `not read yet` 不算，与引擎判断读取失败的规则相同），就不发送，返回同时包装 `host.ErrRefreshNotDue` 和 `host.ErrRefreshUnsent` 的错误，不调用 `host.BeforeSend`，也不计入刷新间隔；手动刷新不给这个时长。引擎在手动刷新、定时查询凭证已过期的 Codex 账号和读数过旧的 Claude 账号时调用，见下文“额度记录” |
 | `RefreshKept` | 即 `RefreshQuota`，另外把刷新返回的这个账号的卡按 `KeptQuotas` 的规则转成 `host.KeptQuota` 一起返回（`keptOf`），引擎因此不必再读一次额度记录。刷新端点的卡来自 Magpie 的 `provider.SubscriptionQuota`，窗口可能只给出 `resetSecs`（距重置的秒数），按收到回答的时间换算成重置时间，与 `kept=1` 的换算相同。返回 `refresh_stale` 时也带上能转换的卡。比较的基准是刷新前 `kept=1` 中这张卡的读取时间，与引擎已应用的读数无关。以下情况返回包装 `host.ErrFormat` 的错误，既不算刷新成功，也不算 `refresh_stale`：这个账号的卡无法解码或无法转换（如参与转换的窗口缺少 `used`）；卡比刷新前的读数新，却没有 Lamplighter 认得的窗口（如窗口都是文字行或其他通道的卡），Magpie 读到了新读数，但其中没有可应用的额度。这个账号的卡无法解码，或比刷新前的读数新却无法转换时，`keptAfter` 再读一次 `kept=1`：其中这个账号的卡同样比刷新前的读数新并且能转换时，返回这张卡，算刷新成功，否则返回上述错误。所以没有错误时返回的总是比刷新前的读数新的卡。`kept=1` 和刷新的回答都逐张解码（`decodeCards`）：别的账号的卡解码失败时只跳过这张并写 warn 日志；Magpie 不读取额度的服务（`providers.UsageWithheld`）的卡在解码之前就跳过（`withheldCard` 只读卡的 `provider`），格式不对也不写日志。转换错误中的窗口名只写 Lamplighter 认得的名称，其他写成 `a window`（`windowName`）：窗口名来自 Magpie 的卡，可以是任何文字 |
+| `AgyLimitNotices` | Magpie 配置目录中的 `limit-notices.json`，只读本地文件，不发请求。返回 agy-cli 账号仍有效的额度耗尽记录，见“额度记录”的“限额记录” |
 | `Models` | 网关的 `GET /v1/models` |
 | `OpenModelStream` / `ReadModelStream` / `CloseModelStream` | 向网关发送点火请求（`openai-response` 为 `POST /v1/responses`，`claude` 为 `POST /v1/messages`，`openai` 为 `POST /v1/chat/completions`），带 `X-Magpie-Account`。`OpenModelStream` 的 context 只在响应头到达前取消请求；之后请求已到达厂商，只由 `CloseModelStream` 结束，调用方负责关闭每个打开的流。非 2xx 的错误正文在 10 秒内读完（`errorBodyWait`），不受 context 取消影响，状态码照常返回 |
 | `Log` | 标准错误输出，由插件宿主转交 Magpie 的日志 |
 
-Magpie 的文件和响应格式没有公开承诺。格式与预期不符时，实现返回包装 `host.ErrFormat` 的错误，不猜测字段。以下格式按 Magpie aceb854f 核对，agy-cli 的额度卡按 Magpie 8e0b490 的源码和实际返回的数据核对；agy-cli 账号的登录文件按 agy-cli 插件 0.1.151 和 0.1.262 核对，见“凭证”中的“agy-cli 账号的登录文件”。
+Magpie 的文件和响应格式没有公开承诺。格式与预期不符时，实现返回包装 `host.ErrFormat` 的错误，不猜测字段。以下格式按 Magpie aceb854f 核对，agy-cli 的额度卡按 Magpie 8e0b490 的源码和实际返回的数据核对；agy-cli 账号的登录文件按 agy-cli 插件 0.1.151 和 0.1.262 核对，见“凭证”中的“agy-cli 账号的登录文件”；`limit-notices.json` 按 Magpie v0.1.8230 的 `internal/gateway/limit_notice.go` 核对。
 
 ### 网关请求
 
@@ -211,6 +212,15 @@ Magpie 从 v0.1.5042 起不读取已撤下的 `antigravity` 插件账号的额�
 - **额度组**：`loadCreds` 按服务的 `Groups` 为这些账号建立额度组（`GroupView.asked`），没有读数时也保留，供点火使用；新读数中没有窗口的额度组不移除（`pruneKeptWindows`）。点火的时间见“点火”的“时间”。
 - 套餐取 Magpie 账号列表中的 `plan`，不取卡上的，见“套餐”。
 
+**限额记录**：`agy usage` 拒绝查询、`agy acp` 仍能识别套餐时（agy-cli 插件的 `servedIneligible`，`KeptQuota.UsageRefused`），Magpie 的卡只有错误，没有窗口。Magpie 把厂商拒绝请求的记录存在配置目录的 `limit-notices.json` 中，状态接口用它指明哪些模型的额度已用完：
+
+- **条件**：账号最近一张卡是 `UsageRefused`（`Engine.keptRefused`），账号没有凭证问题，额度组没有窗口。三项都满足时才读文件，每次生成状态接口的回答时读一次（`Engine.AddLimitNotices`），读取时不持有 `engine.mu`。没有读过、缺卡、登录失效等其他失败都不附带记录，因为它们可能表示账号需要登录、验证或已停用。
+- **文件格式**：JSON 对象，键为 `agy-cli@<小写账号名>/<模型>`，只限制整个账号的记录没有 `/<模型>`。值的字段有 `key`（与键相同）、`why`（`quota` 或 `rate`）、`status`、`model`、`at`（拒绝的时间）、`until`（恢复时间，厂商没有给出时缺失）、`agent`（`plugin:agy-cli`，键中没有 `plugin:`）、`user`（账号名，保留大小写）、`rate`（为假时缺失）和 `error`。时间是 RFC 3339，带小数秒，时区为 Magpie 所在机器的时区。
+- **筛选**（`limitNotice.standing`）：只取 `why` 为 `quota`、`status` 为 429、键中有模型、`until` 晚于现在且距 `at` 不超过 35 天的记录。键中的账号和模型须与 `user`、`model` 一致，模型名只能含字母、数字、`.`、`_`、`-`，且不被 `redact.Text` 改写：含 32 个以上连续的字母、数字、`_`、`-`（中间没有 `.`）的模型名会被当作密钥，这条记录略过。`agent` 和 `user` 可以缺失（旧版 Magpie 写的记录）。不符合的记录只跳过自己。不按 `rate` 筛选：Magpie 的 `rateUntilSaid` 匹配整段错误，agy-cli 的错误类型固定为 `rate_limit_error`，所以同一句额度耗尽提示，来自流式 `/v1/responses` 的记录没有 `rate`，来自其他请求方式的为真。普通限流的 `why` 为 `rate`，agy 安全预检的限流只记在整个账号上，都不会输出。
+- **输出**：按 `InGroup` 归入模型所属的额度组，只输出模型名和 UTC 的恢复时间。`error` 不解码，账号名和键不输出，也不写进日志。文件不存在时没有记录；文件超过 1 MiB 或不是 JSON 对象时写 debug 日志，状态接口照常返回。
+- **用途**：记录只说明某个模型被拒绝，不说明是 5 小时还是 7 天窗口，也不代表整个额度组用完，所以不转换成窗口，不写入引擎状态、历史、合计、预测、点火和通知。MCP 直接调用 `Engine.Status`，结果中没有记录。
+- **恢复**：Magpie 在 `until` 过后或这个模型再次成功回答后删除记录。额度提前恢复而模型还没有成功回答过时，记录仍在。
+
 ## HTTP 接口
 
 Lamplighter 有两个监听，使用同一套路由（`server.Server.routes`）：
@@ -223,7 +233,7 @@ Lamplighter 有两个监听，使用同一套路由（`server.Server.routes`）�
 | 方法和路径 | 作用 |
 | --- | --- |
 | `GET /` | 管理页面 |
-| `GET /api/status` | 状态页数据，配置中的密钥只显示是否已设置（`admin_key_set`、`mcp_key_set`）；`public` 和 `mcp` 是对外监听的状态，见下文“对外监听”；`magpie_warmup` 是 Lamplighter 会点火、Magpie 也开启了预热的账号 pin 列表，见“Magpie 的预热”。`providers` 按显示顺序列出支持的服务（`id`、`title`、能否点火 `ignite`、中英文的模型提示 `model_hint`、可勾选的点火额度组 `groups` 及说明 `groups_hint`），`group_order` 是额度组的显示顺序；每个窗口带 `kind`（`5h` 或 `7d`，其他长度的窗口没有这个字段）；重置时间未知的窗口没有 `reset`；读数来自 Magpie 的窗口（`WindowView.MagpieReadAt` 非零，agy-cli 账号的窗口总是）带 `read_at`（Magpie 的读取时间），其他窗口没有这个字段 |
+| `GET /api/status` | 状态页数据，配置中的密钥只显示是否已设置（`admin_key_set`、`mcp_key_set`）；`public` 和 `mcp` 是对外监听的状态，见下文“对外监听”；`magpie_warmup` 是 Lamplighter 会点火、Magpie 也开启了预热的账号 pin 列表，见“Magpie 的预热”。`providers` 按显示顺序列出支持的服务（`id`、`title`、能否点火 `ignite`、中英文的模型提示 `model_hint`、可勾选的点火额度组 `groups` 及说明 `groups_hint`），`group_order` 是额度组的显示顺序；每个窗口带 `kind`（`5h` 或 `7d`，其他长度的窗口没有这个字段）；重置时间未知的窗口没有 `reset`；读数来自 Magpie 的窗口（`WindowView.MagpieReadAt` 非零，agy-cli 账号的窗口总是）带 `read_at`（Magpie 的读取时间），其他窗口没有这个字段；没有窗口的 Antigravity 额度组可以带 `limit_notices`（`[{"model": "gemini-4-neon", "until": "2027-02-03T14:48:17Z"}]`），见“额度记录”的“限额记录” |
 | `GET /api/history?range=…&window=5h\|7d` | 额度历史和点火事件，参数和返回格式见下文“额度变化图表”。扫描历史文件用请求的 context，请求结束（客户端断开、监听关闭）时停止 |
 | `POST /api/refresh` | 手动刷新，`{"auth_index": "<pin>"}` 只刷新一个账号：Claude 账号和凭证已过期的 Codex 账号请 Magpie 刷新额度，其他账号主动查询。带 `"view": true` 时只为更新显示，Claude 账号只读额度记录，不请 Magpie 刷新，其他账号照常。见“与 Magpie 的接口”的“额度记录” |
 | `POST /api/ignite` | 立即点火，`{"target": "<额度组 key>"}` |
@@ -287,14 +297,15 @@ Lamplighter 有两个监听，使用同一套路由（`server.Server.routes`）�
 
 页面由内部监听的 `GET /` 提供，也可以经对外监听访问。在 Magpie 中，插件页面的 iframe 先加载插件包中的页面文件，再跳到内部监听：桌面窗口直接访问 `127.0.0.1:<端口>`，`magpie web` 经 Magpie 页面服务的反向代理访问。Magpie 每次 Restart（安装、更新或设置插件，更新 Bun）都会结束插件宿主及其子进程；打开页面时 Magpie 先启动宿主，最多等 7 秒，服务未就绪时显示 502 页并每 2 秒重试。
 
-iframe 设置了 `sandbox allow-scripts`，页面服务的响应也带同样的 CSP sandbox，所以页面在不透明源中运行（`window.origin` 为 `"null"`，`page.js` 中的 `SANDBOXED`）：没有 `localStorage`，`confirm()` 不弹窗直接返回假，不能写剪贴板，表单不能提交，不能打开新窗口（Magpie 的桥接也没有打开外部链接的方法）。页面按以下方式处理：
+iframe 设置了 `sandbox allow-scripts`，页面服务的响应也带同样的 CSP sandbox，所以页面在不透明源中运行（`window.origin` 为 `"null"`，`page.js` 中的 `SANDBOXED`）：没有 `localStorage`，`confirm()` 不弹窗直接返回假，不能使用 Clipboard API，表单不能提交，不能打开新窗口（Magpie 的桥接也没有打开外部链接的方法）。页面按以下方式处理：
 
 - 页面要记住的选择存在 `config.json` 中，经 `PATCH /api/config` 写入，各设备共用：打码（`mask_accounts`）、事件的 5 小时重置开关（`events_show_5h_resets`）、图表的选择和展开的分组（`chart_view`、`chart_expanded`）、MCP 的对外地址（`mcp_public_url`），见“页面功能”的“页面状态”。Magpie 的 `options.set` 每次保存都会重启所有插件的宿主，所以不用它。
 - 只有视图和管理密钥存在 `localStorage` 中，每次读写都放在 `try` 中。旧版本把打码、5 小时重置开关、图表的选择和 MCP 对外地址存在 `localStorage` 中；读到第一份有效配置时（`restorePageState`），配置中没有 `mask_accounts` 而旧的 `lamplighter-mask-accounts` 是 `"1"`（这个值在脚本加载时、发出任何请求之前读出，`oldMask`：同一浏览器的另一个标签页可能在本页等待配置期间完成迁移并删除旧键，本页仍按自己读到的配置打码），就在显示页面之前打码，并静默写入 `mask_accounts: true`，写入成功后删除旧键，失败时保留旧键，下次打开再迁移；配置中有 `mask_accounts` 时以配置为准，直接删除旧键。其他旧键不迁移，直接删除。沙箱中读写失败时，这两项只在本次打开期间有效：在 Magpie 中每次打开都显示“额度”视图，Magpie 中的页面经内部监听访问，不需要管理密钥。
 - 需要确认的操作（立即点火、替换管理密钥或 MCP 密钥）经 `confirmed` 询问：沙箱外调用 `confirm()`；沙箱中在提示框里显示确认文字，5 秒内再点一次同一个按钮才执行。卡片和点火表的按钮随每次状态重画，确认期限和进行中的请求按操作（`actions`，如 `ignite:<目标>`、`refresh:<pin>`）记录：两次点击之间按钮重画过也算同一个按钮，请求进行中重画的按钮保持禁用。
-- 复制文字时，沙箱中不调用 Clipboard API，改用选中文本加 `execCommand("copy")`；失败时提示手动复制，或经对外地址在浏览器中打开页面。截图见下文。
+- 复制文字时，沙箱中不调用 Clipboard API，改用选中文本加 `execCommand("copy")`（`copySelected`，只在点击处理中有效）；失败时提示手动复制，或经对外地址在浏览器中打开页面。截图见下文。
 - 管理密钥输入框的按钮为 `type="button"`，点击按钮和在输入框中按回车都提交密钥，不依赖表单的提交事件。
-- 指向其他网站的链接（重置记录的来源和原帖、事件的“申诉”、版本号旁的更新图标）由 `outsideLink` 生成：沙箱外在新标签页打开；沙箱中点击时 `showAddress` 在提示框里显示一行说明和只读输入框中已选中的网址，供手动复制，输入框有焦点时提示框不消失。标题和 logo 在沙箱外由 `setupHome` 设为指向 GitHub 仓库的链接，沙箱中是普通文字。
+- 指向其他网站的链接（重置记录的来源和原帖、事件的“申诉”、版本号旁的更新图标）由 `outsideLink` 生成：沙箱外在新标签页打开，不复制；沙箱中点击时由 `copyAddress` 复制网址，提示“Magpie 不允许直接跳转”和已复制的内容。复制失败时 `showAddress` 在提示框里显示一行说明和只读输入框中已选中的网址，供手动复制，输入框有焦点时提示框不消失。每处链接各有一条复制成功和一条手动复制的文案。
+- 页面标题的 logo、名称和副标题是一个按钮（`#home`，`setupHome`），点击后在沙箱内外都用 `copyAddress` 复制 GitHub 仓库的网址，不打开网页；只有沙箱中的提示带“Magpie 不允许直接跳转”。用键盘触发复制后，焦点回到原来的按钮或链接。
 
 页面在沙箱中请求自己的 `api/…` 也是跨源请求（`Origin: null`）。内部监听把进程启动时生成的令牌写入页面的 `<meta name="lamplighter-page" content="">`，页面读取它（`pageToken`），非空时在每个请求中以 `X-Lamplighter-Page` 发送；内部监听拒绝不带正确令牌的接口请求，只对带正确令牌的 `Origin: null` 请求返回 CORS 头，见“HTTP 接口”的“内部监听”。其他网站读不到页面，也就拿不到令牌。页面的请求只由自己的代码发出（`api`），不按父窗口的消息发请求或返回数据，嵌入页面的网站无法借用令牌。
 
@@ -360,6 +371,8 @@ Magpie 的桌面窗口和 `magpie web` 总是把插件页面放进 `sandbox allo
 页面的界面文案在 `page.js` 的 `I18N` 词典中，中文和英文各一份；`page.html` 中的静态文字用 `data-i18n`（以及 `data-i18n-placeholder`、`data-i18n-title`、`data-i18n-aria-label`）标出词条，其中的中文原文只在脚本应用语言前显示。语言跟随 Magpie（hello 答复和 `theme` 事件中的 `lang`，如 `zh`、`zh-TW`、`en`），单独打开时跟随浏览器语言（`navigator.languages[0]`）并监听 `languagechange`；`zh` 开头的显示中文，其余显示英文（`pageLanguage`）。状态接口的 `language` 与页面语言不同时，页面调用 `POST .../language` 上报，失败时在下一次刷新状态时重试。
 
 Antigravity 的额度卡片和刷新提示用 `agyQuotaHint` 识别 agy-cli 的 `servedIneligible` 错误：`agy usage` 拒绝查询，但 `agy acp` 能识别套餐。页面按当前语言提示查询被拒绝不代表无法聊天，不探测聊天是否可用。匹配只用套餐名之前的文字，因为刷新结果和卡片的错误可能在不同位置截断。同一次刷新中两处相同的拒绝提示只显示一次，其他错误保留。未打码时，悬停在卡片提示上可查看状态接口返回的错误原文。
+
+额度组没有窗口而带 `limit_notices` 时，`groupLimits` 把每个模型转成一行交给 `quotaRow`：名称为模型名，剩余为 0%，时间写“预计恢复 …”，额度条为虚线框（`.bar-limited`），下方注明“来自 Magpie 限额记录，仅限所列模型”，不显示来源标签和读取时间。同一模型有多条时取最晚的恢复时间，各行按恢复时间从早到晚排列。这些行不写回 `status`，图表和合计不会用到。卡片显示记录时，拒绝提示只写“额度查询被拒绝”。记录到期时 `watchLimits` 的定时器重画卡片，不等下一次状态，卡片恢复原来的提示。额度组被隐藏时不显示其中的记录，卡片和错误提示仍保留。
 
 事件文字由页面按事件的 `params` 用当前语言拼出（见下文“数据”）。没有 `params` 的旧事件显示存下的中文原文。事件中的上游错误原文和推送标题不翻译：推送标题本来就是按通知语言生成的。
 
