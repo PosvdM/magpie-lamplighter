@@ -351,8 +351,9 @@
       ev_window_left: "{0} · 剩余 {1}", ev_window_next: "{0} · 剩余 {1} · 下次重置 {2}", ev_window_due: "{0} · 剩余 {1} · {2} 重置",
       ev_limited_until: "{0} · 限流到 {1}", ev_ignite_paused_note: "{0} · 点火已暂停", ev_ignite_paused_until: "{0} · 点火暂停到 {1}", ev_appeal: "申诉", ev_source_ignite: "点火时确认", ev_source_query: "额度查询时确认",
       ev_show_5h: "显示 5 小时重置", ev_show_5h_count: "显示 5 小时重置（{0}）",
-      resets: "重置", reset_source: "重置来源", reset_all: "全部", reset_time: "时间", reset_scope: "重置范围", reset_confidence: "置信度",
-      reset_hint: "来自 Did Codex Reset 和 Agy Reset，不代表你的账号已重置。",
+      resets: "重置", reset_source: "重置来源", reset_all: "全部", reset_preview: "预告时间", reset_announcement: "公告时间", reset_time: "重置时间", reset_observed: "账号实测", reset_scope: "重置范围", reset_confidence: "置信度",
+      reset_hint: "重置时间来自 Did Codex Reset 和 Agy Reset。账号实测为首次读到提前恢复的时间，不代表全局重置。",
+      reset_local_state: "仅账号实测", reset_planned: "预计 {0}", reset_match: "实测记录按服务、范围和相近时间匹配，不能确认由这次公告触发。",
       reset_pending_state: "待重置", reset_completed_state: "已重置", reset_credited: "已到账", reset_credit_due: "待到账", reset_elapsed_state: "已过期未确认", reset_unknown_state: "未确认",
       reset_by: "{0} 前", reset_due: "还有 {0}", reset_opens: "距窗口开始 {0}", reset_closes: "距窗口结束 {0}",
       reset_posted: "{0} 发布", reset_details: "详情", reset_post: "查看原帖", reset_link: "复制下面的地址，在浏览器中查看来源：",
@@ -572,8 +573,9 @@
       ev_window_left: "{0} · {1} left", ev_window_next: "{0} · {1} left · next reset {2}", ev_window_due: "{0} · {1} left · resets {2}",
       ev_limited_until: "{0} · limited until {1}", ev_ignite_paused_note: "{0} · ignition paused", ev_ignite_paused_until: "{0} · ignition paused until {1}", ev_appeal: "Appeal", ev_source_ignite: "Confirmed by ignition", ev_source_query: "Confirmed by a quota query",
       ev_show_5h: "Show 5-hour resets", ev_show_5h_count: "Show 5-hour resets ({0})",
-      resets: "Resets", reset_source: "Reset source", reset_all: "All", reset_time: "Time", reset_scope: "Scope", reset_confidence: "Confidence",
-      reset_hint: "Did Codex Reset and Agy Reset report public signals, not the status of your account.",
+      resets: "Resets", reset_source: "Reset source", reset_all: "All", reset_preview: "Notice posted", reset_announcement: "Announced", reset_time: "Reset time", reset_observed: "First observed", reset_scope: "Scope", reset_confidence: "Confidence",
+      reset_hint: "Reset times come from Did Codex Reset and Agy Reset. Observations show when an account first recovered early, not proof of a global reset.",
+      reset_local_state: "Observed only", reset_planned: "Expected {0}", reset_match: "Observations are matched by service, scope and time. The announcement may be unrelated.",
       reset_pending_state: "Scheduled", reset_completed_state: "Completed", reset_credited: "Credited", reset_credit_due: "Scheduled", reset_elapsed_state: "Expired, unconfirmed", reset_unknown_state: "Unconfirmed",
       reset_by: "By {0}", reset_due: "In {0}", reset_opens: "Opens in {0}", reset_closes: "Ends in {0}",
       reset_posted: "{0} (posted)", reset_details: "Details", reset_post: "Original post", reset_link: "Copy this address to view the source in a browser:",
@@ -1897,12 +1899,13 @@
     });
   }
 
-  // ---- 第三方重置信号 ----
+  // ---- 重置排期、公告与账号实测 ----
 
   var resetFeeds = [
     { source: "codex", product: "Codex", site: "Did Codex Reset", pages: [] },
     { source: "agy", product: "Antigravity", site: "Agy Reset", pages: [] }
   ];
+  var observations = { items: [], due: 0 };
   var resetFilter = "all", resetLimit = 5, resetOpen = new Set(), resetDrawn = "";
 
   // 上游新增记录时页码会移动。先按站内信号 ID 去重，再合并同一排期的不同帖子。
@@ -1917,7 +1920,7 @@
     });
     signals.forEach(function (r) {
       var key = r.schedule || "id:" + r.id, prev = events.get(key);
-      if (prev && +parseTime(prev.announced) >= +parseTime(r.announced)) return;
+      if (prev && +parseTime(prev.preview || prev.announced) >= +parseTime(r.preview || r.announced)) return;
       events.set(key, r);
     });
     var rows = [];
@@ -1926,9 +1929,63 @@
       // 窗口结束不是完成信号。等待站点确认期间不显示“已重置”。
       if (state === "pending" && end && +end <= now) state = "elapsed";
       rows.push({ item: r, key: feed.source + "/" + key, site: feed.site, product: feed.product,
-        state: state, pending: state === "pending", at: +(start || parseTime(r.announced)) });
+        state: state, pending: state === "pending", at: +(start || parseTime(r.announced || r.preview)), readings: [] });
     });
     return rows;
+  }
+
+  // 时间接近只表示可以放在同一行对照。明确不符的套餐、窗口和模型不能合并。
+  function resetFits(item, account, group, kind) {
+    if (item.banked || item.state !== "completed" || (!item.start && !item.announced)) return false;
+    function matches(values, accept) {
+      return !values || !values.length || values.some(function (v) {
+        v = v.toLowerCase();
+        return v === "all" || v === "unknown" || accept(v);
+      });
+    }
+    return matches(item.windows, function (w) { return w === (kind === "7d" ? "weekly" : "five_hour"); }) &&
+      matches(item.plans, function (p) {
+        var plan = (account.plan || "").toLowerCase();
+        return plan === p || (p === "pro" && plan.startsWith("pro $")) || (p === "business" && plan === "business premium");
+      }) && matches(item.models, function (m) {
+        if (m === "all_models") return true;
+        return group.source_label === "Gemini" ? m.includes("gemini") : group.source_label === "Claude / GPT" && /claude|gpt/.test(m);
+      });
+  }
+
+  function attachObservations(feed, rows, items) {
+    var groups = new Map(), hidden = hiddenGroups(), local = [];
+    (status.accounts || []).forEach(function (a, i) {
+      if (a.usage_withheld || a.provider !== (feed.source === "codex" ? "codex" : "antigravity")) return;
+      (a.groups || []).forEach(function (g) {
+        if (!groupHidden(hidden, a.provider, g.source_label)) groups.set(g.key, { account: a, group: g, index: i });
+      });
+    });
+    // 服务端已按实测时间升序排列。每次提前恢复只能出现一次，同一窗口两次恢复也不能合并。
+    items.forEach(function (obs) {
+      var meta = groups.get(obs.group);
+      if (!meta) return;
+      var at = obs.at * 1000, a = meta.account, g = meta.group, best, distance = Infinity;
+      function duplicate(row) { return row.readings.some(function (r) { return r.group === obs.group && r.kind === obs.kind; }); }
+      rows.forEach(function (row) {
+        var gap = Math.abs(at - row.at);
+        if (gap <= 3600000 && gap < distance && resetFits(row.item, a, g, obs.kind)) {
+          best = row;
+          distance = gap;
+        }
+      });
+      if (best && duplicate(best)) best = null;
+      if (!best) best = local.find(function (row) { return at - row.at <= 1800000 && !duplicate(row); });
+      if (!best) {
+        best = { item: {}, product: feed.product, state: "local", pending: false, at: at, readings: [],
+          key: feed.source + "/local:" + at + ":" + obs.group + ":" + obs.kind };
+        local.push(best);
+      }
+      best.readings.push({ at: at, group: obs.group, kind: obs.kind,
+        name: masked ? accountAlias(meta.index) : a.email || a.name || a.title,
+        scope: (g.source_label ? g.source_label + " · " : "") + translate("quota_" + obs.kind) });
+    });
+    return rows.concat(local);
   }
 
   function resetOrder(a, b) {
@@ -1943,9 +2000,8 @@
   }
 
   function resetTime(row, now) {
-    var r = row.item, start = parseTime(r.start), end = parseTime(r.end), announced = parseTime(r.announced);
+    var r = row.item, start = parseTime(r.start), end = parseTime(r.end);
     var label = resetStamp(start, now), until = start, hint = "reset_due";
-    if (!start) label = announced ? translate("reset_posted", resetStamp(announced, now)) : "—";
     if (r.deadline && end) {
       label = translate("reset_by", resetStamp(end, now));
       until = end;
@@ -1954,6 +2010,7 @@
       hint = now < +start ? "reset_opens" : "reset_closes";
       until = now < +start ? start : end;
     }
+    if (start && row.state !== "completed" && !r.deadline) label = translate("reset_planned", label);
     var left = row.pending && until && +until > now ? +until - now : 0;
     return { label: label, note: left ? translate(hint, left < 60000 ? "<1m" : fmtCountdown(left)) : "" };
   }
@@ -1969,9 +2026,16 @@
     if (r.announced) links.appendChild(el("span", { text: translate("reset_posted", resetStamp(parseTime(r.announced), now)) }));
     links.appendChild(url ? outsideLink({ class: "event-link", text: row.site }, url, translate("reset_link")) : el("span", { text: row.site }));
     if (r.post) links.appendChild(outsideLink({ class: "event-link", text: translate("reset_post") }, r.post, translate("reset_link")));
-    var detail = el("tr", { class: "reset-detail", hidden: !expanded }, [el("td", { colspan: "6" }, [
-      links, r.text ? el("div", { class: "reset-original", text: r.text }) : null
-    ])]);
+    var readings = row.readings.map(function (obs) {
+      return el("div", { class: "reset-reading" }, [
+        el("span", { class: "mono", text: resetStamp(new Date(obs.at), now) }),
+        el("span", { text: obs.scope }), el("span", { class: masked ? "" : SENSITIVE, text: obs.name })
+      ]);
+    });
+    var detail = el("tr", { class: "reset-detail", hidden: !expanded }, [el("td", { colspan: "9" }, [
+      row.site ? links : null, r.text ? el("div", { class: "reset-original", text: r.text }) : null,
+      row.site && readings.length ? el("div", { class: "hint", text: translate("reset_match") }) : null
+    ].concat(readings))]);
     var action = el("button", { type: "button", class: "btn btn-sm btn-ghost", "aria-expanded": String(expanded),
       text: translate(expanded ? "collapse" : "reset_details"), onclick: function () {
         detail.hidden = !detail.hidden;
@@ -1979,15 +2043,40 @@
         action.setAttribute("aria-expanded", String(!detail.hidden));
         action.textContent = translate(detail.hidden ? "reset_details" : "collapse");
       } });
+    function timeCell(key, value, note) {
+      return el("td", { class: "reset-when reset-" + key }, [
+        el("span", { class: "reset-caption", text: translate("reset_" + key) }),
+        el("span", { text: value }), key === "time" ? el("div", { class: "reset-countdown", text: note }) : null
+      ]);
+    }
     body.appendChild(el("tr", { class: "reset-row" }, [
-      el("td", { class: "reset-when" }, [timing.label, el("div", { class: "reset-countdown", text: timing.note })]),
+      timeCell("preview", resetStamp(parseTime(r.preview), now)),
+      timeCell("announcement", resetStamp(parseTime(r.announced), now)),
+      timeCell("time", timing.label, timing.note),
+      timeCell("observed", resetStamp(row.readings.length ? new Date(row.readings[0].at) : null, now)),
       el("td", { class: "reset-state" }, [badge(style, translate(label))]),
       el("td", { class: "reset-service", text: row.product }),
-      el("td", { class: "reset-scope", text: localized(r.scope) }),
+      el("td", { class: "reset-scope", text: row.state === "local" ? Array.from(new Set(row.readings.map(function (obs) { return obs.scope; }))).join(" / ") : localized(r.scope) }),
       el("td", { class: "reset-confidence num" }, [el("span", { text: translate("reset_confidence") + " " }), pct(r.confidence == null ? null : r.confidence * 100)]),
       el("td", { class: "actions" }, [action])
     ]));
     body.appendChild(detail);
+  }
+
+  // 本地实测与两个站点独立加载。站点不可用时仍可查看账号的提前重置。
+  function loadObservations() {
+    observations.loading = true;
+    observations.failed = false;
+    return api("GET", API + "/reset-observations", undefined, 30000).then(function (data) {
+      if (!Array.isArray(data)) throw new Error(translate("bad_response"));
+      observations.items = data;
+    }).catch(function () {
+      observations.failed = true;
+    }).then(function () {
+      observations.loading = false;
+      observations.due = Date.now() + 300000;
+      updateResets();
+    });
   }
 
   function loadResetPage(feed, page) {
@@ -2028,10 +2117,11 @@
     if (message.resetLang !== lang) {
       message.resetLang = lang;
       clear(message);
-      resetFeeds.forEach(function (feed) {
-        feed.alert = el("div", { class: "error-text" }, [translate("reset_error", feed.site),
+      resetFeeds.concat(observations).forEach(function (feed) {
+        feed.alert = el("div", { class: "error-text" }, [translate("reset_error", feed.site || translate("reset_observed")),
           el("button", { class: "btn btn-ghost btn-sm", type: "button", text: translate("retry"), onclick: function () {
             feed.failed = false;
+            if (feed === observations) feed.due = 0;
             updateResets();
           } })]);
         message.appendChild(feed.alert);
@@ -2039,7 +2129,7 @@
       message.progress = el("div");
       message.appendChild(message.progress);
     }
-    resetFeeds.forEach(function (feed) { feed.alert.hidden = !failed.includes(feed); });
+    resetFeeds.concat(observations).forEach(function (feed) { feed.alert.hidden = !failed.includes(feed); });
     var text = loading ? translate("loading") : empty && !failed.length ? translate("reset_none") : "";
     message.progress.className = empty ? "empty" : "hint";
     message.progress.hidden = !text;
@@ -2050,13 +2140,15 @@
   function updateResets() {
     if (!contentReady || $("view-quota").hidden || !magpie.visible || document.hidden || keyAsked()) return;
     var now = Date.now(), rows = [], more = false, loading = false, failed = [];
+    if (!observations.loading && now >= observations.due) loadObservations();
+    if (observations.failed) failed.push(observations);
     resetFeeds.forEach(function (feed) {
       if (resetFilter !== "all" && feed.source !== resetFilter) return;
       var entries = resetRows(feed, now), last = feed.pages[feed.pages.length - 1];
       var need = nextResetPage(feed, entries, resetLimit, now);
       if (need && !feed.loading && (!feed.failed || now >= feed.retry)) loadResetPage(feed, need);
       if (!need) feed.previous = null;
-      rows = rows.concat(feed.previous ? resetRows(feed, now, feed.previous) : entries);
+      rows = rows.concat(attachObservations(feed, feed.previous ? resetRows(feed, now, feed.previous) : entries, observations.items));
       if (feed.failed && need) failed.push(feed);
       else if (last && last.more) more = true;
       if (feed.loading) loading = true;
@@ -2066,11 +2158,11 @@
     $("reset-more").hidden = rows.length <= limit && !more;
     $("reset-more").setAttribute("aria-disabled", String(loading));
     $("reset-collapse").hidden = resetLimit === 5;
-    resetMessage(failed, loading, !rows.length);
+    resetMessage(failed, loading || observations.loading, !rows.length);
     var visible = rows.slice(0, limit), body = $("reset-rows");
     $("reset-table").hidden = !visible.length;
     // 状态轮询只更新倒计时，避免打断阅读、选取原文和键盘操作。
-    var stamp = JSON.stringify([lang, zoneKey(status), shifted(new Date(now)).getUTCFullYear(), visible]);
+    var stamp = JSON.stringify([lang, masked, zoneKey(status), shifted(new Date(now)).getUTCFullYear(), visible]);
     if (stamp === resetDrawn) {
       body.querySelectorAll(".reset-countdown").forEach(function (node, i) {
         if (visible[i].pending) node.textContent = resetTime(visible[i], now).note;
@@ -3245,9 +3337,10 @@
   // sample read at a reset, or a sample that rises by RESET_JUMP or more
   // without a known reset before it, as [t, value, source, value, value, 0,
   // t].
-  function estimateLine(samples, resets, limit, step, from, end) {
+  function estimateLine(samples, resets, limit, step, from, end, early) {
     var last = samples[samples.length - 1];
     var known = last ? resetTimes(resets, end != null ? end : last[0]) : [];
+    if (early && early.length) known = known.concat(early).sort(function (a, b) { return a - b; });
     function between(a, b, upTo) { return known.filter(function (r) { return r > a && (upTo ? r <= b : r < b); }); }
     var out = [];
     samples.forEach(function (p, i) {
@@ -3541,7 +3634,7 @@
       var title = groupName(shared[s.group], s.label), total = groupName(shared[s.group], s.source_label || s.label);
       var resets = Array.isArray(s.resets) ? s.resets : [];
       // An inactive window has no data after its last sample.
-      var points = estimateLine(s.points, resets, limit, step, from - step, meta ? to : null);
+      var points = estimateLine(s.points, resets, limit, step, from - step, meta ? to : null, s.early);
       byLabel[id].push({ id: s.group + "|" + s.window, name: title.name + extra, prefix: title.prefix, short: title.short, source: source,
         total: { name: total.name + extra, prefix: total.prefix, short: total.short },
         sub: meta ? meta.email : emailOf[s.auth_index] || s.auth_index || "", group: s.group, inactive: !meta && !unread, unread: unread, lastAt: lastPoint ? lastPoint[0] : null,

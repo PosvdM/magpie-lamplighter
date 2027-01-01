@@ -21,6 +21,7 @@ type resetPages struct {
 	pages    map[int]cachedResetPage
 	attempts []time.Time
 	retryAt  time.Time
+	previews previewIndex
 }
 
 type cachedResetPage struct {
@@ -82,6 +83,17 @@ func (e *Engine) ResetPage(ctx context.Context, source string, page int) (notify
 		}
 		return notify.ResetPage{}, err
 	}
+	// 预告查询失败不丢掉已经读到的完成记录。只有主查询成功才补预告。
+	if page == 1 && len(data.Items) > 0 {
+		prev := site.pages[1].page.Items
+		if len(prev) > 0 && (prev[0].RecordID != data.Items[0].RecordID || prev[0].State != data.Items[0].State) {
+			site.previews = previewIndex{}
+		}
+	}
+	site.fillPreviews(ctx, &data, e.now, "magpie-lamplighter/"+e.version)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return notify.ResetPage{}, ctx.Err()
+	}
 	// 上游按页码分页。首屏变化时，后面的记录可能已经移动到另一页。
 	if page == 1 && !reflect.DeepEqual(site.pages[1].page, data) {
 		clear(site.pages)
@@ -95,4 +107,61 @@ func (e *Engine) ResetPage(ctx context.Context, source string, page int) (notify
 	site.pages[page] = cachedResetPage{page: data, expires: e.now().Add(lifetime)}
 	data.FreshFor = int(lifetime / time.Second)
 	return data, nil
+}
+
+// 排期和完成记录的页码不对应。按需向后读排期，同一站点的历史页共用索引。
+type previewIndex struct {
+	byID    map[string]notify.ResetItem
+	next    int
+	expires time.Time
+}
+
+func (s *resetPages) fillPreviews(ctx context.Context, page *notify.ResetPage, now func() time.Time, agent string) {
+	index := &s.previews
+	if !now().Before(index.expires) {
+		*index = previewIndex{byID: map[string]notify.ResetItem{}, next: 1, expires: now().Add(30 * time.Minute)}
+	}
+	// 每小时至少给主查询留出 12 次。补查有单独的短超时，不能拖住整个表格。
+	budget := 4 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)-250*time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	for {
+		missing := false
+		for i := range page.Items {
+			item := &page.Items[i]
+			if item.State != "completed" || len(item.Related) == 0 || !item.Preview.IsZero() {
+				continue
+			}
+			for _, id := range item.Related {
+				// 只用双向关联的预告时间，不拿排期的窗口或确认帖时间当实际重置时间。
+				if p, ok := index.byID[id]; ok && p.CompletionID == item.RecordID && p.Preview.After(item.Preview) {
+					item.Preview = p.Preview
+				}
+			}
+			missing = missing || item.Preview.IsZero()
+		}
+		if !missing || index.next == 0 || len(s.attempts) >= resetPageBudget-12 || ctx.Err() != nil {
+			return
+		}
+		s.attempts = append(s.attempts, now())
+		data, wait, err := notify.FetchResetSchedules(ctx, s.source, index.next, http.DefaultClient, agent)
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				s.retryAt = now().Add(max(wait, 30*time.Second))
+			}
+			return
+		}
+		for _, p := range data.Items {
+			if p.CompletionID != "" && p.Version >= index.byID[p.RecordID].Version {
+				index.byID[p.RecordID] = p
+			}
+		}
+		index.next++
+		if !data.More {
+			index.next = 0
+		}
+	}
 }

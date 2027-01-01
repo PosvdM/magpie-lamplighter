@@ -1071,11 +1071,14 @@ test("a total of an idle and a running account stays continuous", () => {
   assert.ok(total(now) > 90);
 });
 
-// ---- 第三方重置 ----
+// ---- 第三方重置与账号实测 ----
+
+const resetObservations = ["resetFits", "attachObservations", "groupHidden", "hiddenGroups", "loadObservations"];
 
 function resetContext() {
-  const ctx = context(["resetRows", "resetOrder", "resetTime", "resetStamp", "parseTime", "offsetSeconds", "zoneSet", "shifted", "fmtDateTime", "fmtCountdown", "translate", "nextResetPage", "loadResetPage"], {
+  const ctx = context([...resetObservations, "resetRows", "resetOrder", "resetTime", "resetStamp", "parseTime", "offsetSeconds", "zoneSet", "shifted", "fmtDateTime", "fmtCountdown", "translate", "nextResetPage", "loadResetPage"], {
     lang: "zh", status: { timezone: "Asia/Shanghai" }, pad: n => String(n).padStart(2, "0"), updateResets() {},
+    masked: false, accountAlias: i => "#" + (i + 1), observations: { items: [] },
   });
   vm.runInContext(pageVar("I18N"), ctx);
   return ctx;
@@ -1093,10 +1096,10 @@ test("重置排期按时间置顶，窗口结束后仍等站点确认，历史�
   const now = Date.parse(start) - 3600000;
   const rows = ctx.resetRows(feed, now).sort(ctx.resetOrder);
   assert.deepEqual(plain(rows.map(r => r.item.id)), ["soon", "later", "new", "old"]);
-  assert.deepEqual(plain(ctx.resetTime(rows[0], now)), { label: "12/31 16:00 ～ 2027/01/01 16:00", note: "距窗口开始 1h 00m" });
+  assert.deepEqual(plain(ctx.resetTime(rows[0], now)), { label: "预计 12/31 16:00 ～ 2027/01/01 16:00", note: "距窗口开始 1h 00m" });
   assert.equal(ctx.resetTime(rows[0], Date.parse(end) - 1).note, "距窗口结束 <1m");
   assert.equal(ctx.resetTime(rows[1], now).label, "2027/01/01 16:00 前");
-  assert.equal(ctx.resetTime(rows[2], now).label, "12/29 16:00 发布");
+  assert.equal(ctx.resetTime(rows[2], now).label, "—", "只有公告时不能用发布时间填入重置时间");
   assert.equal(ctx.resetTime(rows[3], now).label, "2025/12/31 16:00");
   assert.deepEqual(plain(ctx.resetRows(feed, Date.parse(end)).map(r => r.state)), ["completed", "completed", "elapsed", "elapsed"]);
   ctx.lang = "en";
@@ -1106,9 +1109,9 @@ test("重置排期按时间置顶，窗口结束后仍等站点确认，历史�
 
 test("重置跨页按站内信号和排期去重，不合并不同模型的排期，也不占历史条数", () => {
   const ctx = resetContext();
-  const first = { id: "a", state: "pending", schedule: "gemini", announced: "2026-12-30T08:00:00Z" };
+  const first = { id: "a", state: "pending", schedule: "gemini", preview: "2026-12-30T08:00:00Z" };
   const feed = { source: "agy", due: 2000, pages: [
-    { items: [first, { ...first, id: "b", announced: "2026-12-31T08:00:00Z" }, { id: "x", state: "completed" }] },
+    { items: [first, { ...first, id: "b", preview: "2026-12-31T08:00:00Z" }, { id: "x", state: "completed" }] },
     { items: [{ id: "x", state: "completed", version: 2 }, { ...first, id: "c", schedule: "other" }], more: true }
   ] };
   const rows = ctx.resetRows(feed, 1000);
@@ -1147,9 +1150,9 @@ test("重读已展开的重置历史时不逐页收缩，再次轮询保留重�
   const pages = ids => ids.map((id, i) => ({ items: [{ id, state: "completed" }], more: i === 0 }));
   const feed = { source: "agy", site: "Agy Reset", pages: pages(["c"]), previous: pages(["a", "b"]), due: Infinity, loading: true };
   const nodes = {};
-  const ctx = context(["updateResets", "resetRows", "resetOrder", "resetMessage", "nextResetPage", "parseTime"], {
-    contentReady: true, magpie: { visible: true }, document: {}, keyAsked: () => false,
-    resetFeeds: [feed], resetLimit: 15, resetFilter: "all", resetDrawn: "", lang: "zh", status: {},
+  const ctx = context([...resetObservations, "updateResets", "resetRows", "resetOrder", "resetMessage", "nextResetPage", "parseTime"], {
+    contentReady: true, magpie: { visible: true }, document: {}, keyAsked: () => false, observations: { items: [], due: Infinity },
+    resetFeeds: [feed], resetLimit: 15, resetFilter: "all", resetDrawn: "", lang: "zh", status: {}, masked: false,
     zoneKey: () => "UTC", shifted: d => d, translate: key => key, el: (tag, attrs, children) => ({ tag, attrs, children }),
     $: id => nodes[id] ||= { appendChild(v) { this.nodes.push(v); }, setAttribute(k, v) { this[k] = v; }, querySelectorAll: () => [] },
     clear: el => { el.nodes = []; }, appendReset: (body, row) => body.appendChild(row.item.id),
@@ -1173,6 +1176,71 @@ test("重读已展开的重置历史时不逐页收缩，再次轮询保留重�
   assert.deepEqual(nodes["reset-rows"].nodes, ["c", "d"]);
   assert.equal(feed.previous, null);
   assert.equal(error.hidden, true);
+});
+
+test("多账号按首次实测对照公告，未公布的提前重置单列，打码后不显示邮箱", () => {
+  const ctx = resetContext();
+  ctx.status.accounts = ["a", "b"].map(key => ({ provider: "codex", email: key + "@example.org", groups: [{ key, source_label: "GPT" }] }));
+  const at = Date.parse("2026-12-29T07:35:00+08:00") / 1000;
+  const items = [
+    { group: "a", kind: "7d", at }, { group: "b", kind: "7d", at: at + 300 },
+    { group: "a", kind: "7d", at: at + 17 * 3600 }, { group: "b", kind: "5h", at: at + 17 * 3600 + 60 },
+    { group: "deleted", kind: "7d", at: at + 86400 },
+  ];
+  const feed = { source: "codex", product: "Codex", pages: [{ items: [
+    { id: "public", state: "completed", start: "2026-12-29T07:48:00+08:00", plans: ["all"] },
+  ] }] };
+  function rows() { return ctx.attachObservations(feed, ctx.resetRows(feed, Date.now()), items).sort(ctx.resetOrder); }
+  const [local, matched] = rows();
+  assert.equal(local.state, "local");
+  assert.equal(local.readings.length, 2);
+  assert.equal(local.at, (at + 17 * 3600) * 1000);
+  assert.equal(matched.readings[0].at, at * 1000);
+  assert.equal(matched.at, (at + 13 * 60) * 1000);
+  assert.equal(matched.readings[1].name, "b@example.org");
+  ctx.masked = true;
+  assert.equal(rows()[0].readings[1].name, "#2");
+  assert.doesNotMatch(JSON.stringify(rows()), /@example/);
+  ctx.status.config = { hidden_groups: ["codex|GPT"] };
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].readings.length, 0);
+});
+
+test("不跨服务、套餐、模型、窗口合并实测，也不匹配重置卡和未完成排期", () => {
+  const ctx = resetContext(), gemini = { key: "g", source_label: "Gemini" };
+  const account = { provider: "antigravity", plan: "Pro", groups: [gemini] };
+  ctx.status.accounts = [account];
+  const item = { state: "completed", announced: "2026-12-28T21:11:06Z", models: ["gemini"], plans: ["pro"], windows: ["weekly"] };
+  assert.equal(ctx.resetFits(item, account, gemini, "7d"), true);
+  assert.equal(ctx.resetFits(item, account, gemini, "5h"), false);
+  for (const patch of [{ state: "pending" }, { state: "elapsed" }, { banked: true }, { models: ["claude"] }, { plans: ["plus"] }]) {
+    assert.equal(ctx.resetFits({ ...item, ...patch }, account, gemini, "7d"), false);
+  }
+  const items = [{ group: "g", kind: "7d", at: 1000 }];
+  assert.equal(ctx.attachObservations({ source: "codex" }, [], items).length, 0);
+  assert.equal(ctx.attachObservations({ source: "agy" }, [], items).length, 1);
+  account.usage_withheld = true;
+  assert.equal(ctx.attachObservations({ source: "agy" }, [], items).length, 0);
+});
+
+test("实测加载独立于站点，重试失败保留上次数据", async () => {
+  const ctx = resetContext();
+  ctx.API = "api";
+  ctx.api = async () => [{ group: "g", kind: "7d", at: 1 }];
+  await ctx.loadObservations();
+  ctx.api = async () => { throw new Error("offline"); };
+  await ctx.loadObservations();
+  assert.equal(ctx.observations.items.length, 1);
+  assert.equal(ctx.observations.failed, true);
+  assert.equal(ctx.observations.loading, false);
+});
+
+test("提前重置标记对齐原始采样，回升不足五个百分点但确定换窗时也断开", () => {
+  const ctx = context(["estimateLine", "resetTimes", "isReset"], { RESET_JUMP: 5 });
+  for (const percent of [82, 99]) {
+    const line = ctx.estimateLine([[1, percent], [300, 100], [600, 100]], [[1, 540000], [300, 605100]], 3150, 900, 0, 900, [300]);
+    assert.deepEqual(plain(line.filter(ctx.isReset).map(p => p[0])), [300]);
+  }
 });
 
 // ---- Events ----

@@ -72,3 +72,28 @@ func TestHistoryResetsIncludeUnknownStateAtRangeStart(t *testing.T) {
 		t.Fatalf("resets=%v want=%v", resp.Series[0].Resets, want)
 	}
 }
+
+// 回放 8 天视图。02:05 的首次回满和 02:10 的分段末值必须同时存在。
+func TestChartKeepsFirstResetSample(t *testing.T) {
+	at := time.Date(2027, 1, 2, 2, 0, 0, 0, time.UTC)
+	c := &clock{t: at.Add(40 * time.Minute)}
+	e, _ := newTestEngine(t, standardHost(c), c)
+	knowGroups(e, "g")
+	e.groups["g"].Provider = "codex"
+	for _, s := range []struct{ offset, remaining, due int64 }{{-300, 82, 540000}, {1, 82, 540000}, {300, 100, 605100}, {600, 100, 605127}, {900, 99, 605127}} {
+		if err := e.history.Append(store.Record{Kind: "s", Group: "g", Window: "seven-day", Time: at.Unix() + s.offset, Remaining: float64(s.remaining), Reset: at.Unix() + s.due, Source: "active"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := e.History(8*24*time.Hour, "7d")
+	if err != nil || len(got.Series) != 1 {
+		t.Fatalf("history: %+v %v", got, err)
+	}
+	var offsets []int64
+	for _, p := range got.Series[0].Points {
+		offsets = append(offsets, int64(p[0])-at.Unix())
+	}
+	if !slices.Equal(offsets, []int64{-300, 1, 300, 600, 900}) {
+		t.Fatalf("sample offsets = %v", offsets)
+	}
+}

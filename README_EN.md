@@ -19,7 +19,7 @@ The technical documents are in Chinese: [configuration](./docs/configuration.md)
 ## Features
 
 - **Quota monitoring**: queries the quota of Codex accounts on a schedule, reads the quota Magpie records for each account, and shows it in quota cards and charts. The quota of Claude accounts comes only from Magpie; see [Known limitations](#known-limitations).
-- **Resets**: upcoming schedules and past resets from [Did Codex Reset](https://didcodexreset.com/) and [Agy Reset](https://agyreset.com/). These third-party reports do not confirm that your account has reset.
+- **Resets**: compare advance notices, announcements and reset times from [Did Codex Reset](https://didcodexreset.com/) and [Agy Reset](https://agyreset.com/) with the first signs of early recovery in up to 40 days of local quota history. Nearby events may be unrelated. A single account’s recovery does not confirm a global reset.
 - **Notifications**: through Bark or a webhook. Alerts when the remaining quota falls to 50%, 20%, 10% and when it runs out; optional recovery notices, pre-reset reminders and forwarding of third-party reset signals.
 - **Ignition** (off by default): sends every account a minimal request at fixed times of the day, so that 5-hour windows roll on back to back.
 - **MCP**: coding agents can read the quota, history and events, and refresh the quota.

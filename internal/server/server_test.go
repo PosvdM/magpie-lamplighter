@@ -72,6 +72,14 @@ func TestResetPageRequiresTokenAndKnownSource(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("no token: %d", rec.Code)
 	}
+	obs := internalRequest(h, http.MethodGet, "/api/reset-observations", "127.0.0.1:8317", nil)
+	if obs.Code != http.StatusForbidden {
+		t.Fatalf("observations without token: %d", obs.Code)
+	}
+	obs = internalRequest(h, http.MethodGet, "/api/reset-observations", "127.0.0.1:8317", map[string]string{pageHeader: testToken})
+	if obs.Code != http.StatusOK || strings.TrimSpace(obs.Body.String()) != "[]" {
+		t.Fatalf("empty observations: %d %s", obs.Code, obs.Body)
+	}
 	for _, query := range []string{"source=other&page=1", "source=codex&page=-1", "source=agy&page=0", "source=agy", "page=1"} {
 		if code, _ := do(t, h, http.MethodGet, "/api/resets?"+query, ""); code != http.StatusBadRequest {
 			t.Errorf("%s: %d", query, code)

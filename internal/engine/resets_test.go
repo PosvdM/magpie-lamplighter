@@ -130,3 +130,64 @@ func TestResetPageCancel(t *testing.T) {
 		t.Fatalf("during request: %v", err)
 	}
 }
+
+func TestResetPreviewsJoinOnRecordNotSignalOrTime(t *testing.T) {
+	var lookups atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("kind") == "reset_scheduled" {
+			lookups.Add(1)
+			if q.Get("page") == "1" {
+				fmt.Fprint(w, `{"ok":true,"data":{"page":1,"items":[{"id":"3","kind":"reset_scheduled","scheduleState":"fulfilled","completionRecordId":"other","announcedAt":"2026-12-30T02:00:00Z"}],"hasNext":true}}`)
+			} else {
+				fmt.Fprint(w, `{"ok":true,"data":{"page":2,"items":[
+					{"id":"1","kind":"reset_scheduled","scheduleState":"fulfilled","completionRecordId":"manual:1","announcedAt":"2026-12-29T00:58:05Z","effectiveAt":"2026-12-29T08:00:00Z"},
+					{"id":"2","kind":"reset_scheduled","scheduleState":"fulfilled","completionRecordId":"5","announcedAt":"2026-12-31T04:13:28Z","completedAt":"2027-01-01T01:10:43Z"}],"hasNext":false}}`)
+			}
+			return
+		}
+		fmt.Fprintf(w, `{"ok":true,"data":{"page":%s,"items":[
+			{"id":"manual:1","kind":"reset_completed","relatedRecordIds":["1"],"completedAt":"2026-12-30T01:50:00Z"},
+			{"id":"5","signalId":"rs_f","kind":"reset_completed","relatedRecordIds":["2","3"],"announcedAt":"2027-01-01T01:10:43Z"},
+			{"id":"6","kind":"reset_completed","relatedRecordIds":["3"]}],"hasNext":false}}`, q.Get("page"))
+	}))
+	defer srv.Close()
+	e := New(Options{})
+	e.resetPages["codex"].source.RecordsURL = srv.URL + "?kind=all&pageSize=10"
+	for _, n := range []int{1, 2} {
+		p, err := e.ResetPage(t.Context(), "codex", n)
+		if err != nil || len(p.Items) != 3 {
+			t.Fatalf("page: %+v, %v", p, err)
+		}
+		a, b, c := p.Items[0], p.Items[1], p.Items[2]
+		if a.Preview.Format(time.RFC3339) != "2026-12-29T00:58:05Z" || !a.Announced.IsZero() || a.Start.Format(time.RFC3339) != "2026-12-30T01:50:00Z" ||
+			b.Preview.Format(time.RFC3339) != "2026-12-31T04:13:28Z" || !b.Start.IsZero() || b.Announced.Format(time.RFC3339) != "2027-01-01T01:10:43Z" || !c.Preview.IsZero() {
+			t.Fatalf("mixed fields: %+v", p.Items)
+		}
+	}
+	if lookups.Load() != 2 {
+		t.Errorf("schedule pages fetched %d times", lookups.Load())
+	}
+}
+
+func TestPreviewsOptionalAndShareBudget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("kind") == "reset_scheduled" {
+			w.Header().Set("Retry-After", "90")
+			w.WriteHeader(429)
+			return
+		}
+		fmt.Fprint(w, `{"ok":true,"data":{"page":1,"items":[{"id":"1","kind":"reset_completed","relatedRecordIds":["p"],"effectiveAt":"2026-12-30T01:50:00Z"}],"hasNext":false}}`)
+	}))
+	defer srv.Close()
+	e := New(Options{})
+	site := e.resetPages["agy"]
+	site.source.RecordsURL = srv.URL
+	p, err := e.ResetPage(t.Context(), "agy", 1)
+	if err != nil || len(p.Items) != 1 || p.Items[0].Start.IsZero() || !p.Items[0].Preview.IsZero() || len(site.attempts) != 2 {
+		t.Fatalf("page=%+v, err=%v, attempts=%d", p, err, len(site.attempts))
+	}
+	if _, err := e.ResetPage(t.Context(), "agy", 2); err == nil || len(site.attempts) != 2 {
+		t.Error("ignored Retry-After")
+	}
+}

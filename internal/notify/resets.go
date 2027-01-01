@@ -24,31 +24,52 @@ type ResetPage struct {
 
 // ResetItem 只保留页面需要的字段。页面可随时切换语言和时区。
 type ResetItem struct {
-	ID         string            `json:"id"`
-	Version    int               `json:"version,omitempty"`
-	Schedule   string            `json:"schedule,omitempty"`
-	State      string            `json:"state"`
-	Start      time.Time         `json:"start,omitzero"`
-	End        time.Time         `json:"end,omitzero"`
-	Deadline   bool              `json:"deadline,omitempty"`
-	Banked     bool              `json:"banked,omitempty"`
-	Announced  time.Time         `json:"announced,omitzero"`
-	Scope      map[string]string `json:"scope"`
-	Confidence *float64          `json:"confidence,omitempty"`
-	Text       string            `json:"text,omitempty"`
-	Post       string            `json:"post,omitempty"`
-	Details    map[string]string `json:"details"`
+	ID        string    `json:"id"`
+	Version   int       `json:"version,omitempty"`
+	Schedule  string    `json:"schedule,omitempty"`
+	State     string    `json:"state"`
+	Start     time.Time `json:"start,omitzero"`
+	End       time.Time `json:"end,omitzero"`
+	Deadline  bool      `json:"deadline,omitempty"`
+	Banked    bool      `json:"banked,omitempty"`
+	Preview   time.Time `json:"preview,omitzero"`
+	Announced time.Time `json:"announced,omitzero"`
+	Plans     []string  `json:"plans,omitempty"`
+	Models    []string  `json:"models,omitempty"`
+	Windows   []string  `json:"windows,omitempty"`
+	// 仅用于按站内记录 ID 关联已兑现的预告。ID 是去重用的信号 ID，含义不同。
+	RecordID     string            `json:"-"`
+	CompletionID string            `json:"-"`
+	Related      []string          `json:"-"`
+	Scope        map[string]string `json:"scope"`
+	Confidence   *float64          `json:"confidence,omitempty"`
+	Text         string            `json:"text,omitempty"`
+	Post         string            `json:"post,omitempty"`
+	Details      map[string]string `json:"details"`
 }
 
 // FetchResetPage 只替换固定地址的页码。两个站点的 kind=all 都把未过期的排期放在最前面，
 // 已兑现的排期只返回完成记录。限流时返回站点要求的等待时间。
 func FetchResetPage(ctx context.Context, src ResetSource, page int, client *http.Client, agent string) (ResetPage, time.Duration, error) {
+	return fetchPage(ctx, src, page, client, agent, false)
+}
+
+// FetchResetSchedules 只查排期。kind=all 在兑现后只返回完成记录，
+// 其中的 relatedRecordIds 不带原预告发布时间。
+func FetchResetSchedules(ctx context.Context, src ResetSource, page int, client *http.Client, agent string) (ResetPage, time.Duration, error) {
+	return fetchPage(ctx, src, page, client, agent, true)
+}
+
+func fetchPage(ctx context.Context, src ResetSource, page int, client *http.Client, agent string, schedules bool) (ResetPage, time.Duration, error) {
 	u, err := url.Parse(src.RecordsURL)
 	if err != nil {
 		return ResetPage{}, 0, err
 	}
 	q := u.Query()
 	q.Set("page", strconv.Itoa(page))
+	if schedules {
+		q.Set("kind", "reset_scheduled")
+	}
 	u.RawQuery = q.Encode()
 	raw, headers, err := readResetFeed(ctx, src.Name, u.String(), client, agent)
 	if err != nil {
@@ -83,8 +104,11 @@ func FetchResetPage(ctx context.Context, src ResetSource, page int, client *http
 var postID = regexp.MustCompile(`^[0-9]{1,30}$`)
 
 func resetItem(src ResetSource, r ResetRecord) ResetItem {
+	scope, _ := r["scope"].(map[string]any)
+	posted := quota.ParseTime(r["announcedAt"])
 	item := ResetItem{
-		ID: r.str("signalId"), Announced: quota.ParseTime(r["announcedAt"]),
+		ID: r.str("signalId"), RecordID: r.str("id"), Related: stringList(r["relatedRecordIds"]),
+		Plans: stringList(scope["plans"]), Models: scopeModels(scope), Windows: stringList(scope["windows"]),
 		State: "completed", Banked: r.str("resetType") == "banked",
 		Scope: make(map[string]string), Details: make(map[string]string),
 	}
@@ -94,6 +118,14 @@ func resetItem(src ResetSource, r ResetRecord) ResetItem {
 	}
 	if version, ok := r["signalVersion"].(float64); ok && version > 0 {
 		item.Version = int(version)
+	}
+	if isSchedule(r) {
+		item.Preview = posted
+		if r.str("scheduleState") == "fulfilled" {
+			item.CompletionID = r.str("completionRecordId")
+		}
+	} else {
+		item.Announced = posted
 	}
 	if isSchedule(r) && r.str("scheduleState") != "fulfilled" {
 		item.Schedule = eventKey(r)
@@ -121,8 +153,8 @@ func resetItem(src ResetSource, r ResetRecord) ResetItem {
 	}
 	for _, lang := range []string{LangZH, LangEN} {
 		item.Scope[lang] = resetScope(r, lang)
-		if !item.Announced.IsZero() {
-			item.Details[lang] = src.historyPage(item.Announced, lang)
+		if !posted.IsZero() {
+			item.Details[lang] = src.historyPage(posted, lang)
 		} else if id, manual := strings.CutPrefix(r.str("id"), "manual:"); manual && !item.Start.IsZero() && id != "" {
 			item.Details[lang] = src.historyPage(item.Start, lang) + "?event=" + url.QueryEscape(id)
 		}
