@@ -2615,34 +2615,119 @@ test("the threshold label of the detail chart keeps at most one decimal", () => 
   assert.match(source, /fill: cssVar\("--failure-text"\) \}, axisPercent\(low\)\)/);
 });
 
-test("links to other sites open outside the sandbox and show their address inside it", () => {
+test("links to other sites open outside the sandbox, and inside it copy their address or show it", () => {
   const html = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
   assert.doesNotMatch(html + source, /target="_blank"|target: "_blank"|raw\.githubusercontent|ghfast/);
-  // The name is no link until page.js makes it one outside the sandbox.
-  assert.match(html, /<a class="home" id="home"><img class="logo" src="\/\*LOGO\*\/"/);
   const made = [];
-  const node = () => { const n = { attrs: {}, listeners: {}, setAttribute: (k, v) => { n.attrs[k] = v; }, addEventListener: (k, f) => { n.listeners[k] = f; } }; made.push(n); return n; };
-  const shown = [];
-  const ctx = context(["outsideLink", "setupHome"], { el: node, SANDBOXED: false, showAddress: (text, url) => shown.push([text, url]) });
-  const home = node();
-  ctx.$ = () => home;
-  ctx.REPO_URL = "https://github.com/PosvdM/magpie-lamplighter";
-  const open = ctx.outsideLink({}, "https://example.com/appeal", "copy");
+  const node = () => { const n = { attrs: {}, listeners: {}, focus: () => { focused.push(n); }, setAttribute: (k, v) => { n.attrs[k] = v; }, addEventListener: (k, f) => { n.listeners[k] = f; } }; made.push(n); return n; };
+  const shown = [], copies = [], toasts = [], focused = [];
+  const ctx = context(["outsideLink", "copyAddress"], { el: node, SANDBOXED: false, showAddress: (text, url) => shown.push([text, url]),
+    copySelected: (url) => { copies.push(url); return ctx.copied; }, toast: (text) => toasts.push(text), translate: (key, arg) => key + ":" + arg });
+  const open = ctx.outsideLink({}, "https://example.com/appeal", "copy", "copied");
+  // The browser follows the link; nothing is copied.
+  assert.deepEqual(open.listeners, {});
+  assert.equal(open.attrs.rel, "noopener noreferrer");
   assert.equal(open.attrs.target, "_blank");
   assert.equal(open.attrs.href, "https://example.com/appeal");
-  ctx.setupHome();
-  assert.equal(home.attrs.href, ctx.REPO_URL);
   ctx.SANDBOXED = true;
-  const boxed = ctx.outsideLink({}, "https://example.com/appeal", "copy");
+  const boxed = ctx.outsideLink({}, "https://example.com/appeal", "copy", "copied");
   assert.equal(boxed.attrs.target, undefined);
-  let prevented = false;
-  boxed.listeners.click({ preventDefault: () => { prevented = true; } });
-  assert.ok(prevented);
-  assert.deepEqual(shown, [["copy", "https://example.com/appeal"]]);
-  const plainHome = node();
-  ctx.$ = () => plainHome;
-  ctx.setupHome();
-  assert.deepEqual(plainHome.attrs, {});
+  // Drawing the link copies nothing.
+  assert.deepEqual(copies, []);
+  let prevented = 0;
+  const click = (detail) => boxed.listeners.click({ detail, preventDefault: () => { prevented++; } });
+  ctx.copied = true;
+  click(0);
+  assert.deepEqual([copies, toasts, shown], [["https://example.com/appeal"], ["link_blocked:copied"], []]);
+  // A click by key keeps the focus on the link; one by pointer shows no ring.
+  assert.deepEqual(focused, [boxed]);
+  click(1);
+  assert.equal(focused.length, 1);
+  ctx.copied = false;
+  click(0);
+  assert.deepEqual([toasts, shown], [["link_blocked:copied", "link_blocked:copied"], [["copy", "https://example.com/appeal"]]]);
+  // The address shown keeps the focus.
+  assert.equal(focused.length, 1);
+  assert.equal(prevented, 3);
+});
+
+test("the logo, the name and the subtitle are one button that copies the repository's address", () => {
+  const html = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
+  const heading = html.match(/<h1>([^]*?)<\/h1>\s*<span id="state"[^>]*><\/span>\s*<span id="meta"/);
+  assert.ok(heading, "the state, the version and the update icon stay outside the heading");
+  assert.match(heading[1], /^<button type="button" class="home" id="home" title="复制 GitHub 仓库链接" data-i18n-title="repo_copy"><img class="logo" [^>]*><span>Lamplighter<\/span><span class="sub" data-i18n="app_sub">点灯人<\/span><\/button>$/);
+  const css = fs.readFileSync(path.join(__dirname, "page.css"), "utf8");
+  assert.match(css, /h1 \.home \{[^}]*cursor: pointer;/);
+  assert.match(css, /\.home:focus-visible[^{]*\{[^}]*box-shadow: 0 0 0 3px var\(--focus-ring\)/);
+  const url = "https://github.com/PosvdM/magpie-lamplighter";
+  for (const SANDBOXED of [true, false]) {
+    // Only the sandbox keeps links from opening, and the toast says so there.
+    for (const [lang, blocked, done, text] of [["zh", "Magpie 不允许直接跳转，", "GitHub 仓库链接已复制", "复制下面的地址，在浏览器中打开 GitHub 仓库："],
+      ["en", "Magpie does not allow opening links directly. ", "GitHub repository link copied", "Copy this address to open the GitHub repository in a browser:"]]) {
+      const copies = [], toasts = [], shown = [], listeners = {}, copied = (SANDBOXED ? blocked : "") + done;
+      let focused = 0, ok = true;
+      const home = { addEventListener: (k, f) => { listeners[k] = f; }, focus: () => { focused++; } };
+      const ctx = context(["setupHome", "copyAddress", "translate"], { SANDBOXED, lang, $: (id) => { assert.equal(id, "home"); return home; },
+        copySelected: (u) => { copies.push(u); return ok; }, toast: (t) => toasts.push(t), showAddress: (...args) => shown.push(args) });
+      vm.runInContext(pageVar("I18N") + pageVar("REPO_URL"), ctx);
+      ctx.setupHome();
+      assert.deepEqual(copies, []);
+      listeners.click({ detail: 1 });
+      assert.deepEqual([copies, toasts, shown, focused], [[url], [copied], [], 0]);
+      listeners.click({ detail: 0 });
+      assert.equal(focused, 1);
+      ok = false;
+      listeners.click({ detail: 1 });
+      assert.deepEqual([toasts.length, plain(shown)], [2, [[text, url]]]);
+    }
+  }
+});
+
+test("copying through a selected text area reports only a copy the browser made, and leaves no area behind", () => {
+  const log = [], toasts = [];
+  const body = { nodes: [], appendChild: (n) => body.nodes.push(n), removeChild: (n) => body.nodes.splice(body.nodes.indexOf(n), 1) };
+  const ctx = context(["copySelected", "copyText"], {
+    SANDBOXED: true, translate: (key) => key, toast: (text) => toasts.push(text),
+    navigator: { clipboard: { writeText: () => { throw new Error("no Clipboard API in the sandbox"); } } },
+    el: (tag, attrs) => ({ tag, attrs, select() { this.selected = true; } }),
+    document: { body, execCommand: (command) => { const area = body.nodes[0]; log.push([command, area.value, area.selected]); return ctx.answer(); } },
+  });
+  const answers = [[() => true, true], [() => false, false], [() => { throw new Error("denied"); }, false]];
+  for (const [answer, want] of answers) {
+    ctx.answer = answer;
+    assert.equal(ctx.copySelected("https://example.com/a?b=1&c=2"), want);
+    assert.deepEqual(log.pop(), ["copy", "https://example.com/a?b=1&c=2", true]);
+    assert.equal(body.nodes.length, 0);
+    // The copy buttons of the MCP settings say the same as before.
+    ctx.copyText("key");
+    assert.equal(toasts.pop(), want ? "copied" : "copy_failed_sandbox");
+  }
+});
+
+test("each link says in both languages what it copied, or what its address is for", () => {
+  const made = [];
+  const node = () => ({ appendChild() {} });
+  const ctx = context(["updateLink", "translate"], { el: node, svg: node, status: { latest_version: "9.9.9", release_url: "https://example.com/release" },
+    outsideLink: (attrs, url, text, copied) => { made.push([attrs.title, url, text, copied]); return node(); } });
+  vm.runInContext(pageVar("I18N"), ctx);
+  ctx.lang = "zh";
+  ctx.updateLink();
+  const hint = "有新版本 v9.9.9，可在 Magpie 的插件页面更新";
+  assert.deepEqual(made.pop(), [hint, "https://example.com/release", hint + "。复制下面的地址，可在浏览器中查看发布说明：", "发布说明链接已复制。" + hint]);
+  ctx.lang = "en";
+  ctx.updateLink();
+  const english = "v9.9.9 is available; update it on the Plugins page of Magpie";
+  assert.deepEqual(made.pop(), [english, "https://example.com/release", english + ". Copy this address to read the release notes in a browser:", "Release notes link copied. " + english]);
+  const texts = (lang) => ["reset_link_copied", "reset_post_copied", "link_appeal_copied", "reset_link", "reset_post_link", "link_appeal"].map((key) => vm.runInContext("I18N." + lang + "." + key, ctx));
+  assert.deepEqual(plain(texts("zh")).slice(0, 3), ["来源链接已复制", "原帖链接已复制", "申诉链接已复制"]);
+  assert.deepEqual(plain(texts("en")).slice(0, 3), ["Source link copied", "Original post link copied", "Appeal link copied"]);
+  for (const lang of ["zh", "en"]) assert.equal(new Set(texts(lang)).size, 6);
+  // Every link gives both texts, of its own purpose.
+  const calls = source.split("\n").filter((line) => /outsideLink\(\{/.test(line));
+  assert.equal(calls.length, 4);
+  for (const [text, copied] of [["link_release", "link_release_copied"], ["reset_link", "reset_link_copied"], ["reset_post_link", "reset_post_copied"], ["link_appeal", "link_appeal_copied"]]) {
+    assert.equal(calls.filter((line) => line.includes('translate("' + text + '")') && line.includes('translate("' + copied + '"')).length, 1, text);
+  }
 });
 
 // The page.css blocks outside @supports, and the declarations of a rule.

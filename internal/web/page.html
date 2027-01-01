@@ -30,10 +30,9 @@
 
 <main id="app" hidden>
   <header>
-    <!-- web.Page fills in the logo as a data: URI. page.js makes the logo
-         and the name a link to the repository where the page can open
-         one: not in Magpie's sandbox, which has no popups. -->
-    <h1><a class="home" id="home"><img class="logo" src="/*LOGO*/" alt="" width="30" height="30"><span>Lamplighter</span></a><span class="sub" data-i18n="app_sub">点灯人</span></h1>
+    <!-- web.Page fills in the logo as a data: URI. A click on the logo and
+         the name copies the address of the repository (setupHome). -->
+    <h1><button type="button" class="home" id="home" title="复制 GitHub 仓库链接" data-i18n-title="repo_copy"><img class="logo" src="/*LOGO*/" alt="" width="30" height="30"><span>Lamplighter</span><span class="sub" data-i18n="app_sub">点灯人</span></button></h1>
     <span id="state" class="state"></span>
     <span id="meta" class="meta"></span>
     <!-- The page shows one view at a time; page.js remembers the last one. -->

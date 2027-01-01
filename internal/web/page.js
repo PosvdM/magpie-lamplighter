@@ -201,10 +201,12 @@
   // adds a dictionary here and a column in internal/notify/text.go.
   var I18N = {
     zh: {
-      app_sub: "点灯人", repo_hint: "在 GitHub 上查看",
+      app_sub: "点灯人", repo_copy: "复制 GitHub 仓库链接", repo_copied: "GitHub 仓库链接已复制",
+      repo_link: "复制下面的地址，在浏览器中打开 GitHub 仓库：",
       update_hint: "有新版本 v{0}，可在 Magpie 的插件页面更新",
-      link_release: "。复制下面的地址，可在浏览器中查看发布说明：",
-      link_appeal: "复制下面的地址，在浏览器中打开以提出申诉：",
+      link_blocked: "Magpie 不允许直接跳转，{0}",
+      link_release: "。复制下面的地址，可在浏览器中查看发布说明：", link_release_copied: "发布说明链接已复制。{0}",
+      link_appeal: "复制下面的地址，在浏览器中打开以提出申诉：", link_appeal_copied: "申诉链接已复制",
       key_title: "需要管理密钥",
       key_hint: "通过对外地址访问时需要 Lamplighter 的管理密钥（设置中的 admin_key），密钥保存在当前浏览器中。",
       key_placeholder: "Lamplighter 管理密钥",
@@ -357,7 +359,8 @@
       reset_local_state: "仅账号实测", reset_planned: "预计 {0}", reset_match: "实测记录按服务、范围和相近时间匹配，不能确认由这次公告触发。",
       reset_pending_state: "待重置", reset_completed_state: "已重置", reset_credited: "已到账", reset_credit_due: "待到账", reset_elapsed_state: "已过期未确认", reset_unknown_state: "未确认",
       reset_by: "{0} 前", reset_due: "还有 {0}", reset_opens: "距窗口开始 {0}", reset_closes: "距窗口结束 {0}",
-      reset_posted: "{0} 发布", reset_details: "详情", reset_post: "查看原帖", reset_link: "复制下面的地址，在浏览器中查看来源：",
+      reset_posted: "{0} 发布", reset_details: "详情", reset_post: "查看原帖", reset_link: "复制下面的地址，在浏览器中查看来源：", reset_link_copied: "来源链接已复制",
+      reset_post_link: "复制下面的地址，在浏览器中查看原帖：", reset_post_copied: "原帖链接已复制",
       reset_more: "显示更多", reset_none: "暂无重置记录", reset_error: "{0} 加载失败，请稍后重试。",
       no_events: "暂无事件", collapse: "收起", show_more: "显示更多（共 {0} 条）",
       failed: "失败：{0}",
@@ -423,10 +426,12 @@
       warmup_notice: "Magpie 为这些账号开启了预热：{0}。预热和 Lamplighter 的自动点火会重复点火，请在 Magpie 中关闭这些账号的预热。"
     },
     en: {
-      app_sub: "", repo_hint: "View on GitHub",
+      app_sub: "", repo_copy: "Copy the GitHub repository link", repo_copied: "GitHub repository link copied",
+      repo_link: "Copy this address to open the GitHub repository in a browser:",
       update_hint: "v{0} is available; update it on the Plugins page of Magpie",
-      link_release: ". Copy this address to read the release notes in a browser:",
-      link_appeal: "Copy this address and open it in a browser to appeal:",
+      link_blocked: "Magpie does not allow opening links directly. {0}",
+      link_release: ". Copy this address to read the release notes in a browser:", link_release_copied: "Release notes link copied. {0}",
+      link_appeal: "Copy this address and open it in a browser to appeal:", link_appeal_copied: "Appeal link copied",
       key_title: "Admin key required",
       key_hint: "Access through the public address needs the Lamplighter admin key (admin_key in the settings). The key is kept in this browser.",
       key_placeholder: "Lamplighter admin key",
@@ -580,7 +585,8 @@
       reset_local_state: "Observed only", reset_planned: "Expected {0}", reset_match: "Observations are matched by service, scope and time. The announcement may be unrelated.",
       reset_pending_state: "Scheduled", reset_completed_state: "Completed", reset_credited: "Credited", reset_credit_due: "Scheduled", reset_elapsed_state: "Expired, unconfirmed", reset_unknown_state: "Unconfirmed",
       reset_by: "By {0}", reset_due: "In {0}", reset_opens: "Opens in {0}", reset_closes: "Ends in {0}",
-      reset_posted: "{0} (posted)", reset_details: "Details", reset_post: "Original post", reset_link: "Copy this address to view the source in a browser:",
+      reset_posted: "{0} (posted)", reset_details: "Details", reset_post: "Original post", reset_link: "Copy this address to view the source in a browser:", reset_link_copied: "Source link copied",
+      reset_post_link: "Copy this address to view the original post in a browser:", reset_post_copied: "Original post link copied",
       reset_more: "Show more", reset_none: "No resets yet", reset_error: "Could not load {0}. Try again later.",
       no_events: "No events yet", collapse: "Show less", show_more: "Show more ({0} in total)",
       failed: "Failed: {0}",
@@ -1266,7 +1272,7 @@
     var icon = svg("svg", { viewBox: "0 0 16 16", width: 14, height: 14, "aria-hidden": "true" });
     icon.appendChild(svg("circle", { cx: 8, cy: 8, r: 7.25 }));
     icon.appendChild(svg("path", { d: "M8 11.5V4.5M5 7.5l3-3 3 3" }));
-    var link = outsideLink({ class: "update", title: hint, "aria-label": hint }, status.release_url, hint + translate("link_release"));
+    var link = outsideLink({ class: "update", title: hint, "aria-label": hint }, status.release_url, hint + translate("link_release"), translate("link_release_copied", hint));
     link.appendChild(icon);
     return link;
   }
@@ -1277,9 +1283,10 @@
 
   // Magpie's sandbox lets the page open no window, and its bridge has no
   // way to open a link, so a link to another site opens in a new tab only
-  // outside the sandbox. In the sandbox a click shows the address in the
-  // toast, selected for copying, after text.
-  function outsideLink(attrs, url, text) {
+  // outside the sandbox. In the sandbox a click copies the address and says
+  // so with copied; where it cannot be copied, the toast shows the address,
+  // selected for copying, after text.
+  function outsideLink(attrs, url, text, copied) {
     var link = el("a", attrs);
     link.setAttribute("href", url);
     if (!SANDBOXED) {
@@ -1289,20 +1296,26 @@
     }
     link.addEventListener("click", function (e) {
       e.preventDefault();
-      showAddress(text, url);
+      copyAddress(e, link, url, text, copied);
     });
     return link;
   }
 
-  // The logo and the name link to the repository only where the link can
-  // open; in the sandbox they show as plain text.
+  // Copies url on the click e of node, as outsideLink describes. In the
+  // sandbox the toast also says why the link did not open. Copying
+  // moves the focus off node; a click by key (detail 0) gets it back, one
+  // by pointer would show a focus ring.
+  function copyAddress(e, node, url, text, copied) {
+    if (!copySelected(url)) { showAddress(text, url); return; }
+    if (!e.detail) node.focus({ preventScroll: true });
+    toast(SANDBOXED ? translate("link_blocked", copied) : copied);
+  }
+
+  // The logo and the name copy the address of the repository, in the
+  // sandbox and outside it.
   function setupHome() {
-    if (SANDBOXED) return;
     var home = $("home");
-    home.setAttribute("href", REPO_URL);
-    home.setAttribute("target", "_blank");
-    home.setAttribute("rel", "noopener");
-    home.setAttribute("data-i18n-title", "repo_hint");
+    home.addEventListener("click", function (e) { copyAddress(e, home, REPO_URL, translate("repo_link"), translate("repo_copied")); });
   }
 
   // The toast with text and the address in a read-only field, selected.
@@ -2083,8 +2096,8 @@
     var links = el("div", { class: "reset-links" });
     var url = localized(r.details);
     if (r.announced) links.appendChild(el("span", { text: translate("reset_posted", resetStamp(parseTime(r.announced), now)) }));
-    links.appendChild(url ? outsideLink({ class: "event-link", text: row.site }, url, translate("reset_link")) : el("span", { text: row.site }));
-    if (r.post) links.appendChild(outsideLink({ class: "event-link", text: translate("reset_post") }, r.post, translate("reset_link")));
+    links.appendChild(url ? outsideLink({ class: "event-link", text: row.site }, url, translate("reset_link"), translate("reset_link_copied")) : el("span", { text: row.site }));
+    if (r.post) links.appendChild(outsideLink({ class: "event-link", text: translate("reset_post") }, r.post, translate("reset_post_link"), translate("reset_post_copied")));
     var readings = row.readings.map(function (obs) {
       return el("div", { class: "reset-reading" }, [
         el("span", { class: "mono", text: resetStamp(new Date(obs.at), now) }),
@@ -2713,7 +2726,7 @@
     built.rows.slice(0, eventsExpanded ? EVENTS_MAX : EVENTS_COLLAPSED).forEach(function (row) {
       var ev = row.event, view = eventView(ev, row.notifyKind, row.paused), nodes = eventMasked(ev, view);
       var cell = [el("span", { class: "event-text", title: masked ? null : view.tip || view.detail || null }, nodes.detail)];
-      if (view.link) cell.push(outsideLink({ class: "event-link", text: translate("ev_appeal") }, view.link, translate("link_appeal")));
+      if (view.link) cell.push(outsideLink({ class: "event-link", text: translate("ev_appeal") }, view.link, translate("link_appeal"), translate("link_appeal_copied")));
       var stamp = fmtDateTime(parseTime(ev.time)), parts = stamp.split(" "), day = parts[0];
       if (day !== previousDay) {
         list.appendChild(el("div", { class: "event-day", role: "row" }, [
@@ -6584,19 +6597,25 @@
     renderPublic();
   }
 
-  // Copies text, through a selected text area where the Clipboard API is
-  // not available, as in an iframe without the permission.
+  // Copies text through a selected text area, which works within a click
+  // also without the Clipboard API; returns whether the browser did.
+  function copySelected(text) {
+    var area = el("textarea", { class: "copy-buffer", readonly: true });
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (err) {}
+    document.body.removeChild(area);
+    return ok;
+  }
+
+  // Copies text, with copySelected where the Clipboard API is not
+  // available, as in an iframe without the permission.
   function copyText(text, button) {
     var done = function () { toast(translate("copied")); };
     var fallback = function () {
-      var area = el("textarea", { class: "copy-buffer", readonly: true });
-      area.value = text;
-      document.body.appendChild(area);
-      area.select();
-      var ok = false;
-      try { ok = document.execCommand("copy"); } catch (err) {}
-      document.body.removeChild(area);
-      if (ok) done(); else toast(translate(SANDBOXED ? "copy_failed_sandbox" : "copy_failed"));
+      if (copySelected(text)) done(); else toast(translate(SANDBOXED ? "copy_failed_sandbox" : "copy_failed"));
     };
     if (!SANDBOXED && navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
     else fallback();
