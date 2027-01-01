@@ -397,6 +397,11 @@ type GroupStatus struct {
 	// Unread is set for a group kept without windows while Magpie cannot
 	// read the account (GroupView unread); see AccountStatus Unread.
 	Unread bool `json:"unread,omitempty"`
+	// LimitNotices are the models of the group whose quota Magpie's own
+	// records say is used up, for a group without windows alone
+	// (AddLimitNotices). They are shown in place of a reading and count as
+	// none.
+	LimitNotices []host.LimitNotice `json:"limit_notices,omitempty"`
 }
 
 // AccountStatus is one credential on the status page.
@@ -486,6 +491,9 @@ type Status struct {
 	// the rest under the same lock, so that list_quotas reads one
 	// snapshot.
 	starts map[string][2]bool
+	// refused are the accounts AddLimitNotices looks up, by auth index,
+	// taken with the rest under the same lock.
+	refused map[string]host.Account
 }
 
 // ProviderInfo describes a provider for the settings page.
@@ -746,6 +754,12 @@ func (e *Engine) Status() Status {
 			account.Groups = append(account.Groups, gs)
 		}
 		status.Accounts = append(status.Accounts, account)
+		if identityChecked(cred) && cred.askedOnly() && e.keptRefused[cred.AuthIndex] && account.CredentialProblem == "" {
+			if status.refused == nil {
+				status.refused = map[string]host.Account{}
+			}
+			status.refused[cred.AuthIndex] = hostAccount(cred)
+		}
 	}
 	for i := len(e.events) - 1; i >= 0 && len(status.Events) < 100; i-- {
 		status.Events = append(status.Events, e.events[i])

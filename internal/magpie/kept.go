@@ -276,6 +276,7 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 	}
 	unreadable := host.KeptQuota{Pin: pin, Plan: strings.TrimSpace(q.Plan), Unreadable: true, Reason: cardReason(q)}
 	unreadable.SignInRequired = unreadable.Reason != "" && cardSignIn(q)
+	unreadable.UsageRefused = unreadable.Reason != "" && cardUsageRefused(q)
 	readAt := q.ReadAt
 	if readAt == nil {
 		readAt = q.AsOf
@@ -322,7 +323,29 @@ func keptOf(q keptQuota, pin string, at time.Time) (k host.KeptQuota, ok bool, e
 		return unreadable, unreadable.Reason != "", nil
 	}
 	return host.KeptQuota{Pin: pin, Groups: groups, ReadAt: readAt.UTC(), Plan: strings.TrimSpace(q.Plan),
-		Unreadable: reason != "", Reason: reason, SignInRequired: reason != "" && cardSignIn(q)}, true, nil
+		Unreadable: reason != "", Reason: reason, SignInRequired: reason != "" && cardSignIn(q), UsageRefused: reason != "" && cardUsageRefused(q)}, true, nil
+}
+
+// agyUsageRefused is how the agy-cli plugin words a usage read that agy's
+// usage command refused for an account agy acp names a tier for
+// (servedIneligible in its index.mjs), up to the plan it may name. The
+// page matches the same words (agyQuotaHint in internal/web/page.js). The
+// plugin words every other failure otherwise: a sign-in that is gone, a
+// disabled account, one to verify, one Google does not serve.
+const agyUsageRefused = "agy's usage command reports that this account is not eligible for Antigravity, while agy acp names a tier for it"
+
+// cardUsageRefused reports whether the error of q that cardReason gives is
+// agyUsageRefused. It reads the card's own text, before shortReason cuts
+// it.
+func cardUsageRefused(q keptQuota) bool {
+	if q.Provider != agyCLI {
+		return false
+	}
+	text := q.Error
+	if q.ReadError != "" && !q.ReadDeferred && !notReadYet(q.ReadError) {
+		text = q.ReadError
+	}
+	return strings.Contains(text, agyUsageRefused)
 }
 
 // signInWords are Magpie's words, and those of Claude Code it passes on,

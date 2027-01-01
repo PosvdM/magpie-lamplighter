@@ -284,6 +284,18 @@ func (e *Engine) setKeptNotRead(pin string, notRead bool) {
 	}
 }
 
+// setKeptRefused records whether Magpie's last card of the account pin says
+// that agy's usage command refuses the account (keptRefused).
+func (e *Engine) setKeptRefused(pin string, refused bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if refused {
+		e.keptRefused[pin] = true
+	} else {
+		delete(e.keptRefused, pin)
+	}
+}
+
 // repeatedClaudeCard recognizes the earlier timestamp of the same Claude
 // headers. Magpie's NoteClaudeLimits samples the clock twice: claudeReadAt
 // uses the first time, withHeardClaude the second (yetone/magpie#12090).
@@ -742,6 +754,11 @@ func (e *Engine) loadCreds(ctx context.Context, cfg config.Config) ([]*Cred, err
 			delete(e.keptNotRead, pin)
 		}
 	}
+	for pin := range e.keptRefused {
+		if byIndex[pin] == nil {
+			delete(e.keptRefused, pin)
+		}
+	}
 	for pin := range e.keptLimited {
 		if byIndex[pin] == nil {
 			delete(e.keptLimited, pin)
@@ -1119,6 +1136,7 @@ func (e *Engine) noteKeptCard(cred *Cred, k host.KeptQuota) {
 		trouble = keptUnreadable(k).Error()
 	}
 	e.setKeptTrouble(cred.AuthIndex, trouble)
+	e.setKeptRefused(cred.AuthIndex, k.UsageRefused)
 }
 
 // noteNoKeptCard records that Magpie's kept quotas, read without an error,
@@ -1130,6 +1148,7 @@ func (e *Engine) noteNoKeptCard(cred *Cred) {
 		return
 	}
 	e.setKeptNotRead(cred.AuthIndex, false)
+	e.setKeptRefused(cred.AuthIndex, false)
 	e.setKeptTrouble(cred.AuthIndex, errNoKeptCard.Error())
 }
 
