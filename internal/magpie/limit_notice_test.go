@@ -94,8 +94,9 @@ func TestAgyLimitNotices(t *testing.T) {
 	}
 }
 
-// Only a 429 for a quota used up that still stands counts, and only an
-// entry whose fields agree with its key. A bad entry costs only itself.
+// Only a 429 for a quota used up that still stands counts, whether Magpie
+// marks it as a rate or not, and only an entry whose fields agree with its
+// key. A bad entry costs only itself.
 func TestAgyLimitNoticeEntries(t *testing.T) {
 	secret := "sk-" + strings.Repeat("a1", 20)
 	for name, c := range map[string]struct {
@@ -107,7 +108,10 @@ func TestAgyLimitNoticeEntries(t *testing.T) {
 		"as written":             {stands: true},
 		"of an older Magpie":     {change: map[string]any{"agent": nil, "user": nil}, stands: true},
 		"rate limit":             {change: map[string]any{"why": "rate"}},
-		"quota marked as a rate": {change: map[string]any{"rate": true}},
+		"quota marked as a rate": {change: map[string]any{"rate": true}, stands: true},
+		"rate marked as a rate":  {change: map[string]any{"why": "rate", "rate": true}},
+		"marked, without a time": {change: map[string]any{"rate": true, "until": nil}},
+		"marked, whole account":  {key: "agy-cli@c@example.com", change: map[string]any{"rate": true, "model": nil}},
 		"out of credit":          {change: map[string]any{"why": "credit"}},
 		"no reason":              {change: map[string]any{"why": nil}},
 		"another status":         {change: map[string]any{"status": 403}},

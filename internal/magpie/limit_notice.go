@@ -32,14 +32,20 @@ const (
 
 // limitNotice is one entry of limit-notices.json (LimitNotice in Magpie),
 // kept under its own key. Its error, the vendor's words, is not read. Until
-// is absent when the vendor named no time; Rate marks a rate limit that
-// Magpie rests as a quota. Agent and User are empty in an entry of an older
-// Magpie.
+// is absent when the vendor named no time. Agent and User are empty in an
+// entry of an older Magpie.
+//
+// Its rate field is not read either: it does not tell a rate limit from a
+// quota used up. Magpie sets it on a refusal it takes for the quota, with a
+// time it lifts, when the error body says "rate limit" anywhere
+// (rateUntilSaid in its internal/gateway/routing.go). The agy-cli plugin's
+// error type, rate_limit_error, says so, and not every route of the gateway
+// has the type in the body: one and the same refusal has rate or not. A
+// refusal Magpie takes for a rate limit has the why "rate".
 type limitNotice struct {
 	Key    string    `json:"key"`
 	Why    string    `json:"why"`
 	Status int       `json:"status"`
-	Rate   bool      `json:"rate"`
 	Model  string    `json:"model"`
 	At     time.Time `json:"at"`
 	Until  time.Time `json:"until"`
@@ -52,9 +58,9 @@ type limitNotice struct {
 var limitModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`)
 
 // standing reports whether n, kept under key, says that the quota of the
-// model its key names is used up at now: a 429 for the quota, no rate
-// limit, with a time it lifts that has not passed. An entry whose fields
-// disagree with its key or with each other says nothing.
+// model its key names is used up at now: a 429 with the reason "quota" and
+// a time it lifts that has not passed. An entry whose fields disagree with
+// its key or with each other says nothing.
 func (n limitNotice) standing(key, model, user string, now time.Time) bool {
 	switch {
 	case n.Key != key || n.Model != model || !limitModel.MatchString(model) || redact.Text(model) != model:
@@ -63,7 +69,7 @@ func (n limitNotice) standing(key, model, user string, now time.Time) bool {
 		return false
 	case n.User != "" && accountKey(n.User) != user:
 		return false
-	case n.Why != "quota" || n.Status != 429 || n.Rate:
+	case n.Why != "quota" || n.Status != 429:
 		return false
 	}
 	return !n.At.IsZero() && !n.At.After(now) && n.Until.After(now) && n.Until.Sub(n.At) <= longestLimit
