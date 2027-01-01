@@ -93,7 +93,7 @@ func TestKeptTransportErrorPreservesIgnitionDecision(t *testing.T) {
 	e.poll(ctx, e.config(), c.t, "", false)
 	e.host = &unavailableKeptHost{h}
 	for _, trouble := range []string{"", errNoKeptCard.Error()} {
-		e.setKeptTrouble("3", trouble)
+		e.setKeptTrouble("3", keptSaid{trouble: trouble})
 		e.pollKept(ctx)
 		err := e.refreshCred(ctx, e.config(), e.creds["3"])
 		if !errors.Is(err, context.DeadlineExceeded) || (claudeHeld(t, e) == heldUnread) != (trouble != "") {

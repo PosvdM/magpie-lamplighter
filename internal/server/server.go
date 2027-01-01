@@ -165,7 +165,15 @@ type statusResponse struct {
 	Public mcp.Public `json:"public"`
 }
 
+// status is the answer of GET /api/status, which the answers of the page's
+// actions carry too. The limit notices are read outside mu.
 func (s *Server) status() statusResponse {
+	status := s.snapshot()
+	s.engine.AddLimitNotices(&status.Status)
+	return status
+}
+
+func (s *Server) snapshot() statusResponse {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	status := statusResponse{Status: s.engine.Status(), Public: s.mcp.Public()}

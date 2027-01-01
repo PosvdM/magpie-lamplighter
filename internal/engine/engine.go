@@ -144,6 +144,9 @@ type Engine struct {
 	// (Cred.askedOnly) whose last card from Magpie says that Magpie has
 	// not read them yet (host.KeptQuota NotRead).
 	keptNotRead map[string]bool
+	// keptRefused marks the accounts whose last card from Magpie says that
+	// agy's usage command refuses them (host.KeptQuota UsageRefused).
+	keptRefused map[string]bool
 	// keptFiveReset is, per quota group of an account whose quota comes
 	// only from Magpie, the last reset its 5-hour window had in a kept
 	// reading; see withoutUnknownResets.
@@ -276,6 +279,7 @@ func New(opts Options) *Engine {
 		keptTrouble:    map[string]string{},
 		keptUnread:     map[string]keptUnread{},
 		keptNotRead:    map[string]bool{},
+		keptRefused:    map[string]bool{},
 		keptFiveReset:  map[string]time.Time{},
 		creds:          map[string]*Cred{},
 		groups:         map[string]*GroupView{},

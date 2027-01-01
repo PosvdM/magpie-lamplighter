@@ -164,6 +164,20 @@ type KeptQuota struct {
 	// asked (agy-cli) and has not read yet, which says no failure: it has
 	// no groups and no ReadAt.
 	NotRead bool
+	// UsageRefused is set with Unreadable on the card of an agy-cli account
+	// whose usage command refuses the account while agy still names a plan
+	// for it: the quota cannot be read, which says nothing of the sign-in
+	// or of whether the account answers.
+	UsageRefused bool
+}
+
+// LimitNotice is a refusal of a vendor that Magpie keeps: the quota of
+// Model, an id without a provider prefix, is used up until Until (UTC). It
+// is no quota reading: it names no window, and tells nothing of the other
+// models of the quota group.
+type LimitNotice struct {
+	Model string    `json:"model"`
+	Until time.Time `json:"until"`
 }
 
 // ModelRequest is one ignition request through the Magpie gateway.
@@ -244,6 +258,16 @@ type IdentityChecker interface {
 	// files only: it sends no request, reads no proxy setting and renews
 	// no token.
 	ConfirmIdentity(ctx context.Context, account Account) (fingerprint string, err error)
+}
+
+// LimitNoticeReader is implemented by a Host that can read, from local
+// files alone, the refusals Magpie keeps of agy-cli accounts.
+type LimitNoticeReader interface {
+	// AgyLimitNotices returns, by pin, the refusals of accounts that
+	// still stand at now, for quota used up alone, in the order of their
+	// models. It sends no request, and its error quotes nothing of an
+	// entry.
+	AgyLimitNotices(accounts []Account, now time.Time) (map[string][]LimitNotice, error)
 }
 
 // KeptRefresher is implemented by a Host whose RefreshQuota answers the

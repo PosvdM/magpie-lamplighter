@@ -355,7 +355,7 @@ test("account cards put the plan by the identity and keep footer actions out of 
     children.filter(Boolean).forEach(child => node.appendChild(child));
     return node;
   };
-  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "groupHidden"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "groupLimits", "accountLimited", "watchLimits", "hiddenGroups", "groupHidden"], {
     actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { accounts: [
@@ -421,7 +421,7 @@ test("cards leave out hidden groups and groups without windows", () => {
   };
   const win = [{ id: "five-hour", kind: "5h" }];
   const retired = { key: "antigravity:1:old", label: "", source_label: "", windows: null };
-  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "hiddenList", "groupHidden"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "groupLimits", "accountLimited", "watchLimits", "hiddenGroups", "hiddenList", "groupHidden"], {
     actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { config: { hidden_groups: ["antigravity|Claude / GPT"] }, accounts: [
@@ -463,7 +463,7 @@ test("an account whose usage Magpie withholds says so on its card, keeps its pla
     children.filter(Boolean).forEach(child => node.appendChild(child));
     return node;
   };
-  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "groupHidden"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "groupLimits", "accountLimited", "watchLimits", "hiddenGroups", "groupHidden"], {
     actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { accounts: [
@@ -2615,34 +2615,119 @@ test("the threshold label of the detail chart keeps at most one decimal", () => 
   assert.match(source, /fill: cssVar\("--failure-text"\) \}, axisPercent\(low\)\)/);
 });
 
-test("links to other sites open outside the sandbox and show their address inside it", () => {
+test("links to other sites open outside the sandbox, and inside it copy their address or show it", () => {
   const html = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
   assert.doesNotMatch(html + source, /target="_blank"|target: "_blank"|raw\.githubusercontent|ghfast/);
-  // The name is no link until page.js makes it one outside the sandbox.
-  assert.match(html, /<a class="home" id="home"><img class="logo" src="\/\*LOGO\*\/"/);
   const made = [];
-  const node = () => { const n = { attrs: {}, listeners: {}, setAttribute: (k, v) => { n.attrs[k] = v; }, addEventListener: (k, f) => { n.listeners[k] = f; } }; made.push(n); return n; };
-  const shown = [];
-  const ctx = context(["outsideLink", "setupHome"], { el: node, SANDBOXED: false, showAddress: (text, url) => shown.push([text, url]) });
-  const home = node();
-  ctx.$ = () => home;
-  ctx.REPO_URL = "https://github.com/PosvdM/magpie-lamplighter";
-  const open = ctx.outsideLink({}, "https://example.com/appeal", "copy");
+  const node = () => { const n = { attrs: {}, listeners: {}, focus: () => { focused.push(n); }, setAttribute: (k, v) => { n.attrs[k] = v; }, addEventListener: (k, f) => { n.listeners[k] = f; } }; made.push(n); return n; };
+  const shown = [], copies = [], toasts = [], focused = [];
+  const ctx = context(["outsideLink", "copyAddress"], { el: node, SANDBOXED: false, showAddress: (text, url) => shown.push([text, url]),
+    copySelected: (url) => { copies.push(url); return ctx.copied; }, toast: (text) => toasts.push(text), translate: (key, arg) => key + ":" + arg });
+  const open = ctx.outsideLink({}, "https://example.com/appeal", "copy", "copied");
+  // The browser follows the link; nothing is copied.
+  assert.deepEqual(open.listeners, {});
+  assert.equal(open.attrs.rel, "noopener noreferrer");
   assert.equal(open.attrs.target, "_blank");
   assert.equal(open.attrs.href, "https://example.com/appeal");
-  ctx.setupHome();
-  assert.equal(home.attrs.href, ctx.REPO_URL);
   ctx.SANDBOXED = true;
-  const boxed = ctx.outsideLink({}, "https://example.com/appeal", "copy");
+  const boxed = ctx.outsideLink({}, "https://example.com/appeal", "copy", "copied");
   assert.equal(boxed.attrs.target, undefined);
-  let prevented = false;
-  boxed.listeners.click({ preventDefault: () => { prevented = true; } });
-  assert.ok(prevented);
-  assert.deepEqual(shown, [["copy", "https://example.com/appeal"]]);
-  const plainHome = node();
-  ctx.$ = () => plainHome;
-  ctx.setupHome();
-  assert.deepEqual(plainHome.attrs, {});
+  // Drawing the link copies nothing.
+  assert.deepEqual(copies, []);
+  let prevented = 0;
+  const click = (detail) => boxed.listeners.click({ detail, preventDefault: () => { prevented++; } });
+  ctx.copied = true;
+  click(0);
+  assert.deepEqual([copies, toasts, shown], [["https://example.com/appeal"], ["link_blocked:copied"], []]);
+  // A click by key keeps the focus on the link; one by pointer shows no ring.
+  assert.deepEqual(focused, [boxed]);
+  click(1);
+  assert.equal(focused.length, 1);
+  ctx.copied = false;
+  click(0);
+  assert.deepEqual([toasts, shown], [["link_blocked:copied", "link_blocked:copied"], [["copy", "https://example.com/appeal"]]]);
+  // The address shown keeps the focus.
+  assert.equal(focused.length, 1);
+  assert.equal(prevented, 3);
+});
+
+test("the logo, the name and the subtitle are one button that copies the repository's address", () => {
+  const html = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
+  const heading = html.match(/<h1>([^]*?)<\/h1>\s*<span id="state"[^>]*><\/span>\s*<span id="meta"/);
+  assert.ok(heading, "the state, the version and the update icon stay outside the heading");
+  assert.match(heading[1], /^<button type="button" class="home" id="home" title="复制 GitHub 仓库链接" data-i18n-title="repo_copy"><img class="logo" [^>]*><span>Lamplighter<\/span><span class="sub" data-i18n="app_sub">点灯人<\/span><\/button>$/);
+  const css = fs.readFileSync(path.join(__dirname, "page.css"), "utf8");
+  assert.match(css, /h1 \.home \{[^}]*cursor: pointer;/);
+  assert.match(css, /\.home:focus-visible[^{]*\{[^}]*box-shadow: 0 0 0 3px var\(--focus-ring\)/);
+  const url = "https://github.com/PosvdM/magpie-lamplighter";
+  for (const SANDBOXED of [true, false]) {
+    // Only the sandbox keeps links from opening, and the toast says so there.
+    for (const [lang, blocked, done, text] of [["zh", "Magpie 不允许直接跳转，", "GitHub 仓库链接已复制", "复制下面的地址，在浏览器中打开 GitHub 仓库："],
+      ["en", "Magpie does not allow opening links directly. ", "GitHub repository link copied", "Copy this address to open the GitHub repository in a browser:"]]) {
+      const copies = [], toasts = [], shown = [], listeners = {}, copied = (SANDBOXED ? blocked : "") + done;
+      let focused = 0, ok = true;
+      const home = { addEventListener: (k, f) => { listeners[k] = f; }, focus: () => { focused++; } };
+      const ctx = context(["setupHome", "copyAddress", "translate"], { SANDBOXED, lang, $: (id) => { assert.equal(id, "home"); return home; },
+        copySelected: (u) => { copies.push(u); return ok; }, toast: (t) => toasts.push(t), showAddress: (...args) => shown.push(args) });
+      vm.runInContext(pageVar("I18N") + pageVar("REPO_URL"), ctx);
+      ctx.setupHome();
+      assert.deepEqual(copies, []);
+      listeners.click({ detail: 1 });
+      assert.deepEqual([copies, toasts, shown, focused], [[url], [copied], [], 0]);
+      listeners.click({ detail: 0 });
+      assert.equal(focused, 1);
+      ok = false;
+      listeners.click({ detail: 1 });
+      assert.deepEqual([toasts.length, plain(shown)], [2, [[text, url]]]);
+    }
+  }
+});
+
+test("copying through a selected text area reports only a copy the browser made, and leaves no area behind", () => {
+  const log = [], toasts = [];
+  const body = { nodes: [], appendChild: (n) => body.nodes.push(n), removeChild: (n) => body.nodes.splice(body.nodes.indexOf(n), 1) };
+  const ctx = context(["copySelected", "copyText"], {
+    SANDBOXED: true, translate: (key) => key, toast: (text) => toasts.push(text),
+    navigator: { clipboard: { writeText: () => { throw new Error("no Clipboard API in the sandbox"); } } },
+    el: (tag, attrs) => ({ tag, attrs, select() { this.selected = true; } }),
+    document: { body, execCommand: (command) => { const area = body.nodes[0]; log.push([command, area.value, area.selected]); return ctx.answer(); } },
+  });
+  const answers = [[() => true, true], [() => false, false], [() => { throw new Error("denied"); }, false]];
+  for (const [answer, want] of answers) {
+    ctx.answer = answer;
+    assert.equal(ctx.copySelected("https://example.com/a?b=1&c=2"), want);
+    assert.deepEqual(log.pop(), ["copy", "https://example.com/a?b=1&c=2", true]);
+    assert.equal(body.nodes.length, 0);
+    // The copy buttons of the MCP settings say the same as before.
+    ctx.copyText("key");
+    assert.equal(toasts.pop(), want ? "copied" : "copy_failed_sandbox");
+  }
+});
+
+test("each link says in both languages what it copied, or what its address is for", () => {
+  const made = [];
+  const node = () => ({ appendChild() {} });
+  const ctx = context(["updateLink", "translate"], { el: node, svg: node, status: { latest_version: "9.9.9", release_url: "https://example.com/release" },
+    outsideLink: (attrs, url, text, copied) => { made.push([attrs.title, url, text, copied]); return node(); } });
+  vm.runInContext(pageVar("I18N"), ctx);
+  ctx.lang = "zh";
+  ctx.updateLink();
+  const hint = "有新版本 v9.9.9，可在 Magpie 的插件页面更新";
+  assert.deepEqual(made.pop(), [hint, "https://example.com/release", hint + "。复制下面的地址，可在浏览器中查看发布说明：", "发布说明链接已复制。" + hint]);
+  ctx.lang = "en";
+  ctx.updateLink();
+  const english = "v9.9.9 is available; update it on the Plugins page of Magpie";
+  assert.deepEqual(made.pop(), [english, "https://example.com/release", english + ". Copy this address to read the release notes in a browser:", "Release notes link copied. " + english]);
+  const texts = (lang) => ["reset_link_copied", "reset_post_copied", "link_appeal_copied", "reset_link", "reset_post_link", "link_appeal"].map((key) => vm.runInContext("I18N." + lang + "." + key, ctx));
+  assert.deepEqual(plain(texts("zh")).slice(0, 3), ["来源链接已复制", "原帖链接已复制", "申诉链接已复制"]);
+  assert.deepEqual(plain(texts("en")).slice(0, 3), ["Source link copied", "Original post link copied", "Appeal link copied"]);
+  for (const lang of ["zh", "en"]) assert.equal(new Set(texts(lang)).size, 6);
+  // Every link gives both texts, of its own purpose.
+  const calls = source.split("\n").filter((line) => /outsideLink\(\{/.test(line));
+  assert.equal(calls.length, 4);
+  for (const [text, copied] of [["link_release", "link_release_copied"], ["reset_link", "reset_link_copied"], ["reset_post_link", "reset_post_copied"], ["link_appeal", "link_appeal_copied"]]) {
+    assert.equal(calls.filter((line) => line.includes('translate("' + text + '")') && line.includes('translate("' + copied + '"')).length, 1, text);
+  }
 });
 
 // The page.css blocks outside @supports, and the declarations of a rule.
@@ -4809,7 +4894,7 @@ test("a hidden quota group leaves its card block, and an account with only hidde
     return node;
   };
   const win = [{ id: "five-hour", kind: "5h" }];
-  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "groupHidden"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "groupLimits", "accountLimited", "watchLimits", "hiddenGroups", "groupHidden"], {
     actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { ...HIDDEN, accounts: [
@@ -5611,7 +5696,7 @@ test("an agy-cli account Magpie reads only when asked shows its reading, says wh
     return node;
   };
   const gemini = (pin, windows) => ({ key: "antigravity:" + pin + ":antigravity:gemini-models", label: "Gemini", source_label: "Gemini", windows });
-  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "groupHidden"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "groupLimits", "accountLimited", "watchLimits", "hiddenGroups", "groupHidden"], {
     actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { accounts: [
@@ -5651,7 +5736,7 @@ test("an agy usage refusal with an ACP tier has one localized explanation on the
   const cards = saveNode("DIV"), toasts = [];
   const account = { name: "a", auth_index: "agy-cli/1", provider: "antigravity", title: "Antigravity", error: refresh,
     groups: [{ source_label: "Gemini", windows: [{ id: "gemini-5h" }, { id: "gemini-weekly" }] }] };
-  const ctx = context(["renderAccounts", "agyQuotaHint", "translate", "runAction"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "groupLimits", "accountLimited", "watchLimits", "translate", "runAction"], {
     status: { accounts: [account] }, actions: {}, API: "api", lang: "zh", masked: false, SENSITIVE: "sensitive",
     accountDrag: null, renderAccountSettings: () => {}, accountWeight: () => 1, hiddenGroups: () => [], groupHidden: () => false,
     $: () => cards, clear: node => { node.textContent = ""; }, maskedNodes: text => [{ textContent: text }],
@@ -5689,6 +5774,192 @@ test("an agy usage refusal with an ACP tier has one localized explanation on the
   account.error = "Magpie 上次读取这个账号的额度失败：agy reports that this account is not eligible for Antigravity.";
   ctx.renderAccounts();
   assert.equal(error().textContent, account.error);
+});
+
+// ---- Limit records of Magpie in place of a refused quota query ----
+
+const AGY_REFUSAL = "Magpie 上次读取这个账号的额度失败：agy's usage command reports that this account is not eligible for Antigravity, while agy acp names a tier for it (Google AI Pro).";
+
+// An agy-cli account whose query was refused, as the status gives it: its
+// declared groups without windows, and the error.
+function refusedAccount(notices, fields = {}) {
+  const group = (key, label, limit_notices) => ({ key: "antigravity:agy-cli/1:antigravity:" + key, label: label + "#me", source_label: label, windows: null, ...(limit_notices ? { limit_notices } : {}) });
+  return { name: "a", auth_index: "agy-cli/1", provider: "antigravity", title: "Antigravity#me", email: "me@example.com", plan: "Google AI Pro",
+    read_when_asked: true, error: AGY_REFUSAL,
+    groups: [group("gemini-models", "Gemini", notices), group("claude-and-gpt-models", "Claude / GPT")], ...fields };
+}
+
+// The cards drawn by the page's own functions, at a clock the test sets.
+function limitContext(accounts, globals = {}) {
+  const cards = saveNode("DIV"), timers = [], toasts = [], clock = { now: Date.parse("2027-02-01T12:00:00Z") };
+  class FakeDate extends Date {
+    constructor(...args) { if (args.length) super(...args); else super(clock.now); }
+    static now() { return clock.now; }
+  }
+  const element = (tag, attrs = {}, children = []) => {
+    const node = saveNode(tag.toUpperCase(), attrs);
+    if (attrs.text) node.textContent = attrs.text;
+    children.filter(Boolean).forEach(child => node.appendChild(typeof child === "string" ? { textContent: child, attrs: {}, children: [] } : child));
+    return node;
+  };
+  const ctx = context(["renderAccounts", "agyQuotaHint", "groupLimits", "accountLimited", "watchLimits", "hiddenGroups", "hiddenList", "groupHidden", "quotaRow",
+    "quotaLevel", "quotaThresholds", "windowName", "freshness", "unreadNote", "accountAlias", "translate", "runAction", "parseTime", "pad", "shifted",
+    "offsetSeconds", "zoneSet", "fmtDateTimeDay", "fmtCountdown"], {
+    Date: FakeDate, LEVEL_EPSILON: 1e-6, lang: "zh", masked: false, SENSITIVE: "account-sensitive", API: "api", actions: {},
+    status: { timezone: "Asia/Shanghai", utc_offset_seconds: 28800, config: {}, accounts }, accountDrag: null, accountsBehind: false,
+    renderAccountSettings: () => {}, accountWeight: () => 1, fmtWeight: String, fmtAgo: () => "ago", fmtDateTime: String,
+    $: () => cards, clear: node => { node.textContent = ""; }, el: element, badge: (_, text) => element("span", { text }),
+    maskedNodes: text => [element("span", { text })], providerTitle: () => "Antigravity",
+    snapshotButton: label => element("button", { "aria-label": label }),
+    setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout: id => { timers[id - 1].cleared = true; },
+    loadHistory: () => {}, toast: text => toasts.push(text), ...globals,
+  });
+  vm.runInContext(pageVar("I18N"), ctx);
+  const all = (node, cls) => [...((node.attrs?.class || "").split(" ").includes(cls) ? [node] : []), ...(node.children || []).flatMap(n => all(n, cls))];
+  const texts = cls => all(cards, cls).map(node => node.textContent);
+  return { ctx, cards, timers, toasts, clock, all: cls => all(cards, cls), texts };
+}
+
+const NEON = { model: "gemini-4-neon", until: "2027-02-03T14:48:17.123456Z" };
+
+test("a limit record stands in for a refused quota query, naming its model, estimated recovery and source", () => {
+  const accounts = [refusedAccount([NEON])], before = JSON.stringify(accounts);
+  const { ctx, all, texts } = limitContext(accounts);
+  ctx.renderAccounts();
+  assert.deepEqual(texts("quota-name"), ["gemini-4-neon"]);
+  assert.deepEqual(texts("quota-percent"), ["0%"]);
+  assert.deepEqual(texts("quota-reset"), ["预计恢复 02/03 周三 22:48"]);
+  assert.deepEqual(texts("quota-countdown"), ["2d 2h"]);
+  const bar = all("quota-bar")[0];
+  assert.equal(bar.attrs.class, "quota-bar bar-empty bar-limited");
+  assert.equal(bar.attrs["aria-valuenow"], "0");
+  assert.equal(bar.attrs["aria-label"], "Gemini#me gemini-4-neon 剩余");
+  // Neither a reading's source nor the time of one.
+  assert.deepEqual(texts("group-foot"), ["来自 Magpie 限额记录，仅限所列模型"]);
+  assert.deepEqual(texts("source"), []);
+  // The refusal stays, without saying that chat may still work.
+  assert.deepEqual(texts("error-text"), ["额度查询被拒绝"]);
+  assert.equal(all("error-text")[0].attrs.title, AGY_REFUSAL);
+  assert.equal(all("account-tools")[0].children[0].textContent, "刷新");
+  // The status stays as it was: no window the chart or totals could take.
+  assert.equal(JSON.stringify(accounts), before);
+
+  ctx.lang = "en";
+  ctx.masked = true;
+  ctx.renderAccounts();
+  assert.deepEqual(texts("quota-name"), ["gemini-4-neon"]);
+  assert.deepEqual(texts("quota-reset"), ["est. 02/03 Wed 22:48"]);
+  assert.deepEqual(texts("group-foot"), ["From Magpie's limit records, listed models only"]);
+  assert.deepEqual(texts("error-text"), ["Quota check denied."]);
+  assert.equal(all("error-text")[0].attrs.title, null);
+  assert.equal(all("quota-bar")[0].attrs["aria-label"], "Account 1 gemini-4-neon remaining");
+});
+
+test("limit records list each model once, the earliest recovery first, and leave out malformed ones", () => {
+  const long = "gemini-" + "very-long-name-".repeat(8) + "preview";
+  const { ctx, texts } = limitContext([refusedAccount([
+    { model: long, until: "2027-02-05T00:00:00Z" }, NEON, { model: "gemini-4-neon", until: "2027-02-02T00:00:00Z" },
+    { model: "gemini-4-pro", until: "2027-02-01T12:30:00Z" },
+    null, {}, { model: "", until: NEON.until }, { model: "a", until: "soon" }, { model: "b" }, { model: "c", until: 1900000000000 }, { model: 5, until: NEON.until },
+  ])]);
+  ctx.renderAccounts();
+  assert.deepEqual(texts("quota-name"), ["gemini-4-pro", "gemini-4-neon", long]);
+  assert.deepEqual(texts("quota-countdown"), ["30m", "2d 2h", "3d 12h"]);
+  assert.equal(texts("group-foot").length, 1);
+  // Two groups with records each name themselves and their source.
+  const account = refusedAccount([NEON]);
+  account.groups[1].limit_notices = [{ model: "claude-x", until: NEON.until }];
+  ctx.status.accounts = [account];
+  ctx.renderAccounts();
+  assert.deepEqual(texts("group-title"), ["Gemini", "Claude / GPT"]);
+  assert.deepEqual(texts("quota-name"), ["gemini-4-neon", "claude-x"]);
+  assert.equal(texts("group-foot").length, 2);
+  // A name too long for the card wraps.
+  const css = fs.readFileSync(path.join(__dirname, "page.css"), "utf8");
+  assert.match(css, /\.card\.account \{[^}]*overflow-wrap: anywhere;/);
+  assert.match(css, /\.quota-row-head \{[^}]*flex-wrap: wrap;/);
+});
+
+test("a limit record ends at its time without a new status, and the plain hint comes back", () => {
+  const { ctx, timers, clock, texts } = limitContext([refusedAccount([NEON, { model: "gemini-4-pro", until: "2027-02-01T12:30:00Z" }])]);
+  ctx.renderAccounts();
+  assert.equal(timers.at(-1).ms, 30 * 60000);
+  clock.now = Date.parse("2027-02-01T12:30:00Z");
+  timers.at(-1).fn();
+  assert.deepEqual(texts("quota-name"), ["gemini-4-neon"]);
+  assert.equal(timers.length, 2);
+  // A later status with another time moves the row and the timer.
+  ctx.status.accounts = [refusedAccount([{ model: "gemini-4-neon", until: "2027-03-20T00:00:00Z" }])];
+  ctx.renderAccounts();
+  assert.equal(timers[1].cleared, true);
+  assert.deepEqual(texts("quota-reset"), ["预计恢复 03/20 周六 08:00"]);
+  // setTimeout fires at once for a longer time.
+  assert.equal(timers.at(-1).ms, 2147483647);
+  clock.now = Date.parse("2027-03-20T00:00:00Z");
+  timers.at(-1).fn();
+  assert.deepEqual(texts("quota-row"), []);
+  assert.deepEqual(texts("group-foot"), []);
+  assert.deepEqual(texts("error-text"), ["额度查询被拒绝，不代表无法聊天"]);
+  assert.equal(timers.length, 3);
+});
+
+test("readings, hidden groups and other account states leave limit records out", () => {
+  const { ctx, cards, timers, texts } = limitContext([]);
+  const draw = (account, config = {}) => {
+    ctx.status = { ...ctx.status, config, accounts: [account] };
+    ctx.renderAccounts();
+  };
+  const plainHint = ["额度查询被拒绝，不代表无法聊天"];
+  // Without a record the card is as before.
+  for (const notices of [undefined, null, [], "gemini-4-neon"]) {
+    draw(refusedAccount(notices));
+    assert.deepEqual([texts("quota-row"), texts("error-text")], [[], plainHint]);
+  }
+  // A reading kept from before wins.
+  const read = refusedAccount([NEON]);
+  read.groups[0].windows = [{ id: "gemini-weekly", short: "7d", kind: "7d", remaining: 40, reset: "2027-02-03T14:48:17Z", source: "active", read_at: "2027-02-01T08:00:00Z" }];
+  draw(read);
+  assert.deepEqual([texts("quota-name"), texts("quota-percent"), texts("error-text")], [["7 天窗口"], ["40%"], plainHint]);
+  assert.deepEqual(texts("bar-limited"), []);
+  assert.deepEqual(texts("quota-reset"), ["02/03 周三 22:48"]);
+  // A hidden group: the card stays, with the plain hint.
+  draw(refusedAccount([NEON]), { hidden_groups: ["antigravity|Gemini"] });
+  assert.equal(cards.children.length, 1);
+  assert.deepEqual([texts("quota-row"), texts("error-text")], [[], plainHint]);
+  draw(refusedAccount([NEON]), { hidden_groups: ["antigravity|Claude / GPT"] });
+  assert.deepEqual(texts("quota-name"), ["gemini-4-neon"]);
+  // Not read yet, withheld, signed out, suspended, another service.
+  for (const fields of [{ usage_not_read: true }, { usage_withheld: true }, { credential_problem: "auth" },
+    { credential_problem: "suspended", credential_blocked: true }, { provider: "codex" }]) {
+    draw(refusedAccount([NEON], fields));
+    assert.deepEqual(texts("quota-row"), [], JSON.stringify(fields));
+  }
+  assert.equal(timers.filter(t => !t.cleared).length, 0);
+});
+
+test("a refresh whose card shows a limit record keeps its other errors and does not say chat may still work", async () => {
+  const busy = "Magpie 刷新额度失败：这个账号刚刷新过，请稍后再试";
+  const { ctx, toasts, all, texts } = limitContext([refusedAccount([NEON], { error: busy + "；" + AGY_REFUSAL })]);
+  const requests = [];
+  let next = null;
+  ctx.api = async (...args) => { requests.push(args.slice(0, 2)); return { ok: false, error: busy + "；" + AGY_REFUSAL, status: next }; };
+  ctx.useStatus = data => { ctx.status = data; ctx.renderAccounts(); };
+  const refresh = async () => { all("account-tools")[0].children[0].attrs.onclick(); await new Promise(setImmediate); };
+  ctx.renderAccounts();
+  assert.deepEqual(texts("error-text"), [busy + "；额度查询被拒绝"]);
+  assert.deepEqual(requests, []);
+  await refresh();
+  assert.equal(toasts.pop(), busy + "；额度查询被拒绝");
+  // The toast goes by the status that came with the result.
+  next = { ...ctx.status, accounts: [refusedAccount()] };
+  await refresh();
+  assert.equal(toasts.pop(), busy + "；额度查询被拒绝，不代表无法聊天");
+  next = { ...ctx.status, accounts: [refusedAccount([NEON], { error: "network down" })] };
+  await refresh();
+  assert.equal(toasts.pop(), busy + "；额度查询被拒绝");
+  assert.deepEqual(texts("error-text"), ["network down"]);
+  assert.deepEqual(texts("quota-name"), ["gemini-4-neon"]);
+  assert.deepEqual(requests, Array(3).fill(["POST", "api/refresh"]));
 });
 
 test("the foot of a group gives the source and who read its latest reading when", () => {
@@ -6418,7 +6689,7 @@ test("a suspended Antigravity account says on its card and in the ignition table
   const nodes = Object.fromEntries(["accounts", "refresh-all", "targets", "ignition-card", "ignition-note", "target-slots"].map((id) => [id, saveNode("DIV")]));
   const account = (pin, provider, problem) => ({ name: pin, auth_index: pin, provider, title: provider, credential_problem: problem, credential_blocked: !!problem, groups: [] });
   const target = (pin, more) => ({ key: pin + ":g", label: pin, auth_index: pin, consecutive_failures: 0, ...more });
-  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "groupHidden", "targetStatus", "renderTargets", "ignitionSlots", "ignitionSlotsText", "targetTime"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "groupLimits", "accountLimited", "watchLimits", "hiddenGroups", "groupHidden", "targetStatus", "renderTargets", "ignitionSlots", "ignitionSlotsText", "targetTime"], {
     actions: {}, accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive", rawConfig: {}, masked: false, lang: "zh",
     status: { config: { ignition: { enabled: true, start_hour: 7, end_hour: 23 } }, accounts: [
       account("agy", "antigravity", "suspended"), account("agy-auth", "antigravity", "auth"), account("agy-ok", "antigravity"), account("codex", "codex", "suspended"),

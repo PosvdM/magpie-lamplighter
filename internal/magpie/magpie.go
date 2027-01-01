@@ -13,6 +13,7 @@
 //   - RefreshQuota: POST /v1/magpie/quotas/refresh; for a Claude account
 //     Magpie may run Claude Code's /usage, defer the read, or fail to read
 //     the account.
+//   - AgyLimitNotices: limit-notices.json in the configuration directory.
 //   - Models: GET /v1/models on the gateway.
 //   - OpenModelStream and the rest: POST to the gateway with
 //     X-Magpie-Account set to the account pin.
@@ -69,9 +70,10 @@ func FromEnv() *Host {
 }
 
 var (
-	_ host.Host            = (*Host)(nil)
-	_ host.IdentityChecker = (*Host)(nil)
-	_ host.KeptRefresher   = (*Host)(nil)
+	_ host.Host              = (*Host)(nil)
+	_ host.IdentityChecker   = (*Host)(nil)
+	_ host.KeptRefresher     = (*Host)(nil)
+	_ host.LimitNoticeReader = (*Host)(nil)
 )
 
 // Log writes one line: the level and the message, without emails,
