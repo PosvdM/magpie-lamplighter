@@ -272,30 +272,6 @@ func (e *Engine) noteKeptCardOK(ctx context.Context, k host.KeptQuota) {
 	}
 }
 
-// setKeptNotRead records whether Magpie's last card of the account pin
-// says that Magpie has not read it yet (keptNotRead).
-func (e *Engine) setKeptNotRead(pin string, notRead bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if notRead {
-		e.keptNotRead[pin] = true
-	} else {
-		delete(e.keptNotRead, pin)
-	}
-}
-
-// setKeptRefused records whether Magpie's last card of the account pin says
-// that agy's usage command refuses the account (keptRefused).
-func (e *Engine) setKeptRefused(pin string, refused bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if refused {
-		e.keptRefused[pin] = true
-	} else {
-		delete(e.keptRefused, pin)
-	}
-}
-
 // repeatedClaudeCard recognizes the earlier timestamp of the same Claude
 // headers. Magpie's NoteClaudeLimits samples the clock twice: claudeReadAt
 // uses the first time, withHeardClaude the second (yetone/magpie#12090).
@@ -422,7 +398,6 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) (ta
 		e.recordPlan(ctx, cred, e.state.PlanFor(k.Pin), k.Plan, e.now())
 	}
 	e.noteKeptCard(cred, k)
-	e.setKeptNotRead(k.Pin, k.NotRead && len(k.Groups) == 0)
 	if k.NotRead && len(k.Groups) == 0 {
 		// Magpie has not read the account yet: it has no windows, and
 		// the page tells how to have it read (AccountStatus UsageNotRead).
@@ -443,9 +418,6 @@ func (e *Engine) takeKept(ctx context.Context, k host.KeptQuota, track bool) (ta
 			e.pruneKeptWindows(cred, nil, false)
 		}
 		delete(e.keptAt, k.Pin)
-		e.mu.Lock()
-		e.pollErrs[k.Pin] = keptUnreadable(k).Error()
-		e.mu.Unlock()
 		return true, nil
 	}
 	e.applyKeptQuota(ctx, cred, k, track)
@@ -1124,19 +1096,19 @@ func (e *Engine) noteKeptRefresh(pin string, ok bool) {
 }
 
 // noteKeptCard records what k, Magpie's kept card of cred, says of its last
-// attempt to read the account: for keptRefreshGap, and as the account's
-// keptTrouble while it failed.
+// attempt to read the account: for keptRefreshGap, and for the page
+// (setKeptTrouble). The error of a card that removes the windows
+// (keptDrops) replaces any other the account shows.
 func (e *Engine) noteKeptCard(cred *Cred, k host.KeptQuota) {
 	if r := e.keptRecord(cred.AuthIndex); r.Unreadable != k.Unreadable {
 		r.Unreadable = k.Unreadable
 		e.dirty = true
 	}
-	trouble := ""
+	said := keptSaid{replace: keptDrops(cred, k), notRead: k.NotRead && len(k.Groups) == 0, refused: k.UsageRefused}
 	if k.Unreadable {
-		trouble = keptUnreadable(k).Error()
+		said.trouble = keptUnreadable(k).Error()
 	}
-	e.setKeptTrouble(cred.AuthIndex, trouble)
-	e.setKeptRefused(cred.AuthIndex, k.UsageRefused)
+	e.setKeptTrouble(cred.AuthIndex, said)
 }
 
 // noteNoKeptCard records that Magpie's kept quotas, read without an error,
@@ -1147,19 +1119,41 @@ func (e *Engine) noteNoKeptCard(cred *Cred) {
 	if e.keptLocked(cred.AuthIndex) {
 		return
 	}
-	e.setKeptNotRead(cred.AuthIndex, false)
-	e.setKeptRefused(cred.AuthIndex, false)
-	e.setKeptTrouble(cred.AuthIndex, errNoKeptCard.Error())
+	e.setKeptTrouble(cred.AuthIndex, keptSaid{trouble: errNoKeptCard.Error()})
 }
 
-// setKeptTrouble sets the keptTrouble of the account pin, "" for none. The
-// account's error on the page follows it at once: a new trouble shows when
-// the account has no other error, as the account's next query would
-// return it, and an ended one clears the account's error that was it.
-func (e *Engine) setKeptTrouble(pin, trouble string) {
+// keptSaid is what Magpie's last card of an account, or the lack of one,
+// says of reading it.
+type keptSaid struct {
+	// trouble is the account's keptTrouble, "" for none.
+	trouble string
+	// replace shows trouble in place of any other error of the account.
+	replace bool
+	// notRead and refused are the account's keptNotRead and keptRefused.
+	notRead, refused bool
+}
+
+// setKeptTrouble sets the keptTrouble, keptNotRead and keptRefused of the
+// account pin to said. The account's error on the page follows at once: a
+// new trouble shows when the account has no other error, as the account's
+// next query would return it, or with replace, and an ended one clears the
+// account's error that was it. All of it is set under one lock, so that
+// Status never shows the error of one card with the marks of another, such
+// as limit notices (AddLimitNotices) beside a sign-in that is gone.
+func (e *Engine) setKeptTrouble(pin string, said keptSaid) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	old := e.keptTrouble[pin]
+	if said.notRead {
+		e.keptNotRead[pin] = true
+	} else {
+		delete(e.keptNotRead, pin)
+	}
+	if said.refused {
+		e.keptRefused[pin] = true
+	} else {
+		delete(e.keptRefused, pin)
+	}
+	old, trouble := e.keptTrouble[pin], said.trouble
 	if trouble == "" {
 		delete(e.keptTrouble, pin)
 		if old != "" && e.pollErrs[pin] == old {
@@ -1168,7 +1162,7 @@ func (e *Engine) setKeptTrouble(pin, trouble string) {
 		return
 	}
 	e.keptTrouble[pin] = trouble
-	if cur := e.pollErrs[pin]; cur == "" || cur == old {
+	if cur := e.pollErrs[pin]; said.replace || cur == "" || cur == old {
 		e.pollErrs[pin] = trouble
 	}
 }

@@ -195,3 +195,101 @@ func TestLimitNoticesChangeNothingElse(t *testing.T) {
 		t.Fatalf("notifications %+v", sent.sent)
 	}
 }
+
+// Status shows an account as one card left it, never the error of one card
+// with the marks of another: with no limit notices beside the error of a
+// card that says something else than the refusal.
+//
+// Each change waits for the engine's mutex, with a Status waiting behind
+// it. A waiter of over 1 ms that wakes to find the mutex taken again turns
+// on its starvation mode, which hands it to the waiters in their order: a
+// change made under more than one lock would let that Status in between. The
+// Status may also run before the change, which passes too: the test fails
+// only for a mixed state, whatever the scheduling.
+func TestKeptCardIsShownAsAWhole(t *testing.T) {
+	type shown struct {
+		err      string
+		notRead  bool
+		notices  bool
+		problems string
+	}
+	signedOut := host.KeptQuota{Pin: "4", Unreadable: true, Reason: "agy usage needs authentication."}
+	notRead := host.KeptQuota{Pin: "4", NotRead: true}
+	refused := refusedCard()
+	trouble := func(k host.KeptQuota) string { return keptUnreadable(k).Error() }
+	for name, c := range map[string]struct {
+		from host.KeptQuota
+		// other is the error the account shows instead of the card's.
+		other string
+		// to is the next card, nil for none.
+		to   *host.KeptQuota
+		want shown
+	}{
+		"refused, then signed out":              {from: refused, to: &signedOut, want: shown{err: trouble(signedOut)}},
+		"refused in a refresh, then signed out": {from: refused, other: "Magpie 刷新额度失败：" + trouble(refused), to: &signedOut, want: shown{err: trouble(signedOut)}},
+		"refused, then not read":                {from: refused, to: &notRead, want: shown{notRead: true}},
+		"refused, then no card":                 {from: refused, want: shown{err: errNoKeptCard.Error()}},
+		"signed out, then refused":              {from: signedOut, to: &refused, want: shown{err: trouble(refused), notices: true}},
+		"signed out in a refresh, then refused": {from: signedOut, other: "Magpie 刷新额度失败：" + trouble(signedOut), to: &refused, want: shown{err: trouble(refused), notices: true}},
+		"not read, then refused":                {from: notRead, to: &refused, want: shown{err: trouble(refused), notices: true}},
+		"not read, then no card":                {from: notRead, want: shown{err: errNoKeptCard.Error()}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, e := noticeEngine(t, &clock{t: time.Date(2027, 2, 1, 10, 0, 0, 0, shanghai)})
+			setKept(h.fakeHost, c.from)
+			e.pollKept(context.Background())
+			if c.other != "" {
+				e.mu.Lock()
+				e.pollErrs["4"] = c.other
+				e.mu.Unlock()
+			}
+			show := func(s Status) shown {
+				e.AddLimitNotices(&s)
+				a := s.Accounts[0]
+				out := shown{err: a.Error, notRead: a.UsageNotRead, problems: a.CredentialProblem}
+				for _, g := range a.Groups {
+					out.notices = out.notices || len(g.LimitNotices) > 0
+				}
+				return out
+			}
+			before := show(e.Status())
+
+			e.mu.Lock()
+			cred := e.creds["4"]
+			changed, seen := make(chan struct{}), make(chan Status, 1)
+			go func() {
+				defer close(changed)
+				if c.to == nil {
+					e.noteNoKeptCard(cred)
+				} else {
+					e.noteKeptCard(cred, *c.to)
+				}
+			}()
+			time.Sleep(10 * time.Millisecond)
+			go func() { seen <- e.Status() }()
+			time.Sleep(10 * time.Millisecond)
+			e.mu.Unlock()
+			e.mu.Lock() // The change wakes to a taken mutex.
+			time.Sleep(10 * time.Millisecond)
+			e.mu.Unlock()
+			<-changed
+			between, after := show(<-seen), show(e.Status())
+			if after != c.want {
+				t.Fatalf("after the change %+v, want %+v", after, c.want)
+			}
+			if between != before && between != after {
+				t.Fatalf("a mixed state %+v, between %+v and %+v", between, before, after)
+			}
+
+			// The whole card leaves the same.
+			setKept(h.fakeHost)
+			if c.to != nil {
+				setKept(h.fakeHost, *c.to)
+			}
+			e.pollKept(context.Background())
+			if got := show(e.Status()); got != c.want {
+				t.Fatalf("after the next reading %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
