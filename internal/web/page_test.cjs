@@ -355,7 +355,7 @@ test("account cards put the plan by the identity and keep footer actions out of 
     children.filter(Boolean).forEach(child => node.appendChild(child));
     return node;
   };
-  const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "groupHidden"], {
     actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { accounts: [
@@ -421,7 +421,7 @@ test("cards leave out hidden groups and groups without windows", () => {
   };
   const win = [{ id: "five-hour", kind: "5h" }];
   const retired = { key: "antigravity:1:old", label: "", source_label: "", windows: null };
-  const ctx = context(["renderAccounts", "hiddenGroups", "hiddenList", "groupHidden"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "hiddenList", "groupHidden"], {
     actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { config: { hidden_groups: ["antigravity|Claude / GPT"] }, accounts: [
@@ -463,7 +463,7 @@ test("an account whose usage Magpie withholds says so on its card, keeps its pla
     children.filter(Boolean).forEach(child => node.appendChild(child));
     return node;
   };
-  const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "groupHidden"], {
     actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { accounts: [
@@ -4684,7 +4684,7 @@ test("a hidden quota group leaves its card block, and an account with only hidde
     return node;
   };
   const win = [{ id: "five-hour", kind: "5h" }];
-  const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "groupHidden"], {
     actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { ...HIDDEN, accounts: [
@@ -5486,7 +5486,7 @@ test("an agy-cli account Magpie reads only when asked shows its reading, says wh
     return node;
   };
   const gemini = (pin, windows) => ({ key: "antigravity:" + pin + ":antigravity:gemini-models", label: "Gemini", source_label: "Gemini", windows });
-  const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "groupHidden"], {
     actions: {},
     accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive",
     status: { accounts: [
@@ -5517,6 +5517,53 @@ test("an agy-cli account Magpie reads only when asked shows its reading, says wh
   }
   // Refreshing all accounts does not read them, and its title says so.
   assert.equal(refreshAll.title, "refresh_all_asked");
+});
+
+test("an agy usage refusal with an ACP tier has one localized explanation on the card and on refresh", async () => {
+  const reason = "agy's usage command reports that this account is not eligible for Antigravity, while agy acp names a tier for it (Google AI Pro).";
+  const previous = "Magpie 上次读取这个账号的额度失败：" + reason.slice(0, 120) + "…";
+  const refresh = "Magpie 这次没有读到新额度：" + ("读取失败：" + reason).slice(0, 120) + "；" + previous;
+  const cards = saveNode("DIV"), toasts = [];
+  const account = { name: "a", auth_index: "agy-cli/1", provider: "antigravity", title: "Antigravity", error: refresh,
+    groups: [{ source_label: "Gemini", windows: [{ id: "gemini-5h" }, { id: "gemini-weekly" }] }] };
+  const ctx = context(["renderAccounts", "agyQuotaHint", "translate", "runAction"], {
+    status: { accounts: [account] }, actions: {}, API: "api", lang: "zh", masked: false, SENSITIVE: "sensitive",
+    accountDrag: null, renderAccountSettings: () => {}, accountWeight: () => 1, hiddenGroups: () => [], groupHidden: () => false,
+    $: () => cards, clear: node => { node.textContent = ""; }, maskedNodes: text => [{ textContent: text }],
+    el: (tag, attrs = {}, children = []) => {
+      const node = saveNode(tag, attrs);
+      node.textContent = attrs.text || "";
+      children.filter(Boolean).forEach(child => node.appendChild(child));
+      return node;
+    },
+    quotaRow: (_, w) => ({ textContent: w.id }), freshness: () => null, snapshotButton: () => null,
+    api: async () => ({ ok: false, error: refresh }), loadHistory: () => {}, toast: text => toasts.push(text),
+  });
+  vm.runInContext(pageVar("I18N"), ctx);
+  const error = () => cards.children[0].children.find(node => node.attrs.class === "error-text");
+  const hint = "额度查询被拒绝，不代表无法聊天";
+  ctx.renderAccounts();
+  assert.equal(error().textContent, hint);
+  assert.equal(error().attrs.title, refresh);
+  assert.match(cards.textContent, /gemini-5hgemini-weekly/);
+  ctx.actions["refresh:agy-cli/1"].button.attrs.onclick();
+  await new Promise(setImmediate);
+  assert.deepEqual(toasts, [hint]);
+
+  ctx.masked = true;
+  ctx.lang = "en";
+  account.error = previous;
+  account.groups = [];
+  ctx.renderAccounts();
+  assert.equal(error().textContent, "Quota check denied. Chat may still work.");
+  assert.equal(error().attrs.title, null);
+  assert.doesNotMatch(cards.textContent, /gemini-|agy's/);
+  account.error = "Magpie 刷新额度失败：这个账号刚刷新过，请稍后再试；" + previous;
+  ctx.renderAccounts();
+  assert.match(error().textContent, /请稍后再试；Quota check denied/);
+  account.error = "Magpie 上次读取这个账号的额度失败：agy reports that this account is not eligible for Antigravity.";
+  ctx.renderAccounts();
+  assert.equal(error().textContent, account.error);
 });
 
 test("the foot of a group gives the source and who read its latest reading when", () => {
@@ -6246,7 +6293,7 @@ test("a suspended Antigravity account says on its card and in the ignition table
   const nodes = Object.fromEntries(["accounts", "refresh-all", "targets", "ignition-card", "ignition-note", "target-slots"].map((id) => [id, saveNode("DIV")]));
   const account = (pin, provider, problem) => ({ name: pin, auth_index: pin, provider, title: provider, credential_problem: problem, credential_blocked: !!problem, groups: [] });
   const target = (pin, more) => ({ key: pin + ":g", label: pin, auth_index: pin, consecutive_failures: 0, ...more });
-  const ctx = context(["renderAccounts", "hiddenGroups", "groupHidden", "targetStatus", "renderTargets", "ignitionSlots", "ignitionSlotsText", "targetTime"], {
+  const ctx = context(["renderAccounts", "agyQuotaHint", "hiddenGroups", "groupHidden", "targetStatus", "renderTargets", "ignitionSlots", "ignitionSlotsText", "targetTime"], {
     actions: {}, accountDrag: null, accountsBehind: false, SENSITIVE: "account-sensitive", rawConfig: {}, masked: false, lang: "zh",
     status: { config: { ignition: { enabled: true, start_hour: 7, end_hour: 23 } }, accounts: [
       account("agy", "antigravity", "suspended"), account("agy-auth", "antigravity", "auth"), account("agy-ok", "antigravity"), account("codex", "codex", "suspended"),
