@@ -2,7 +2,7 @@
 
 本文写给第三方 Harness（运行 Agent 的程序）的插件作者，说明如何把 Lamplighter 的五个工具做成 Harness 的原生工具，以及如何把额度通知送进会话。Harness 已支持 MCP、只需要查询额度时，直接[配置 MCP 服务器](../README.md#mcp)即可，不需要写插件。
 
-服务端的完整行为见架构文档的[协议与鉴权](./architecture.md#协议与鉴权)、[工具数据](./architecture.md#工具数据)和[通知收件箱](./architecture.md#通知收件箱)，本文只写接入时要处理的部分。`get_notifications` 需要 Lamplighter 0.11.0 或更高版本，更早的版本对它返回 JSON-RPC 错误 `-32602`。
+服务端的完整行为见架构文档的[协议与鉴权](./architecture.md#协议与鉴权)、[工具数据](./architecture.md#工具数据)和[通知收件箱](./architecture.md#通知收件箱)，本文只写接入时要处理的部分。`get_notifications` 需要 Lamplighter 0.11.0 或更高版本，更早的版本对它返回 JSON-RPC 错误 `-32602`；通知中的 `recovery_estimate` 需要 0.12.0 或更高版本。
 
 ## 连接
 
@@ -125,13 +125,13 @@ Antigravity 账号只能逐个刷新，`account` 必须只匹配一个账号，�
 - `list_quotas`、`get_quota_history`、`get_quota_events` 和 `get_notifications` 只读。
 - `refresh_quotas` 会用用户的账号发出请求，按有副作用的工具处理，遵守 Harness 的确认规则。对 Antigravity 账号频繁刷新可能带来账号风险，见 [README](../README.md#刷新额度)。
 
-只向获准使用这个连接的会话提供工具。子代理能用哪些工具，按 Harness 的工具授权和继承规则决定，建议只授予任务需要的工具。例如在 Pi Roam 中，派出子代理时没有指定 `tools`，它会继承主代理的查询和刷新工具，所以派工时应按需收窄；子代理只在用户要求时才刷新，不能订阅通知。MCP 密钥不区分只读和刷新，插件仍须自己执行会话的权限限制。
+只向获准使用这个连接的会话提供工具。子代理能用哪些工具，按 Harness 的工具授权和继承规则决定，建议只授予任务需要的工具。例如在 Pi Roam 中，派出子代理时没有指定 `tools`，它会继承主代理的查询和刷新工具，所以派工时应按需收窄；子代理只在用户要求时才刷新，通知也不直接发给子代理。MCP 密钥不区分只读和刷新，插件仍须自己执行会话的权限限制。
 
 收到通知不等于用户允许刷新额度、切换模型或重新发送请求。插件不要在收到通知后自动做这些事。
 
 ## 最小示例
 
-以下 TypeScript 只用 Node.js 自带的功能，没有 npm 依赖，在 Node.js 26.15.1 和 Lamplighter 0.11.0 上验证。它只适用于 Lamplighter 的 `/mcp`，没有处理 SSE、会话和 OAuth，不能当作通用 MCP 客户端。
+以下 TypeScript 只用 Node.js 自带的功能，没有 npm 依赖，在 Node.js 26.15.1 和 Lamplighter 0.12.0 上验证。它只适用于 Lamplighter 的 `/mcp`，没有处理 SSE、会话和 OAuth，不能当作通用 MCP 客户端。
 
 首次调用先握手，同时发起的调用共用一次握手，最多等待 15 秒，之后才开始计算工具调用的超时。调用开始时已经取消的，直接返回，不握手。握手期间取消其中一个调用不会中断握手，这个调用要等握手结束才返回，不会再发出工具请求。
 
@@ -268,7 +268,7 @@ Lamplighter 不主动推送，插件定时调用 `get_notifications`，再用 Ha
 
 ### 游标
 
-- **开始订阅**：用 `after: "latest"` 取得当前末尾的游标，不回放订阅前的通知。
+- **开始接收**：用 `after: "latest"` 取得当前末尾的游标，不回放此前的通知。
 - **继续读取**：把上次的 `cursor` 原样传给 `after`。`has_more` 为 `true` 时立即读下一页，否则等到下次检查。
 - **订阅与手动查询分开**：模型手动调用 `get_notifications` 时，不使用也不更新订阅的游标，否则订阅会漏掉通知。多个会话订阅同一连接时可以共用一个读取循环，但各自保存待投递的通知。
 
@@ -279,6 +279,7 @@ Lamplighter 不主动推送，插件定时调用 `get_notifications`，再用 Ha
   "enabled": true,
   "notifications": [
     {"id": "eb99fb97d63096c61d1fb66f", "time": "2026-12-01T06:10:00Z", "type": "critical", "scope": "total", "provider": "codex", "group": "GPT", "window": "five-hour", "remaining_percent": 8},
+    {"id": "5b0c1e7f2a9d4c3388e6a1f0", "time": "2026-12-01T06:10:00Z", "type": "exhausted", "scope": "total", "provider": "claude", "group": "Claude", "window": "five-hour", "remaining_percent": 0, "recovery_estimate": {"steps": [{"at": "2026-12-01T17:00:00+08:00", "remaining_percent": 50}, {"at": "2026-12-02T09:00:00+08:00", "remaining_percent": 100}], "incomplete": false, "other_windows": [{"window": "7d", "remaining_percent": 42}]}},
     {"id": "36868c48d9f7208342aad805", "time": "2026-12-01T06:10:00Z", "type": "reset_completed", "scope": "global", "provider": "codex", "reset_at": "2026-12-01T05:30:00Z", "source": "codex_reset", "models": ["all_models"], "confidence": 90}
   ],
   "cursor": "OGU4YmM1YzlmYzI4ZjkzNi4y",
@@ -286,6 +287,17 @@ Lamplighter 不主动推送，插件定时调用 `get_notifications`，再用 Ha
   "gap": false
 }
 ```
+
+### 预计恢复
+
+`exhausted` 通知的 `recovery_estimate` 说明额度预计何时恢复，字段和算法见架构文档的[耗尽后的预计恢复](./architecture.md#耗尽后的预计恢复)。显示或写进消息时：
+
+- **写明是估算**：它假设期间没有新用量，不表示额度已经恢复。实际恢复看 `recovery` 通知或 `list_quotas`。
+- **分阶段列出**：`remaining_percent` 是到那时累计可用的百分比。合计的第一个阶段通常只恢复一部分，不要写成全部恢复。
+- **同时给出时间和等待时长**：`at` 带 Lamplighter 时区的偏移，跨天时写出日期。等待时长从通知的 `time` 算起并注明，重新投递时文字才不会变化。
+- **标明不完整**：`incomplete` 为 `true` 时写明只是已知的部分；`steps` 为空时写“恢复时间未知”，不要改用 `reset_at`，那时额度可能仍受其他窗口限制。
+- **限制长度**：阶段多时先列最早的几个，并写明还有更多。最多有 20 个阶段。
+- **兼容旧通知**：这一项可能不存在，例如来自 0.11.0 的通知，这时照常显示其他字段。
 
 ### 中断和重复
 
@@ -315,7 +327,7 @@ Harness 接下消息后、插件记下结果前退出时，重启后会再投递
 
 ### 检查间隔
 
-没有会话订阅时不检查。有订阅时建议每 30 秒一次，失败后逐次加倍，最长 5 分钟。Lamplighter 每 60 秒读一次 Magpie 记下的读数，缩短检查间隔不能让它提前刷新读数。不要用轮询 `list_quotas` 代替通知，也不要为了得到通知而定时刷新。
+没有会话需要接收时不检查。需要时建议每 30 秒一次，失败后逐次加倍，最长 5 分钟。Lamplighter 每 60 秒读一次 Magpie 记下的读数，缩短检查间隔不能让它提前刷新读数。不要用轮询 `list_quotas` 代替通知，也不要为了得到通知而定时刷新。
 
 取消订阅、停用插件、删除连接、归档会话或撤销权限时，中止进行中的请求并丢弃待投递的通知。投递前再检查一次订阅是否仍然有效。恢复后用 `after: "latest"` 重新开始。
 
@@ -330,7 +342,10 @@ Harness 接下消息后、插件记下结果前退出时，重启后会再投递
 | Harness 不能从外部唤醒会话 | 在界面上提示，用户下次发消息时附上 |
 
 - 每次唤醒都消耗模型额度，把同时到达的通知合并成一条消息。数量多时限制一次投递的条数。
-- 只让主会话订阅。由用户或主会话开启，不自动订阅。
+- 只投递给主会话，由用户决定是否开启，默认关闭。可以逐个会话订阅，也可以设一个总开关，只投递给正在工作的会话。采用后一种方式时：
+  - 空闲、停止或归档的会话不投递，也不因通知开始新的工作。没有会话在工作时停止检查。
+  - 会话开始工作时用 `after: "latest"` 取得新游标，只接收此后的通知。工作结束后丢弃待投递的通知，不留到下一项工作。
+  - 投递前再次确认会话仍在同一项工作中。无法确认时不投递：漏掉的通知可以用 `list_quotas` 补查，误唤醒则会消耗模型额度。
 - 通知中的账号标识等文字按不可信数据处理：只取已知字段，检查类型和长度，用固定句式写成消息，并注明来自插件而不是用户。忽略不认识的 `type`。
 - 一条通知只说明一个窗口。`scope` 为 `total` 时是多个账号的加权合计，为 `account` 时是单个账号。
 - `reset_scheduled` 和 `reset_completed` 是第三方网站的预告和报告，不是对用户账号的实测。消息中要写明这一点，不能据此告诉模型额度已经恢复。账号的实测结果看 `recovery` 通知或 `list_quotas`。
@@ -411,7 +426,9 @@ export async function watch(call: Call, host: Host, signal: AbortSignal): Promis
 
 ## 参考实现
 
-[pi-roam-lamplighter](https://github.com/PosvdM/pi-roam-lamplighter) 是 Pi Roam 的插件。五个工具都注册为 Pi Roam 的原生工具，与通知订阅共用同一份地址和密钥，不依赖 Pi Roam 中配置的 MCP 服务器。工具名和参数与 Lamplighter 相同，另加可选的 `connection` 选择连接。手动调用工具不需要先订阅，也不影响订阅的游标；订阅只能在主会话中开启。
+[pi-roam-lamplighter](https://github.com/PosvdM/pi-roam-lamplighter) 是 Pi Roam 的插件。五个工具都注册为 Pi Roam 的原生工具，与通知共用同一份地址和密钥，不依赖 Pi Roam 中配置的 MCP 服务器。工具名和参数与 Lamplighter 相同，另加可选的 `connection` 选择连接。手动调用工具不影响自动接收的进度。
+
+0.2.0 或更高版本在工作时自动接收通知：为连接开启一次自动接收（默认关闭）后，新通知送到正在工作、并且有权使用这个连接的主会话，包括等待子代理完成工作的主会话，不需要在会话中订阅。空闲的会话不会被通知唤醒。0.1.0 需要在每个主会话中开启订阅，仍可以读取 Lamplighter 0.12.0 的通知。
 
 ## 检查
 
@@ -424,4 +441,5 @@ export async function watch(call: Call, host: Host, signal: AbortSignal): Promis
 - 首次订阅不回放旧通知；超过 100 条时按顺序读完；读到一半断线或重启后不漏、不重复。
 - 关闭 MCP 通知再开启、出现 `gap`（包括之后的几页中途断线）、取消订阅后的行为符合上文。
 - 手动调用 `get_notifications` 后，订阅照常收到同一条通知。
+- `recovery_estimate` 缺失、`steps` 为空、`incomplete` 为 `true` 和有多个阶段时，文字都没有把估算写成已经恢复。
 - 收到通知后没有自动调用 `refresh_quotas`。

@@ -122,6 +122,12 @@ Under **Channel scopes and types**, each channel selects:
 
 By default, Bark and the webhook take every type per account. MCP takes only the critical, exhausted and recovery notifications of totals, and completed resets of the sites. The thresholds and the settings for recovery notices, reset reminders and site forwarding apply to every channel; a channel only selects from what they allow.
 
+### Expected recovery
+
+A notification of an exhausted quota tells when it is expected back, how long that is from now and the percentage available by then. With two accounts of equal weight that reset one after the other, the total first recovers to 50%, then to 100%. When the 5-hour and the 7-day quota are both used up, the later reset counts.
+
+This is an estimate from the known reset times, without new use in the meantime; it does not mean that the quota is back. When the recovery of an account is not known, the notification says so and lists only the known part.
+
 ### Notifications of totals
 
 - With 0% and 80% left in two accounts of equal weight, the total is 40% and not exhausted. The total is reported as exhausted only once every account is used up. Weights default to the plan's and can be changed with [`account_weights`](./docs/configuration.md#配置项) (Chinese).
@@ -233,7 +239,7 @@ Enable MCP notifications first; see [Notifications](#notifications). Reading the
 
 Without `after`, the newest page is returned; `since` reads from a time on and cannot be combined with `after`. Reading removes nothing, and clients do not affect each other. At most 1000 notifications are kept, for 30 days; turning MCP notifications off deletes them. `gap: true` means that some notifications are no longer kept; use `list_quotas` for the current quota. All fields are in [通知收件箱](./docs/architecture.md#通知收件箱) (Chinese).
 
-In [Pi Roam](#pi-roam-and-other-harnesses), a plugin can read the notifications at intervals for you and deliver them to the sessions that have receiving turned on. Other clients have to call `get_notifications` at intervals themselves.
+In [Pi Roam](#pi-roam-and-other-harnesses), a plugin can read the notifications at intervals for you and deliver them to the main sessions that are working. Other clients have to call `get_notifications` at intervals themselves.
 
 ### Refreshing the quota
 
@@ -247,7 +253,7 @@ The 10-minute limits are shared with **Refresh** on the page. Magpie reads the A
 
 ### Pi Roam and other harnesses
 
-For Pi Roam there is a separate plugin, [pi-roam-lamplighter](https://github.com/PosvdM/pi-roam-lamplighter) (Chinese). It provides the five tools above as native Pi Roam tools and can deliver the notifications to the sessions that have receiving turned on. Both use the same address and MCP key, with no MCP server to configure in Pi Roam. The plugin connects only to Lamplighter's own `/mcp`, not to Magpie's plugin tools, so [turn on the MCP endpoint](#public-access) first.
+For Pi Roam there is a separate plugin, [pi-roam-lamplighter](https://github.com/PosvdM/pi-roam-lamplighter) (Chinese). It provides the five tools above as native Pi Roam tools. From version 0.2.0 on, automatic receiving can be turned on for each connection (off by default): it delivers new notifications to the main sessions that are working, without a subscription in each session and without waking idle ones. The tools and the notifications use the same address and MCP key, with no MCP server to configure in Pi Roam. The plugin connects only to Lamplighter's own `/mcp`, not to Magpie's plugin tools, so [turn on the MCP endpoint](#public-access) first.
 
 To write a plugin for another harness, see [Harness 插件接入](./docs/harness-plugins.md) (Chinese), with example code for calling the tools and receiving notifications.
 

@@ -120,6 +120,12 @@ Magpie 自带的预热（内置插件“预热与签到”）也会在窗口重�
 
 Bark 和 Webhook 默认接收单账号的全部类型。MCP 默认只接收合计的告急、耗尽和恢复，以及站点的重置完成。提醒阈值、恢复通知、重置前提醒和站点转发的开关对所有渠道生效，这里只在它们的基础上选择。
 
+### 预计恢复
+
+耗尽通知附带预计恢复的时间、等待时长和届时可用的百分比。例如两个权重相同的账号先后重置，合计先恢复到 50%，再到 100%。5 小时和 7 天额度同时用完时，按较晚的重置时间计算。
+
+这是按已知重置时间、期间没有新用量得出的估算，不表示额度已经恢复。有账号的恢复时间未知时，通知会注明，只列出已知的部分。
+
 ### 合计通知
 
 - 两个权重相同的账号分别剩余 0% 和 80% 时，合计为 40%，不算耗尽。全部账号都用完时才发送合计耗尽。权重默认取自套餐，可以用 [`account_weights`](./docs/configuration.md#配置项) 修改。
@@ -231,7 +237,7 @@ Codex CLI（密钥放在环境变量 `LAMPLIGHTER_MCP_KEY` 中）：`codex mcp a
 
 不带 `after` 时返回最近一页；`since` 按时间读取，不能与 `after` 同时使用。读取不会删除通知，多个客户端互不影响。最多保留 1000 条、30 天；关闭 MCP 通知时清空。返回 `gap: true` 表示有通知已不再保留，当前额度请用 `list_quotas` 查询。全部字段见[通知收件箱](./docs/architecture.md#通知收件箱)。
 
-在 [Pi Roam](#pi-roam-和其他-harness) 中，可以由插件代为定时读取，并把通知送到开启了接收的会话。其他客户端需要自己定时读取。
+在 [Pi Roam](#pi-roam-和其他-harness) 中，可以由插件代为定时读取，并把通知送到正在工作的主会话。其他客户端需要自己定时读取。
 
 ### 刷新额度
 
@@ -245,7 +251,7 @@ Codex CLI（密钥放在环境变量 `LAMPLIGHTER_MCP_KEY` 中）：`codex mcp a
 
 ### Pi Roam 和其他 Harness
 
-在 Pi Roam 中，可以用独立插件 [pi-roam-lamplighter](https://github.com/PosvdM/pi-roam-lamplighter)。它把上面的五个工具作为 Pi Roam 的原生工具提供，也可以把通知送到开启了接收的会话。两者共用一份地址和 MCP 密钥，不需要在 Pi Roam 中另外配置 MCP 服务器。插件只连接 Lamplighter 自己的 `/mcp`，不使用 Magpie 的插件 tool，所以需要先[开启 MCP 接口](#对外访问)。
+在 Pi Roam 中，可以用独立插件 [pi-roam-lamplighter](https://github.com/PosvdM/pi-roam-lamplighter)。它把上面的五个工具作为 Pi Roam 的原生工具提供。0.2.0 或更高版本可以为每个连接开启自动接收（默认关闭），把新通知送到正在工作的主会话，不需要逐个会话订阅，也不唤醒空闲的会话。工具和通知共用一份地址和 MCP 密钥，不需要在 Pi Roam 中另外配置 MCP 服务器。插件只连接 Lamplighter 自己的 `/mcp`，不使用 Magpie 的插件 tool，所以需要先[开启 MCP 接口](#对外访问)。
 
 为其他 Harness 编写插件时，见 [Harness 插件接入](./docs/harness-plugins.md)，其中有工具调用和接收通知的示例代码。
 
