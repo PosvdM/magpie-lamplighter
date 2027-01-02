@@ -213,6 +213,7 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 				// The same notification, such as of a total that left the
 				// critical threshold before this rise.
 				p.Delivery = was.Delivery
+				p.Back = was.Back
 			}
 		}
 		old.PendingRecovery = p
@@ -253,10 +254,22 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 		}
 	}
 
-	if wait := time.Unix(old.RetryAt, 0).Sub(now); old.RetryAt != 0 && wait > 0 && wait <= totalRetryGap && !t.Hidden {
-		return false
+	wait := time.Unix(old.RetryAt, 0).Sub(now)
+	waiting := wait > 0 && wait <= totalRetryGap && !t.Hidden
+	if t.Pool != nil && t.Pool.waitForAccount && t.Pool.State.Pair != nil {
+		if t.Pool.State.Pair.Total == t.WindowID || t.Pool.returns(t.WindowID) || old.PendingRecovery != nil && old.PendingRecovery.Back {
+			return false
+		}
 	}
-	old.RetryAt = 0
+	if waiting {
+		// Earlier failures (including reminders) must not delay a new
+		// recovery until after the pool has already announced it.
+		if !t.Pool.returns(t.WindowID) || old.PendingRecovery == nil || old.PendingRecovery.At != now.Unix() {
+			return false
+		}
+	} else {
+		old.RetryAt = 0
+	}
 	// deliver sends msg, of whose earlier tries progress is done, and
 	// reports whether nothing of it is left to deliver.
 	deliver := func(msg Message, progress store.Delivery) (store.Delivery, bool) {
@@ -270,8 +283,15 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 		if msg.Kind == KindRecovery && old.PendingRecovery.At == now.Unix() {
 			msg.rising = rising
 		}
-		if t.Pool != nil && !t.Pool.attach(&msg, t) {
+		if t.Pool != nil && !t.Pool.attach(&msg, t, progress, now) {
 			return progress, true
+		}
+		if t.Pool != nil && t.Pool.waitForAccount && t.Pool.covers(msg) {
+			return progress, false
+		}
+		if msg.Kind == KindRecovery && t.Pool != nil && t.Pool.State.Available > 0 {
+			msg.back = msg.back || old.PendingRecovery.Back
+			old.PendingRecovery.Back = msg.back
 		}
 		tried = tried || !t.Hidden
 		out := a.deliver(ctx, Group{Hidden: t.Hidden}, msg, []store.Delivery{progress})
@@ -281,7 +301,7 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 		return out.Progress[0], out.Done[0]
 	}
 
-	if severityRank[current] > severityRank[old.NotifiedSeverity] {
+	if !waiting && severityRank[current] > severityRank[old.NotifiedSeverity] {
 		progress, done := deliver(a.totalChangeMessage(t, current, remaining, now), a.totalProgress(old, current))
 		if done {
 			old.NotifiedSeverity, old.NotifiedRemaining = current, remaining
@@ -312,6 +332,9 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 				old.PendingRecovery = nil
 			}
 		}
+	}
+	if waiting {
+		return tried
 	}
 	// Reminders of which different halves are done go apart: one that came
 	// due since the last try does not repeat the others.

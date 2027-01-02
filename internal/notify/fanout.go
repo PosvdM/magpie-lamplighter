@@ -160,8 +160,9 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 				if part.Group != "" && (part.Kind == KindRecovery || slices.ContainsFunc(part.Items, func(i Item) bool {
 					return i.Type == SeverityExhausted || i.Type == KindReminder && i.RemainingPercent != nil && *i.RemainingPercent <= ExhaustedRemaining
 				})) {
-					deferred = &heldBark{msg: part, channel: channel, matched: -1}
+					deferred = &heldBark{msg: part, channel: channel}
 					waiting = keep
+					merge(tried, keep)
 					continue
 				}
 				part = f.Batch.prepare(ctx, &channel, part)
@@ -174,8 +175,7 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 		}
 	}
 	if len(pushes) == 1 {
-		_, shared := pushes[0].channel.Sender.(*barkDispatch)
-		out.folded = shared && inboxErr == nil && msg.Items[0].Type != SeverityExhausted
+		out.folded = pushes[0].msg.folded && inboxErr == nil
 	}
 	var wg sync.WaitGroup
 	for _, p := range pushes {
@@ -197,20 +197,13 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 
 	pushed := make([]bool, n)
 	for _, p := range pushes {
-		if h := p.msg.merged; h != nil && p.err == nil {
-			h.pushed[h.matched] = true
-		}
 		if p.err == nil {
 			merge(pushed, p.keep)
 		}
 	}
 	for _, p := range pushes {
-		if h := p.msg.merged; h != nil {
-			state := &p.msg.pool.State
-			state.Pair = nil
-			if !h.pushed[h.matched] && !pushed[0] {
-				state.Pair = &store.BarkMatch{Group: h.msg.Group, Window: h.msg.Items[h.matched].Window, Total: p.msg.Items[0].Window, RetryAt: f.Batch.Now().Add(totalRetryGap).Unix()}
-			}
+		if m := p.msg.merged; m != nil {
+			m.record(p.msg.pool, p.msg.Items[0].Window, p.err == nil, pushed[0], f.Batch.Now().Add(totalRetryGap))
 		}
 	}
 	var errs []string
@@ -248,13 +241,16 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 
 	for i := range out.Done {
 		out.Done[i] = !failed[i]
+		if quota && f.Batch != nil && out.Progress[i].Pushed && f.Batch.pending(msg, msg.Items[i], inboxFailed[i]) {
+			out.Done[i] = false
+		}
 		out.Progress[i].Pushed = out.Progress[i].Pushed || pushed[i]
 	}
 	if deferred != nil {
 		for i, keep := range waiting {
 			if keep {
-				deferred.inboxFailed = append(deferred.inboxFailed, inboxFailed[i])
-				deferred.pushed = append(deferred.pushed, pushed[i])
+				item := deferred.msg.Items[len(deferred.items)]
+				deferred.items = append(deferred.items, &heldItem{Item: item, inboxFailed: inboxFailed[i], pushed: pushed[i]})
 				out.Done[i] = false
 			}
 		}
@@ -271,6 +267,16 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 		return &msg
 	}
 	out.Sent, out.Failed = part(pushed), part(failed)
+	if len(pushes) == 1 && inboxErr == nil {
+		if d, ok := pushes[0].channel.Sender.(*barkDispatch); ok {
+			if out.Sent != nil {
+				out.Sent = &d.msg
+			}
+			if out.Failed != nil {
+				out.Failed = &d.msg
+			}
+		}
+	}
 	switch {
 	case out.Failed != nil:
 		out.Err = errors.New(strings.Join(errs, "；"))

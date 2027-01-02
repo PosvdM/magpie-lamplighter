@@ -22,6 +22,7 @@ import (
 // flowAccount is a Claude account of the fake Magpie of flowRig.
 type flowAccount struct {
 	user             string
+	fable            *float64
 	five, week       float64 // remaining percentages
 	reset, weekReset time.Time
 	failed           bool // Magpie has no reading and gives an error
@@ -45,6 +46,7 @@ type flowRig struct {
 	accounts     []*flowAccount
 	barkDown     bool
 	barkAttempts int
+	listDown     bool
 	pushed       []string // the titles and bodies Bark accepted
 	records      string   // the records of both reset sites
 
@@ -96,6 +98,10 @@ func (r *flowRig) serve(w http.ResponseWriter, req *http.Request) {
 		io.WriteString(w, `{"ok":true,"data":{"items":[`+r.records+`]}}`)
 		return
 	case req.Method == http.MethodGet && req.URL.Path == "/v1/magpie/accounts":
+		if r.listDown {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
 		for i, a := range r.accounts {
 			if !a.gone {
 				id := strconv.Itoa(i + 1)
@@ -116,6 +122,9 @@ func (r *flowRig) serve(w http.ResponseWriter, req *http.Request) {
 				windows := []any{
 					map[string]any{"name": "5 hours", "used": 100 - a.five, "resetsAt": a.reset.UTC().Format(time.RFC3339)},
 					map[string]any{"name": "7 days", "used": 100 - a.week, "resetsAt": week.UTC().Format(time.RFC3339)},
+				}
+				if a.fable != nil {
+					windows = append(windows, map[string]any{"name": "7 days · Fable", "used": 100 - *a.fable, "resetsAt": week.UTC().Format(time.RFC3339)})
 				}
 				if a.noFive {
 					windows = windows[1:]

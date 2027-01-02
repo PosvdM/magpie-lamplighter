@@ -25,6 +25,7 @@ type BarkAvailability struct {
 	Steps            []BarkStep
 	Incomplete       bool
 	AllDown, Back    bool
+	Unconfirmed      bool
 	Account, Window  string
 }
 
@@ -263,6 +264,9 @@ func (s BarkSummary) count() string {
 	a := s.Availability
 	if a == nil || a.Total <= 0 || a.Available < 0 || a.Available > a.Total {
 		return ""
+	}
+	if a.Unconfirmed {
+		return fmt.Sprintf(s.text("已确认可用账号 %d/%d", "Confirmed available accounts: %d/%d"), a.Available, a.Total)
 	}
 	return fmt.Sprintf(s.text("当前可用账号 %d/%d", "Available accounts: %d/%d"), a.Available, a.Total)
 }

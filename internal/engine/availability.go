@@ -17,6 +17,7 @@ import (
 func (e *Engine) poolsLocked(cfg config.Config, totals map[string]*quotaTotal, now time.Time) (map[string]*notify.Pool, map[string]*store.AvailabilityState) {
 	pools := map[string]*notify.Pool{}
 	held := map[string]bool{}
+	missing := map[string]bool{}
 	hidden := map[string]bool{}
 	for _, t := range totals {
 		if cfg.GroupHidden(t.provider, t.label) {
@@ -26,7 +27,7 @@ func (e *Engine) poolsLocked(cfg config.Config, totals map[string]*quotaTotal, n
 			continue
 		}
 		for raw := range t.rawKeys {
-			held[raw] = held[raw] || t.missing || t.stale
+			missing[raw] = missing[raw] || t.missing
 		}
 		for _, m := range t.members {
 			g := e.groups[m.Key]
@@ -48,7 +49,7 @@ func (e *Engine) poolsLocked(cfg config.Config, totals map[string]*quotaTotal, n
 				continue
 			}
 			cred := e.creds[g.AuthIndex]
-			if e.credProblems[g.AuthIndex].blocked || e.pollErrs[""] != "" || !e.keptHeld[g.AuthIndex].IsZero() || g.placeholder && !g.unstarted {
+			if !e.keptHeld[g.AuthIndex].IsZero() || g.placeholder && !g.unstarted {
 				held[raw] = true
 			}
 			// The main pool limits a model, never the other way round.
@@ -60,14 +61,28 @@ func (e *Engine) poolsLocked(cfg config.Config, totals map[string]*quotaTotal, n
 			}
 			member := store.PoolMember{Plan: m.Plan}
 			limits := e.limitsLocked(cfg, cred, g, "", now)
-			elapsed := false
+			// A failed list or credential check is not a reading. A fresh
+			// empty window still proves the account is blocked, but an
+			// elapsed window alone cannot prove a recovery.
+			unknown := e.credProblems[g.AuthIndex].blocked || e.pollErrs[""] != ""
 			for _, l := range limits {
 				w := l.Window
-				elapsed = elapsed || !w.Elapsed.IsZero()
-				if l.Unread {
-					held[raw] = true
-				}
 				member.Windows = append(member.Windows, w.ID)
+				source := g.Key
+				if l.Apart {
+					source = g.Provider + ":" + g.AuthIndex + ":" + providers.LimitingGroup(g.Provider, raw)
+				}
+				long := w.Reset.Sub(now) > 24*time.Hour
+				if group := e.state.Groups[source]; group != nil && group.Windows[w.ID] != nil {
+					long = long || group.Windows[w.ID].Long
+				}
+				if notify.SevenDayClass(w, &store.WindowState{Long: long}) {
+					member.Long = append(member.Long, w.ID)
+				}
+				if l.Unread || !w.Elapsed.IsZero() {
+					unknown = true
+					continue
+				}
 				if w.Remaining <= notify.ExhaustedRemaining {
 					if len(member.Blocked) == 0 {
 						p.Blockers = append(p.Blockers, notify.TotalMember{Key: g.Key, Window: w, Limits: limits})
@@ -76,11 +91,14 @@ func (e *Engine) poolsLocked(cfg config.Config, totals map[string]*quotaTotal, n
 				}
 			}
 			if len(member.Blocked) == 0 {
-				if elapsed {
-					held[raw] = true
+				member.Unknown = unknown
+				if unknown {
+					p.Unconfirmed = true
+				} else {
+					p.State.Available++
 				}
-				p.State.Available++
 			}
+			slices.Sort(member.Long)
 			slices.Sort(member.Windows)
 			slices.Sort(member.Blocked)
 			p.State.Members[g.Key] = member
@@ -99,15 +117,38 @@ func (e *Engine) poolsLocked(cfg config.Config, totals map[string]*quotaTotal, n
 			}
 			if c := e.creds[pin]; c != nil && cfg.Provider(c.Provider).Monitor && !c.usageWithheld() {
 				if e.keptTrouble[pin] != "" || c.keptOnly() && e.keptAt[pin].IsZero() {
-					held[raw] = true
+					// A known account can be absent from the window totals on a
+					// failed read. Keep its identity, never its last quota, when a
+					// peer has a confirmed return.
+					p := pools[raw]
+					if p == nil || p.State.Available == 0 {
+						held[raw] = true
+						continue
+					}
+					if _, ok := p.State.Members[key]; !ok {
+						m := s.Members[key]
+						m.Unknown = true
+						m.Blocked = nil
+						p.State.Members[key] = m
+						p.Unconfirmed = true
+					}
 				}
 			}
 		}
-		if held[raw] {
+		if held[raw] || missing[raw] {
 			next[raw] = s
 		}
 	}
 	for raw, p := range pools {
+		if missing[raw] && (!p.Unconfirmed || old[raw] == nil || len(p.State.Members) != len(old[raw].Members)) {
+			held[raw] = true
+		}
+		if p.Unconfirmed && p.State.Available == 0 {
+			held[raw] = true
+			if old[raw] != nil {
+				next[raw] = old[raw]
+			}
+		}
 		if held[raw] {
 			delete(pools, raw)
 			continue

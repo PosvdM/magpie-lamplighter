@@ -288,7 +288,9 @@ Lamplighter 不主动推送，插件定时调用 `get_notifications`，再用 Ha
 }
 ```
 
-Lamplighter 0.14.0 起，`scope: "total"` 的 `exhausted` 和 `recovery` 可能带 `window: "availability"`。此时显示“可用账号 `available_accounts`/`total_accounts`”。`remaining_percent` 和下方各阶段的百分比都是可用账号占比，不能显示为加权剩余额度。真实窗口的 `recovery` 只说明该窗口恢复，其他窗口仍可能用完。客户端按原游标读取，遇到不认识的窗口也要推进游标。
+Lamplighter 0.14.0 起，`scope: "total"` 的 `exhausted` 和 `recovery` 可能带 `window: "availability"`。此时显示“已确认可用账号 `available_accounts`/`total_accounts`”。分母是参与该组的账号总数；分子只计各项限制都已有可用读数的账号。过了重置时间但还没有读数的账号不计入分子。`remaining_percent` 和下方各阶段的百分比都是可用账号占比，不能显示为加权剩余额度。真实窗口的 `recovery` 只说明该窗口恢复，其他窗口仍可能用完。
+
+跨窗口耗尽后，`availability` 恢复可能与加权窗口恢复同时到达。例如，甲的周额度从 0% 恢复到 100%，乙的周额度仍为 58%，但乙用完了 5 小时额度。两号权重相同时，`seven-day` 合计为 79%，`availability` 为 1/2（50%）。两项有各自的 `id`，不能只按服务、额度组和类型去重。客户端按原游标读取，遇到不认识的窗口也要推进游标。
 
 ### 预计恢复
 

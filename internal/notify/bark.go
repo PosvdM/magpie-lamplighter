@@ -63,7 +63,8 @@ type Message struct {
 	Items []Item
 	// Only for the filtered Bark summary. No account key is part of a
 	// total in the webhook or MCP.
-	merged     *heldBark
+	merged     *barkMatch
+	folded     bool
 	memberKeys []string
 	rising     []string
 	reminding  []string
@@ -88,6 +89,8 @@ var ErrNotConfigured = errors.New("未配置推送渠道（bark_url 或 webhook.
 
 // Bark sends messages to a Bark server.
 type Bark struct {
+	// Current prevents sending delayed quota messages to a retired target.
+	Current   func() bool
 	URL       string
 	Group     string
 	Icon      string
@@ -103,6 +106,9 @@ func escape(value string) string {
 
 // Send delivers msg with a GET request: {url}/{title}/{body}?group&level&icon&url.
 func (b *Bark) Send(ctx context.Context, msg Message) error {
+	if len(msg.Items) > 0 && msg.Items[0].Scope != ScopeGlobal && b.Current != nil && !b.Current() {
+		return errors.New("Bark 配置已变化，取消发送")
+	}
 	base := strings.TrimRight(strings.TrimSpace(b.URL), "/")
 	if base == "" {
 		return errors.New("未配置 bark_url")

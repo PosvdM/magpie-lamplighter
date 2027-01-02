@@ -81,3 +81,24 @@ func (e *Engine) barkDepletion(ctx context.Context, keys []string, id string, no
 	}
 	return time.Time{}
 }
+
+// validBarkItem checks the latest account reading before a delayed item
+// can be combined or sent, including after a runtime configuration change.
+func (e *Engine) validBarkItem(key string, item notify.Item) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	g := e.groups[key]
+	if g == nil || !e.cfg.Provider(g.Provider).Monitor || e.cfg.GroupHidden(g.Provider, g.SourceLabel) {
+		return false
+	}
+	cred := e.creds[g.AuthIndex]
+	if cred == nil || cred.usageWithheld() {
+		return false
+	}
+	for _, w := range g.Windows {
+		if w.ID == item.Window {
+			return e.readingHoldsLocked(e.cfg, cred, g, w, g.ownWindow(w), e.now())
+		}
+	}
+	return false
+}

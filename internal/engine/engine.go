@@ -702,7 +702,7 @@ func (e *Engine) applyRuntimeConfig(cfg config.Config) {
 	client := &http.Client{Timeout: cfg.RequestTimeout()}
 	channels := cfg.NotificationChannels
 	fanout := &notify.Fanout{
-		Batch:          &notify.BarkBatch{Depletes: e.barkDepletion, Now: e.now, Language: e.language, Location: cfg.Location()},
+		Batch:          &notify.BarkBatch{Valid: e.validBarkItem, Depletes: e.barkDepletion, Now: e.now, Language: e.language, Location: cfg.Location()},
 		OnChannelError: func(msg notify.Message, err error) { e.notifyFailed("", msg, err) },
 	}
 	if cfg.MCPNotificationsEnabled() {
@@ -717,6 +717,9 @@ func (e *Engine) applyRuntimeConfig(cfg config.Config) {
 	}
 	if cfg.BarkURL != "" {
 		fanout.Channels = append(fanout.Channels, notify.Channel{Name: "Bark", Filter: &channels.Bark, Sender: &notify.Bark{
+			Current: func() bool {
+				return sameBarkSettings(e.config(), cfg)
+			},
 			URL:       cfg.BarkURL,
 			Group:     cfg.BarkGroup,
 			Icon:      cfg.BarkIcon,
@@ -741,6 +744,7 @@ func (e *Engine) applyRuntimeConfig(cfg config.Config) {
 	e.mu.Lock()
 	e.notifyErr = notifyErr
 	e.mu.Unlock()
+	previous := e.alerts
 	e.alerts = &notify.Alerts{
 		Cfg:     cfg,
 		Lang:    e.language(),
@@ -748,6 +752,7 @@ func (e *Engine) applyRuntimeConfig(cfg config.Config) {
 		OnSent:  func(msg notify.Message) { e.notified("", msg) },
 		OnError: func(msg notify.Message, err error) { e.notifyFailed("", msg, err) },
 	}
+	e.alerts.TakePendingBark(previous)
 }
 
 // applyPendingConfig 在每轮开始确认接收版本，非运行时字段的变化也需要确认。
@@ -853,6 +858,10 @@ func (e *Engine) run() {
 			// The account list and kept readings of this pass are in place.
 			e.igniteAgyResets(ctx, cfg, resets)
 			e.performDue(ctx, cfg)
+			// Confirmation waits may have applied another set of readings.
+			if e.alerts.HasPendingBark() {
+				e.processTotals(ctx, cfg, e.now())
+			}
 		}
 		if !now.Before(nextPrune) {
 			e.history.Prune(e.now(), time.Duration(cfg.HistoryRetentionDays)*24*time.Hour)
@@ -1018,17 +1027,20 @@ func (e *Engine) readRelease(ctx context.Context, cfg config.Config) error {
 	return nil
 }
 
-// sameRuntimeConfig reports whether the settings used to build the
-// notification channels and HTTP clients are unchanged.
-func sameRuntimeConfig(a, b config.Config) bool {
+// Recheck these settings before a push as the loop can receive a new
+// configuration while collecting a batch.
+func sameBarkSettings(a, b config.Config) bool {
 	return a.BarkURL == b.BarkURL && a.BarkGroup == b.BarkGroup && a.BarkIcon == b.BarkIcon &&
-		reflect.DeepEqual(a.Webhook, b.Webhook) &&
+		reflect.DeepEqual(a.NotificationChannels.Bark, b.NotificationChannels.Bark) &&
+		reflect.DeepEqual(a.HiddenGroups, b.HiddenGroups) && !monitorChanged(a, b) &&
+		a.NoticeThreshold == b.NoticeThreshold && a.LowThreshold == b.LowThreshold && a.CriticalThreshold == b.CriticalThreshold &&
+		a.RecoveryNotify == b.RecoveryNotify && a.ResetReminder == b.ResetReminder && reflect.DeepEqual(a.ResetReminderHours, b.ResetReminderHours)
+}
+
+func sameRuntimeConfig(a, b config.Config) bool {
+	return sameBarkSettings(a, b) && reflect.DeepEqual(a.Webhook, b.Webhook) &&
 		reflect.DeepEqual(a.NotificationChannels, b.NotificationChannels) &&
-		a.RequestTimeoutSeconds == b.RequestTimeoutSeconds && a.NoticeThreshold == b.NoticeThreshold &&
-		a.LowThreshold == b.LowThreshold && a.CriticalThreshold == b.CriticalThreshold &&
-		a.RecoveryNotify == b.RecoveryNotify && a.ResetReminder == b.ResetReminder &&
-		reflect.DeepEqual(a.ResetReminderHours, b.ResetReminderHours) &&
-		a.Location().String() == b.Location().String() && a.PollIntervalSeconds == b.PollIntervalSeconds
+		a.RequestTimeoutSeconds == b.RequestTimeoutSeconds && a.Location().String() == b.Location().String() && a.PollIntervalSeconds == b.PollIntervalSeconds
 }
 
 // waitWithUsage sleeps for d while applying passive updates as they arrive.

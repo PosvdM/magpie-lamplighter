@@ -65,6 +65,12 @@ func (e *Engine) processTotals(ctx context.Context, cfg config.Config, now time.
 	for raw, p := range pools {
 		p.Begin(e.state.Availability[raw], now)
 	}
+	for raw, p := range pools {
+		if main := providers.LimitingGroup(p.Provider, raw); main != "" {
+			p.SuppressMirror(pools[main], raw, main, e.state.Availability[raw], e.state.Availability[main])
+		}
+	}
+	e.alerts.PrepareBark(e.state, pools)
 	others := otherTotals(totals)
 	sent := false
 	keys := make([]string, 0, len(totals))

@@ -76,7 +76,7 @@ func TestAvailabilityLifecycle(t *testing.T) {
 	a.five = 0
 	r.want(r.round(pollGap))
 	b.five = 90
-	r.want(r.round(pollGap), "recovery five-hour")
+	r.want(r.round(pollGap), "recovery five-hour", "recovery availability")
 }
 
 func TestAvailabilityMixedAndMissing(t *testing.T) {
