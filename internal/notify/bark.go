@@ -1,5 +1,6 @@
 // Package notify sends notifications for quota changes, ignition pauses and
-// reset signals (ResetSource) through Bark and a user-defined webhook.
+// reset signals (ResetSource) through Bark and a user-defined webhook, and
+// hands them to the MCP inbox.
 package notify
 
 import (
@@ -55,6 +56,14 @@ type Message struct {
 	// the IDs of the windows of a recovery, for the event log only.
 	Group   string
 	Windows []string
+	// Items is the message by window, empty for a message that is neither
+	// about quota nor a reset signal. Each channel gets the items it
+	// selected (Fanout). A message with several items a channel may select
+	// apart needs subset; without it the channel gets all or nothing.
+	Items []Item
+	// subset builds the message for the items marked in keep, without the
+	// windows of the others.
+	subset func(keep []bool) Message
 }
 
 // Sender delivers a message and reports whether the channel accepted it.
@@ -63,7 +72,8 @@ type Sender interface {
 }
 
 // ErrNotConfigured means neither bark_url nor webhook.url is set, which turns
-// notifications off: callers drop the message without logging a failure.
+// notifications off: callers drop the message without logging a failure or a
+// push. ErrFiltered and ErrInboxOnly wrap it.
 var ErrNotConfigured = errors.New("未配置推送渠道（bark_url 或 webhook.url）")
 
 // Bark sends messages to a Bark server.

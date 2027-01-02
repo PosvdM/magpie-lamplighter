@@ -242,7 +242,94 @@
           </div>
         </details>
         <p class="hint" data-i18n="webhook_hint">地址、请求头和请求体中可以使用占位符：{{title}} {{body}} {{text}} {{url}} {{priority}} {{kind}} {{label}} {{time}}。各服务的写法见 README。</p>
-        <p class="hint" id="notify-off" data-i18n="notify_off" hidden>未设置 Bark 推送地址或 Webhook 地址，通知已关闭。</p>
+        <div class="field mcp-notify-field">
+          <div class="checks">
+            <label class="inline"><input id="mcp-notify-enabled" type="checkbox" data-channel="mcp" data-channel-field="enabled"><span data-i18n="mcp_notify_enabled">启用 MCP 通知</span></label>
+          </div>
+          <p class="hint" data-i18n="mcp_notify_hint">通知可通过 Magpie 工具读取。使用独立 MCP 接口时，还需在“高级”中启用该接口。</p>
+        </div>
+        <div class="field channel-matrix-field">
+          <span class="field-label" data-i18n="notify_matrix_title">各渠道接收范围与类型</span>
+          <div class="table-wrap channel-matrix-wrap">
+            <table class="channel-matrix" id="channel-matrix">
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="notify_matrix_item">范围 / 类型</th>
+                  <th scope="col" data-channel-col="bark"><span class="channel-head-name">Bark</span><span class="channel-head-state" id="channel-state-bark" hidden></span></th>
+                  <th scope="col" data-channel-col="webhook"><span class="channel-head-name">Webhook</span><span class="channel-head-state" id="channel-state-webhook" hidden></span></th>
+                  <th scope="col" data-channel-col="mcp"><span class="channel-head-name">MCP</span><span class="channel-head-state" id="channel-state-mcp" hidden></span></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="matrix-group-row"><th scope="colgroup" colspan="4" data-i18n="notify_matrix_scope_head">范围（额度通知）</th></tr>
+                <tr data-matrix-kind="scopes" data-matrix-value="account">
+                  <th scope="row" data-i18n="notify_scope_account">单账号</th>
+                  <td data-channel-col="bark"><label class="matrix-cell"><input type="checkbox" data-channel="bark" data-channel-field="scopes" data-channel-value="account"></label></td>
+                  <td data-channel-col="webhook"><label class="matrix-cell"><input type="checkbox" data-channel="webhook" data-channel-field="scopes" data-channel-value="account"></label></td>
+                  <td data-channel-col="mcp"><label class="matrix-cell"><input type="checkbox" data-channel="mcp" data-channel-field="scopes" data-channel-value="account"></label></td>
+                </tr>
+                <tr data-matrix-kind="scopes" data-matrix-value="total">
+                  <th scope="row" data-i18n="notify_scope_total">合计</th>
+                  <td data-channel-col="bark"><label class="matrix-cell"><input type="checkbox" data-channel="bark" data-channel-field="scopes" data-channel-value="total"></label></td>
+                  <td data-channel-col="webhook"><label class="matrix-cell"><input type="checkbox" data-channel="webhook" data-channel-field="scopes" data-channel-value="total"></label></td>
+                  <td data-channel-col="mcp"><label class="matrix-cell"><input type="checkbox" data-channel="mcp" data-channel-field="scopes" data-channel-value="total"></label></td>
+                </tr>
+                <tr class="matrix-group-row"><th scope="colgroup" colspan="4" data-i18n="notify_matrix_type_head">类型</th></tr>
+                <tr data-matrix-kind="types" data-matrix-value="notice">
+                  <th scope="row" data-matrix-label="notice">提醒</th>
+                  <td data-channel-col="bark"><label class="matrix-cell"><input type="checkbox" data-channel="bark" data-channel-field="types" data-channel-value="notice"></label></td>
+                  <td data-channel-col="webhook"><label class="matrix-cell"><input type="checkbox" data-channel="webhook" data-channel-field="types" data-channel-value="notice"></label></td>
+                  <td data-channel-col="mcp"><label class="matrix-cell"><input type="checkbox" data-channel="mcp" data-channel-field="types" data-channel-value="notice"></label></td>
+                </tr>
+                <tr data-matrix-kind="types" data-matrix-value="low">
+                  <th scope="row" data-matrix-label="low">偏低</th>
+                  <td data-channel-col="bark"><label class="matrix-cell"><input type="checkbox" data-channel="bark" data-channel-field="types" data-channel-value="low"></label></td>
+                  <td data-channel-col="webhook"><label class="matrix-cell"><input type="checkbox" data-channel="webhook" data-channel-field="types" data-channel-value="low"></label></td>
+                  <td data-channel-col="mcp"><label class="matrix-cell"><input type="checkbox" data-channel="mcp" data-channel-field="types" data-channel-value="low"></label></td>
+                </tr>
+                <tr data-matrix-kind="types" data-matrix-value="critical">
+                  <th scope="row" data-matrix-label="critical">告急</th>
+                  <td data-channel-col="bark"><label class="matrix-cell"><input type="checkbox" data-channel="bark" data-channel-field="types" data-channel-value="critical"></label></td>
+                  <td data-channel-col="webhook"><label class="matrix-cell"><input type="checkbox" data-channel="webhook" data-channel-field="types" data-channel-value="critical"></label></td>
+                  <td data-channel-col="mcp"><label class="matrix-cell"><input type="checkbox" data-channel="mcp" data-channel-field="types" data-channel-value="critical"></label></td>
+                </tr>
+                <tr data-matrix-kind="types" data-matrix-value="exhausted">
+                  <th scope="row" data-i18n="notify_type_exhausted">耗尽（0%）</th>
+                  <td data-channel-col="bark"><label class="matrix-cell"><input type="checkbox" data-channel="bark" data-channel-field="types" data-channel-value="exhausted"></label></td>
+                  <td data-channel-col="webhook"><label class="matrix-cell"><input type="checkbox" data-channel="webhook" data-channel-field="types" data-channel-value="exhausted"></label></td>
+                  <td data-channel-col="mcp"><label class="matrix-cell"><input type="checkbox" data-channel="mcp" data-channel-field="types" data-channel-value="exhausted"></label></td>
+                </tr>
+                <tr data-matrix-kind="types" data-matrix-value="recovery">
+                  <th scope="row" data-i18n="notify_type_recovery">额度恢复</th>
+                  <td data-channel-col="bark"><label class="matrix-cell"><input type="checkbox" data-channel="bark" data-channel-field="types" data-channel-value="recovery"></label></td>
+                  <td data-channel-col="webhook"><label class="matrix-cell"><input type="checkbox" data-channel="webhook" data-channel-field="types" data-channel-value="recovery"></label></td>
+                  <td data-channel-col="mcp"><label class="matrix-cell"><input type="checkbox" data-channel="mcp" data-channel-field="types" data-channel-value="recovery"></label></td>
+                </tr>
+                <tr data-matrix-kind="types" data-matrix-value="reminder">
+                  <th scope="row" data-i18n="notify_type_reminder">重置前提醒</th>
+                  <td data-channel-col="bark"><label class="matrix-cell"><input type="checkbox" data-channel="bark" data-channel-field="types" data-channel-value="reminder"></label></td>
+                  <td data-channel-col="webhook"><label class="matrix-cell"><input type="checkbox" data-channel="webhook" data-channel-field="types" data-channel-value="reminder"></label></td>
+                  <td data-channel-col="mcp"><label class="matrix-cell"><input type="checkbox" data-channel="mcp" data-channel-field="types" data-channel-value="reminder"></label></td>
+                </tr>
+                <tr data-matrix-kind="types" data-matrix-value="reset_scheduled">
+                  <th scope="row" data-i18n="notify_type_reset_scheduled">站点重置排期</th>
+                  <td data-channel-col="bark"><label class="matrix-cell"><input type="checkbox" data-channel="bark" data-channel-field="types" data-channel-value="reset_scheduled"></label></td>
+                  <td data-channel-col="webhook"><label class="matrix-cell"><input type="checkbox" data-channel="webhook" data-channel-field="types" data-channel-value="reset_scheduled"></label></td>
+                  <td data-channel-col="mcp"><label class="matrix-cell"><input type="checkbox" data-channel="mcp" data-channel-field="types" data-channel-value="reset_scheduled"></label></td>
+                </tr>
+                <tr data-matrix-kind="types" data-matrix-value="reset_completed">
+                  <th scope="row" data-i18n="notify_type_reset_completed">站点重置完成</th>
+                  <td data-channel-col="bark"><label class="matrix-cell"><input type="checkbox" data-channel="bark" data-channel-field="types" data-channel-value="reset_completed"></label></td>
+                  <td data-channel-col="webhook"><label class="matrix-cell"><input type="checkbox" data-channel="webhook" data-channel-field="types" data-channel-value="reset_completed"></label></td>
+                  <td data-channel-col="mcp"><label class="matrix-cell"><input type="checkbox" data-channel="mcp" data-channel-field="types" data-channel-value="reset_completed"></label></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="hint" data-i18n="notify_matrix_hint">全部取消勾选即关闭对应范围或类型。站点重置信号不受范围限制，排期更新归入“站点重置排期”。各项与“提醒规则”和“高级”中的阈值、恢复、提醒及站点开关取交集生效。</p>
+          <p class="hint" data-i18n="notify_other_hint">已配置的 Bark 和 Webhook 照常接收凭证异常、自动点火和套餐变化通知；MCP 不接收这些通知。同服务多账号按权重计算合计；单账号服务也会发给仅选“合计”的渠道，两项都选不重复发送。</p>
+        </div>
+        <p class="hint" id="notify-off" data-i18n="notify_off" hidden>未设置 Bark 推送地址、Webhook 地址，也未启用 MCP 通知，通知已关闭。</p>
         <div class="test-row">
           <button id="test-notify" class="btn btn-secondary" type="button" title="发送到所有已配置的渠道；刚修改的设置生效后才发送" data-i18n="test_notify" data-i18n-title="test_notify_hint">测试推送</button>
           <div id="test-results" class="test-results" aria-live="polite"></div>

@@ -68,6 +68,16 @@ test("the program starts, answers tool calls with the token it writes, and ends 
     // limit goes to the listener as a string, which it takes
     const events = JSON.parse(await callTool({ port, name: "get_quota_events", args: { limit: 5 }, tokenFile }))
     assert.equal(events.ready, false, JSON.stringify(events))
+    // The inbox is readable once the background loop runs, before a poll
+    // has worked; the channel is off by default.
+    let notifications
+    for (let i = 0; i < 60; i++) {
+      notifications = JSON.parse(await callTool({ port, name: "get_notifications", args: { after: "latest", limit: 5 }, tokenFile }))
+      if (notifications.ready !== false) break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    assert.ok(notifications.cursor, JSON.stringify(notifications))
+    assert.deepEqual({ ...notifications, cursor: "" }, { enabled: false, notifications: [], cursor: "", has_more: false, gap: false })
     await assert.rejects(callTool({ port, name: "no_such_tool", args: {}, tokenFile }), /no_such_tool|unknown|未知/i)
     // Without the token the listener refuses the call.
     const refused = await fetch(`http://127.0.0.1:${port}/api/tools/list_quotas`, { method: "POST", body: "{}" })

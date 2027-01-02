@@ -250,6 +250,9 @@ type Engine struct {
 	doneCh  chan struct{}
 	stopped bool
 	started bool
+
+	// inbox keeps the notifications MCP clients pull. It has its own lock.
+	inbox store.Inbox
 }
 
 // New creates an engine. Start runs it.
@@ -324,6 +327,10 @@ func (e *Engine) Configure(cfg config.Config, parseErr error) uint64 {
 	e.cfgErr = ""
 	e.withdrawLocked()
 	e.mu.Unlock()
+	// 在这里而不是后台循环中开关收件箱：关闭后很快重新开启，也不会留下旧通知。
+	if err := e.inbox.SetEnabled(cfg.MCPNotificationsEnabled()); err != nil {
+		e.logf("warn", "保存 MCP 通知收件箱失败，稍后重试：%v", err)
+	}
 	e.wake()
 	return revision
 }
@@ -604,6 +611,10 @@ func (e *Engine) openStores(cfg config.Config) error {
 	e.clampKeptSent()
 	e.closeFailedSlots(cfg)
 	e.history = &store.History{Dir: filepath.Join(dir, "history")}
+	// The engine runs without the inbox; saveState tries again.
+	if err := e.inbox.Open(filepath.Join(dir, inboxFileName), e.now()); err != nil {
+		e.logf("warn", "打开 MCP 通知收件箱失败：%v", err)
+	}
 	e.mu.Lock()
 	e.dataDir = dir
 	e.lang = notify.NormalizeLang(state.Language)
@@ -667,6 +678,9 @@ func (e *Engine) saveState() {
 	if err := e.saveStateErr(); err != nil {
 		e.logf("warn", "保存状态失败：%v", err)
 	}
+	if err := e.inbox.Flush(e.now()); err != nil {
+		e.logf("warn", "保存 MCP 通知收件箱失败：%v", err)
+	}
 }
 
 // saveStateErr saves state.json when it has changed, and returns the
@@ -686,11 +700,22 @@ func (e *Engine) applyRuntimeConfig(cfg config.Config) {
 	e.egress.SetTimeout(cfg.RequestTimeout())
 	userAgent := "magpie-lamplighter/" + e.version
 	client := &http.Client{Timeout: cfg.RequestTimeout()}
+	channels := cfg.NotificationChannels
 	fanout := &notify.Fanout{
 		OnChannelError: func(msg notify.Message, err error) { e.notifyFailed("", msg, err) },
 	}
+	if cfg.MCPNotificationsEnabled() {
+		fanout.Inbox = &notify.Inbox{Filter: &channels.MCP.NotificationChannel, Put: func(items []notify.Item) error {
+			// Turned off since: the loop applies the new config only after
+			// this pass.
+			if !e.config().MCPNotificationsEnabled() {
+				return nil
+			}
+			return e.enqueueNotifications(items)
+		}}
+	}
 	if cfg.BarkURL != "" {
-		fanout.Channels = append(fanout.Channels, notify.Channel{Name: "Bark", Sender: &notify.Bark{
+		fanout.Channels = append(fanout.Channels, notify.Channel{Name: "Bark", Filter: &channels.Bark, Sender: &notify.Bark{
 			URL:       cfg.BarkURL,
 			Group:     cfg.BarkGroup,
 			Icon:      cfg.BarkIcon,
@@ -703,13 +728,14 @@ func (e *Engine) applyRuntimeConfig(cfg config.Config) {
 	if err != nil {
 		notifyErr = err.Error()
 		fanout.Invalid = fmt.Errorf("Webhook 设置无效：%w", err)
+		fanout.InvalidFilter = &channels.Webhook
 		e.logf("warn", "Webhook 设置无效，未启用：%v", err)
 	} else if webhook != nil {
 		webhook.UserAgent = userAgent
 		webhook.Client = client
 		webhook.Loc = cfg.Location()
 		webhook.Now = e.now
-		fanout.Channels = append(fanout.Channels, notify.Channel{Name: "Webhook", Sender: webhook})
+		fanout.Channels = append(fanout.Channels, notify.Channel{Name: "Webhook", Filter: &channels.Webhook, Sender: webhook})
 	}
 	e.mu.Lock()
 	e.notifyErr = notifyErr
@@ -819,6 +845,9 @@ func (e *Engine) run() {
 			nextKept = e.now().Add(keptInterval)
 		}
 		e.runProbes(ctx, cfg, e.now())
+		// After every reading of the pass and those applied while the loop
+		// waited: a total compares all its accounts at once.
+		e.processTotals(ctx, cfg, e.now())
 		if cfg.Ignition.Enabled {
 			e.performDue(ctx, cfg)
 		}
@@ -991,6 +1020,7 @@ func (e *Engine) readRelease(ctx context.Context, cfg config.Config) error {
 func sameRuntimeConfig(a, b config.Config) bool {
 	return a.BarkURL == b.BarkURL && a.BarkGroup == b.BarkGroup && a.BarkIcon == b.BarkIcon &&
 		reflect.DeepEqual(a.Webhook, b.Webhook) &&
+		reflect.DeepEqual(a.NotificationChannels, b.NotificationChannels) &&
 		a.RequestTimeoutSeconds == b.RequestTimeoutSeconds && a.NoticeThreshold == b.NoticeThreshold &&
 		a.LowThreshold == b.LowThreshold && a.CriticalThreshold == b.CriticalThreshold &&
 		a.RecoveryNotify == b.RecoveryNotify && a.ResetReminder == b.ResetReminder &&

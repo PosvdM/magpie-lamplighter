@@ -87,14 +87,17 @@ func TestProtocolRoundTrip(t *testing.T) {
 					} `json:"tools"`
 				} `json:"result"`
 			}
-			if json.Unmarshal(raw, &listed) != nil || len(listed.Result.Tools) != 4 || status != 200 {
+			if json.Unmarshal(raw, &listed) != nil || len(listed.Result.Tools) != 5 || status != 200 {
 				t.Fatalf("tools/list: %d %s", status, raw)
 			}
-			t.Log("tools/list: 200, four tools")
+			t.Log("tools/list: 200, five tools")
 			for _, tool := range listed.Result.Tools {
 				args := "{}"
 				if tool.Name == "get_quota_events" {
 					args = `{"limit":5}`
+				}
+				if tool.Name == "get_notifications" {
+					args = `{"after":"latest","limit":5}`
 				}
 				status, raw = call("POST", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"`+tool.Name+`","arguments":`+args+`}}`, "test-key", "")
 				if status != 200 || !bytes.Contains(raw, []byte(`"content"`)) || bytes.Contains(raw, []byte(`"error"`)) {
@@ -125,6 +128,7 @@ func TestProtocolRoundTrip(t *testing.T) {
 				{`{`, "-32700"}, {`[]`, "-32600"}, {`{"jsonrpc":"2.0","id":1,"method":"missing"}`, "-32601"},
 				{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_quotas","arguments":{"unknown":"x"}}}`, "-32602"},
 				{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_quota_events","arguments":{"limit":"5"}}}`, "-32602"},
+				{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_notifications","arguments":{"account":"x"}}}`, "-32602"},
 			} {
 				_, raw = call("POST", tc.body, "test-key", "")
 				if !bytes.Contains(raw, []byte(tc.code)) {

@@ -140,14 +140,15 @@ func matchesAccount(a AccountStatus, index int, label, filter string, emails *st
 // withholds (AccountStatus UsageWithheld) no quota figures.
 const withheldNote = "Magpie does not read Antigravity usage (since Magpie v0.1.5042), so this account has no quota figures: its remaining quota is unknown, neither 0% nor 100%. It is still ignited."
 
-// askedSkipNote is why refresh_quotas does not refresh an account Magpie
-// reads only when asked (AccountStatus ReadWhenAsked).
-const askedSkipNote = "Antigravity 的额度只能在 Lamplighter 页面上手动刷新"
+// askedSkipNote is why refresh_quotas without an account filter does not
+// refresh an account Magpie reads only when asked (AccountStatus
+// ReadWhenAsked).
+const askedSkipNote = "刷新全部账号时不刷新 Antigravity 账号，请指定单个账号调用 refresh_quotas，或在 Lamplighter 页面上单独刷新"
 
 // notReadNote says why the MCP tools give an account Magpie reads only
 // when asked and has not read yet (AccountStatus UsageNotRead) no quota
 // figures.
-const notReadNote = "Magpie has not read this Antigravity account's usage yet, so it has no quota figures: its remaining quota is unknown, neither 0% nor 100%. Magpie reads it when the user refreshes the account in Magpie or on the Lamplighter page, and may read agy's signed-in account on its own; this plugin's tools never ask it to. It is still ignited."
+const notReadNote = "Magpie has not read this Antigravity account's usage yet, so it has no quota figures: its remaining quota is unknown, neither 0% nor 100%. Magpie reads it when refreshed in Magpie, on the Lamplighter page, or with refresh_quotas for that single account, and may read agy's signed-in account on its own; refreshing all accounts skips it. It is still ignited."
 
 // credentialInvalid reports whether the provider rejects the account's
 // credential: a confirmed problem, or a failed query that says so.
@@ -248,6 +249,8 @@ func (b *MCPBackend) CallTool(ctx context.Context, name string, args map[string]
 		return b.refresh(ctx, args)
 	case "get_quota_events":
 		return b.events(ctx, args)
+	case "get_notifications":
+		return b.notifications(args)
 	}
 	return nil, errors.New("Unknown tool")
 }
@@ -860,7 +863,7 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 			auth = id
 		}
 		for _, a := range s.Accounts {
-			if a.AuthIndex == auth && (a.UsageWithheld || a.ReadWhenAsked) {
+			if a.AuthIndex == auth && a.UsageWithheld {
 				// Nothing this tool refreshes: no command, and no use of
 				// the limit.
 				return map[string]any{"ok": true, "skipped": []any{map[string]any{"account": selected[auth], "reason": skipReason(a)}}, "as_of": describeTime(s.Now, s.Now)}, nil
@@ -877,10 +880,16 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 	}
 	now := e.now()
 	if b.nextRefresh.After(now) {
-		seconds := int(math.Ceil(b.nextRefresh.Sub(now).Seconds()))
+		seconds := max(1, int(math.Ceil(b.nextRefresh.Sub(now).Seconds())))
 		e.mu.Unlock()
 		b.mu.Unlock()
-		return map[string]any{"ok": false, "retry_after_seconds": seconds, "retry_at": describeTime(now.Add(time.Duration(seconds)*time.Second), now)}, nil
+		return map[string]any{
+			"ok":                  false,
+			"error":               globalCooldownReason,
+			"cooldown":            "global",
+			"retry_after_seconds": seconds,
+			"retry_at":            describeTime(now.Add(time.Duration(seconds)*time.Second), now),
+		}, nil
 	}
 	b.nextRefresh = now.Add(time.Minute)
 	commands, runDone := e.cmdCh, e.runDone
@@ -888,8 +897,9 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 	b.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
-	// "refresh_tool" never has Magpie read an account it reads only when
-	// asked (refreshAsked).
+	// "refresh_tool" has Magpie read an account it reads only when asked
+	// only when one account is specified (refreshAsked); refreshing all
+	// accounts skips it.
 	cmd := newCommand(ctx, "refresh_tool", auth)
 	select {
 	case commands <- cmd:
@@ -903,7 +913,21 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 	select {
 	case result := <-cmd.reply:
 		if result.err != nil {
-			return map[string]any{"ok": false, "error": redact.Text(refreshReason(result.err))}, nil
+			out := map[string]any{"ok": false, "error": redact.Text(refreshReason(result.err))}
+			var failure *refreshFailure
+			if errors.As(result.err, &failure) && failure.limited {
+				out["cooldown"] = "account"
+				if !failure.retryAt.IsZero() {
+					now := result.asOf
+					if now.IsZero() {
+						now = e.now()
+					}
+					seconds := max(1, int(math.Ceil(failure.retryAt.Sub(now).Seconds())))
+					out["retry_after_seconds"] = seconds
+					out["retry_at"] = describeTime(now.Add(time.Duration(seconds)*time.Second), now)
+				}
+			}
+			return out, nil
 		}
 		out := map[string]any{"ok": true, "as_of": describeTime(result.asOf, result.asOf)}
 		if len(result.skipped) > 0 {
@@ -916,6 +940,12 @@ func (b *MCPBackend) refresh(ctx context.Context, args map[string]string) (any, 
 		return nil, errors.New("Quota engine stopped")
 	}
 }
+
+const (
+	globalCooldownReason  = "全局刷新冷却中：refresh_quotas 全局每 60 秒最多刷新一次，请稍后再试"
+	accountCooldownReason = "账号冷却中：这个账号每 10 分钟最多刷新一次，请稍后再试"
+	hostCooldownReason    = "账号冷却中：这个账号刚刷新过，请稍后再试"
+)
 
 func (e *Engine) skippedAccounts(cfg config.Config) []any {
 	e.mu.Lock()
@@ -940,37 +970,35 @@ func skipReason(a AccountStatus) string {
 }
 
 // refreshReason is the error of a failed refresh as refresh_quotas gives
-// it: the reason when Magpie could not refresh or brought no new reading
-// (refreshFailure), otherwise a pointer to list_quotas. Other error texts
-// can carry provider responses and account names, so they are not passed
-// on.
+// it: the cooldown reason when throttled, the reason when Magpie could
+// not refresh or brought no new reading (refreshFailure), otherwise a
+// pointer to list_quotas. Other error texts can carry provider responses
+// and account names, so they are not passed on.
 func refreshReason(err error) string {
 	var failure *refreshFailure
-	switch {
-	case errors.As(err, &failure) && failure.stale:
-		return failure.reason
-	case failure != nil:
-		return "Magpie 刷新额度失败：" + failure.reason
+	if errors.As(err, &failure) {
+		switch {
+		case failure.limited && failure.gap == keptSendGap:
+			return accountCooldownReason
+		case failure.limited:
+			return hostCooldownReason
+		case failure.stale:
+			return failure.reason
+		default:
+			return "Magpie 刷新额度失败：" + failure.reason
+		}
 	}
 	return "额度刷新失败，各账号的状态见 list_quotas"
 }
 
 func (b *MCPBackend) events(ctx context.Context, args map[string]string) (any, error) {
-	since := time.Time{}
-	if args["since"] != "" {
-		var err error
-		since, err = time.Parse(time.RFC3339, args["since"])
-		if err != nil {
-			return nil, errors.New("since must be an RFC3339 timestamp")
-		}
+	since, err := sinceArgument(args)
+	if err != nil {
+		return nil, err
 	}
-	limit := 50
-	if args["limit"] != "" {
-		n, err := strconv.Atoi(args["limit"])
-		if err != nil || n < 1 || n > 100 {
-			return nil, errors.New("limit must be 1-100")
-		}
-		limit = n
+	limit, err := limitArgument(args)
+	if err != nil {
+		return nil, err
 	}
 	s := b.engine.Status()
 	labels := map[string][2]string{}

@@ -298,7 +298,32 @@
       last_poll: "上次查询 {0}（{1}）", next_poll: "下次 {0}（{1}）",
       config_error: "配置无法解析，仍在使用上一份配置：{0}",
       models_error: "模型列表不可用：{0}",
-      notify_off: "未设置 Bark 推送地址或 Webhook 地址，通知已关闭。",
+      notify_off: "未设置 Bark 推送地址、Webhook 地址，也未启用 MCP 通知，通知已关闭。",
+      mcp_notify_enabled: "启用 MCP 通知",
+      mcp_notify_hint: "通知可通过 Magpie 工具读取。使用独立 MCP 接口时，还需在“高级”中启用该接口。",
+      notify_matrix_title: "各渠道接收范围与类型",
+      notify_matrix_item: "范围 / 类型",
+      notify_matrix_scope: "范围",
+      notify_matrix_scope_head: "范围（额度通知）",
+      notify_matrix_type: "类型",
+      notify_matrix_type_head: "类型",
+      notify_channel_unset: "未配置",
+      notify_channel_off: "未启用",
+      notify_scope_account: "单账号",
+      notify_scope_total: "合计",
+      notify_type_notice: "提醒",
+      notify_type_notice_at: "提醒（≤ {0}%）",
+      notify_type_low: "偏低",
+      notify_type_low_at: "偏低（≤ {0}%）",
+      notify_type_critical: "告急",
+      notify_type_critical_at: "告急（≤ {0}%）",
+      notify_type_exhausted: "耗尽（0%）",
+      notify_type_recovery: "额度恢复",
+      notify_type_reminder: "重置前提醒",
+      notify_type_reset_scheduled: "站点重置排期",
+      notify_type_reset_completed: "站点重置完成",
+      notify_matrix_hint: "全部取消勾选即关闭对应范围或类型。站点重置信号不受范围限制，排期更新归入“站点重置排期”。各项与“提醒规则”和“高级”中的阈值、恢复、提醒及站点开关取交集生效。",
+      notify_other_hint: "已配置的 Bark 和 Webhook 照常接收凭证异常、自动点火和套餐变化通知；MCP 不接收这些通知。同服务多账号按权重计算合计；单账号服务也会发给仅选“合计”的渠道，两项都选不重复发送。",
       notify_error: "Webhook 设置无效，未启用：{0}",
       remaining_aria: "{0} {1} 剩余",
       source_passive: "被动", source_active: "主动", read_by_magpie: "Magpie 读取于 {0}", queried_by_lamplighter: "Lamplighter 查询于 {0}", read_passive: "读取于 {0}",
@@ -312,7 +337,7 @@
       agy_usage_denied: "额度查询被拒绝，不代表无法聊天", agy_usage_denied_limited: "额度查询被拒绝",
       limit_until: "预计恢复 {0}", limit_source: "来自 Magpie 限额记录，仅限所列模型",
       refresh_asked: "让 Magpie 读一次这个账号的额度。每次读取都会通过官方 agy 客户端向 Google 发请求，同一账号 10 分钟内只能刷新一次。",
-      refresh_all_asked: "不刷新 Antigravity 账号：它们只能在各自的额度卡片上单独刷新。",
+      refresh_all_asked: "“立即刷新全部”会跳过 Antigravity，请在额度卡片上单独刷新。",
       account_settings: "账号", rename: "名称",
       rename_hint: "名称只保存在 Lamplighter 中，不修改 Magpie 的账号名称；留空则显示 Magpie 中的名称或按邮箱区分。",
       account_order_hint: "拖动手柄调整额度卡片和图表的默认顺序，拖动时按 Esc 可取消。",
@@ -524,7 +549,32 @@
       last_poll: "last query {0} ({1})", next_poll: "next {0} ({1})",
       config_error: "The config cannot be parsed; the previous config stays in use: {0}",
       models_error: "Model list unavailable: {0}",
-      notify_off: "No Bark push URL or webhook URL is set, so notifications are off.",
+      notify_off: "No Bark push URL or webhook URL is set, and MCP notifications are off, so notifications are off.",
+      mcp_notify_enabled: "Enable MCP notifications",
+      mcp_notify_hint: "Notifications can be read through Magpie tools. To use the standalone MCP endpoint, also enable it under Advanced.",
+      notify_matrix_title: "Channel scopes and types",
+      notify_matrix_item: "Scope / Type",
+      notify_matrix_scope: "Scope",
+      notify_matrix_scope_head: "Scope (quota alerts)",
+      notify_matrix_type: "Types",
+      notify_matrix_type_head: "Types",
+      notify_channel_unset: "Not set",
+      notify_channel_off: "Off",
+      notify_scope_account: "Per account",
+      notify_scope_total: "Total",
+      notify_type_notice: "Notice",
+      notify_type_notice_at: "Notice (≤ {0}%)",
+      notify_type_low: "Low",
+      notify_type_low_at: "Low (≤ {0}%)",
+      notify_type_critical: "Critical",
+      notify_type_critical_at: "Critical (≤ {0}%)",
+      notify_type_exhausted: "Exhausted (0%)",
+      notify_type_recovery: "Quota recovery",
+      notify_type_reminder: "Reset reminder",
+      notify_type_reset_scheduled: "Site reset schedule",
+      notify_type_reset_completed: "Site reset completed",
+      notify_matrix_hint: "Unchecking every option turns that scope or type off. Site reset signals ignore scope, and schedule updates count under \"Site reset schedule\". Selections take effect together with the thresholds, recovery, reminder and reset-site settings under Alert rules and Advanced.",
+      notify_other_hint: "Configured Bark and Webhook channels still receive credential, ignition and plan-change notifications; MCP does not. Multi-account totals use account weights; a single-account service still notifies a channel set to Total only, and checking both does not send duplicates.",
       notify_error: "The webhook settings are invalid, so the webhook is off: {0}",
       remaining_aria: "{0} {1} remaining",
       source_passive: "passive", source_active: "active", read_by_magpie: "read by Magpie {0}", queried_by_lamplighter: "queried by Lamplighter {0}", read_passive: "read {0}",
@@ -538,7 +588,7 @@
       agy_usage_denied: "Quota check denied. Chat may still work.", agy_usage_denied_limited: "Quota check denied.",
       limit_until: "est. {0}", limit_source: "From Magpie's limit records, listed models only",
       refresh_asked: "Have Magpie read this account's quota once. Each read sends a request to Google through the official agy client; an account can be refreshed once every 10 minutes.",
-      refresh_all_asked: "Antigravity accounts are not refreshed: refresh each on its own quota card.",
+      refresh_all_asked: "\"Refresh all\" skips Antigravity; refresh each account on its own quota card.",
       account_settings: "Accounts", rename: "Name",
       rename_hint: "Names are kept in Lamplighter and do not change the account names in Magpie. Leave a name empty to show Magpie's name or tell accounts apart by email.",
       account_order_hint: "Drag a handle to set the default order of quota cards and charts; press Esc during a drag to cancel.",
@@ -695,6 +745,7 @@
     renderRangeButtons();
     renderMaskButton();
     renderCardsSnapshot();
+    renderNotificationChannels();
     if (loadState && loadState.state && !$("load-section").hidden) renderLoadCard();
     if (status) {
       renderStatus();
@@ -1402,7 +1453,8 @@
     renderZoneNotice();
     // No channel is how notifications are turned off, so it is a hint in the
     // settings rather than a notice.
-    $("notify-off").hidden = !(status.config && !status.config.bark_url && !(status.config.webhook && status.config.webhook.url));
+    renderNotifyOff();
+    renderNotificationChannels();
   }
 
   // An empty window shows no fill: its whole track turns dark red and
@@ -5595,6 +5647,159 @@
     return translate("tz_note", name ? name + " (" + utc + ")" : utc, translate("tz_config"));
   }
 
+  // Per-channel notification routing under config.json's notification_channels.
+  // Missing channels or fields inherit their defaults; an explicit empty list
+  // turns that scope or type set off.
+  var NOTIFY_CHANNELS = ["bark", "webhook", "mcp"];
+  var NOTIFY_SCOPES = ["account", "total"];
+  var NOTIFY_TYPES = ["notice", "low", "critical", "exhausted", "recovery", "reminder", "reset_scheduled", "reset_completed"];
+  var CHANNEL_TITLES = { bark: "Bark", webhook: "Webhook", mcp: "MCP" };
+  var DEFAULT_NOTIFY_CHANNELS = {
+    bark: { scopes: ["account"], types: NOTIFY_TYPES.slice() },
+    webhook: { scopes: ["account"], types: NOTIFY_TYPES.slice() },
+    mcp: { enabled: false, scopes: ["total"], types: ["critical", "exhausted", "recovery", "reset_completed"] }
+  };
+
+  function effectiveNotificationChannels(statusChannels, rawChannels) {
+    var out = {};
+    NOTIFY_CHANNELS.forEach(function (ch) {
+      var def = DEFAULT_NOTIFY_CHANNELS[ch];
+      var sc = statusChannels && typeof statusChannels === "object" ? statusChannels[ch] : null;
+      var rc = rawChannels && typeof rawChannels === "object" ? rawChannels[ch] : null;
+      var item = {};
+      if (ch === "mcp") {
+        if (rc && typeof rc.enabled === "boolean") item.enabled = rc.enabled;
+        else if (sc && typeof sc.enabled === "boolean") item.enabled = sc.enabled;
+        else item.enabled = def.enabled;
+      }
+      if (rc && Array.isArray(rc.scopes)) item.scopes = rc.scopes.slice();
+      else if (sc && Array.isArray(sc.scopes)) item.scopes = sc.scopes.slice();
+      else item.scopes = def.scopes.slice();
+      if (rc && Array.isArray(rc.types)) item.types = rc.types.slice();
+      else if (sc && Array.isArray(sc.types)) item.types = sc.types.slice();
+      else item.types = def.types.slice();
+      out[ch] = item;
+    });
+    return out;
+  }
+
+  function channelInputs(channel, field) {
+    var form = $("settings");
+    if (!form || !form.elements) return [];
+    return Array.prototype.filter.call(form.elements, function (el) {
+      return el.hasAttribute && el.getAttribute("data-channel") === channel && el.getAttribute("data-channel-field") === field;
+    });
+  }
+
+  function thresholdNumber(input, fallback) {
+    if (input && input.value !== "") {
+      var typed = Number(input.value);
+      if (isFinite(typed) && typed >= 0 && typed <= 100) return typed;
+    }
+    if (fallback !== undefined && fallback !== null && fallback !== "") {
+      var saved = Number(fallback);
+      if (isFinite(saved) && saved >= 0 && saved <= 100) return saved;
+    }
+    return null;
+  }
+
+  function currentThresholds(cfg) {
+    var form = $("settings") && $("settings").elements || {};
+    var src = cfg || (status && status.config) || {};
+    return {
+      notice: thresholdNumber(form.notice_threshold, src.notice_threshold),
+      low: thresholdNumber(form.low_threshold, src.low_threshold),
+      critical: thresholdNumber(form.critical_threshold, src.critical_threshold)
+    };
+  }
+
+  function notifyTypeLabel(type, thresholds) {
+    if (type === "notice" || type === "low" || type === "critical") {
+      var v = thresholds && thresholds[type];
+      if (typeof v === "number" && isFinite(v)) return translate("notify_type_" + type + "_at", Math.round(v * 10) / 10);
+    }
+    return translate("notify_type_" + type);
+  }
+
+  function channelActive(ch, effective) {
+    var form = $("settings") && $("settings").elements || {};
+    if (ch === "bark") {
+      if (settingsFilled && form.bark_url) return !!form.bark_url.value.trim();
+      return !!(effective && effective.bark_url && String(effective.bark_url).trim()) || !!(status && status.config && status.config.bark_url);
+    }
+    if (ch === "webhook") {
+      if (settingsFilled && form["webhook.url"]) return !!form["webhook.url"].value.trim();
+      return !!(effective && effective.webhook && effective.webhook.url && String(effective.webhook.url).trim()) ||
+        !!(status && status.config && status.config.webhook && status.config.webhook.url);
+    }
+    var toggle = $("mcp-notify-enabled");
+    if (settingsFilled && toggle) return !!toggle.checked;
+    var channels = effective && effective.notification_channels || effectiveNotificationChannels(status && status.config && status.config.notification_channels, rawConfig && rawConfig.notification_channels);
+    return !!(channels && channels.mcp && channels.mcp.enabled);
+  }
+
+  function renderNotifyOff() {
+    var node = $("notify-off");
+    if (!node) return;
+    if (!status || !status.config) { node.hidden = true; return; }
+    var channels = effectiveNotificationChannels(status.config.notification_channels, rawConfig && rawConfig.notification_channels);
+    var toggle = $("mcp-notify-enabled");
+    var hasBark = !!(rawConfig && rawConfig.bark_url && String(rawConfig.bark_url).trim()) || !!status.config.bark_url;
+    var hasWebhook = !!(rawConfig && rawConfig.webhook && rawConfig.webhook.url && String(rawConfig.webhook.url).trim()) ||
+      !!(status.config.webhook && status.config.webhook.url);
+    var hasMcp = settingsFilled && toggle ? !!toggle.checked : !!(channels.mcp && channels.mcp.enabled);
+    node.hidden = hasBark || hasWebhook || hasMcp;
+  }
+
+  function fillNotificationChannels(effective, keys) {
+    if (keys && !keys.notification_channels) return;
+    var channels = effective && effective.notification_channels || effectiveNotificationChannels(status && status.config && status.config.notification_channels, rawConfig && rawConfig.notification_channels);
+    NOTIFY_CHANNELS.forEach(function (ch) {
+      var cfg = channels[ch] || DEFAULT_NOTIFY_CHANNELS[ch];
+      var fields = ch === "mcp" ? ["enabled", "scopes", "types"] : ["scopes", "types"];
+      fields.forEach(function (field) {
+        var list = channelInputs(ch, field);
+        if (!list.length) return;
+        if (list.some(function (box) { return box.settingsDirty || box.hasAttribute("aria-invalid"); })) return;
+        if (field === "enabled") list[0].checked = !!cfg.enabled;
+        else {
+          var selected = Array.isArray(cfg[field]) ? cfg[field] : [];
+          list.forEach(function (box) { box.checked = selected.indexOf(box.getAttribute("data-channel-value")) >= 0; });
+        }
+      });
+    });
+  }
+
+  function renderNotificationChannels(effective) {
+    var table = $("channel-matrix");
+    if (!table) return;
+    var thresholds = currentThresholds(effective);
+    ["notice", "low", "critical"].forEach(function (type) {
+      var cell = table.querySelector("[data-matrix-label='" + type + "']");
+      if (cell) cell.textContent = notifyTypeLabel(type, thresholds);
+    });
+    NOTIFY_CHANNELS.forEach(function (ch) {
+      var active = channelActive(ch, effective);
+      var state = $("channel-state-" + ch);
+      if (state) {
+        state.hidden = active;
+        state.textContent = active ? "" : translate(ch === "mcp" ? "notify_channel_off" : "notify_channel_unset");
+      }
+      Array.prototype.forEach.call(table.querySelectorAll("[data-channel-col='" + ch + "']"), function (cell) {
+        cell.classList.toggle("channel-inactive", !active);
+      });
+      var title = CHANNEL_TITLES[ch] || ch;
+      channelInputs(ch, "scopes").forEach(function (box) {
+        var v = box.getAttribute("data-channel-value");
+        box.setAttribute("aria-label", title + " · " + translate("notify_scope_" + v));
+      });
+      channelInputs(ch, "types").forEach(function (box) {
+        var v = box.getAttribute("data-channel-value");
+        box.setAttribute("aria-label", title + " · " + notifyTypeLabel(v, thresholds));
+      });
+    });
+  }
+
   function topKey(name) { return name.split(".")[0]; }
 
   // Effective values come from the status config (defaults applied); saved
@@ -5607,6 +5812,9 @@
     effective.webhook.url = webhook.url || "";
     effective.webhook.body = webhook.body || "";
     effective.webhook.headers = webhook.headers || {};
+    if (typeof effectiveNotificationChannels === "function") {
+      effective.notification_channels = effectiveNotificationChannels(effective.notification_channels, rawConfig.notification_channels);
+    }
     // Plugins without MCP report neither field.
     if (effective.mcp_enabled === undefined) effective.mcp_enabled = !!rawConfig.mcp_enabled;
     if (effective.web_enabled === undefined) effective.web_enabled = !!rawConfig.web_enabled;
@@ -5753,12 +5961,15 @@
     });
     if (!keys) renderAllShownGroups(effective, null);
     else if (keys.hidden_groups) renderAllShownGroups(effective, active);
+    if (typeof fillNotificationChannels === "function") fillNotificationChannels(effective, keys);
     settingsFilled = true;
     renderTimezone();
     $("timezone-note").textContent = timezoneText();
     renderIgnitionOff();
     renderIgnitionSlots();
     renderMcp();
+    if (typeof renderNotificationChannels === "function") renderNotificationChannels(effective);
+    if (typeof renderNotifyOff === "function") renderNotifyOff();
   }
 
   // Segmented controls (.segmented button groups and .mode-switch radio
@@ -5833,6 +6044,7 @@
   function inputTop(input) {
     if (input.hasAttribute && input.hasAttribute("data-group")) return "providers";
     if (input.hasAttribute && input.hasAttribute("data-shown-group")) return "hidden_groups";
+    if (input.hasAttribute && input.hasAttribute("data-channel")) return "notification_channels";
     return input.name ? topKey(input.name) : "";
   }
 
@@ -5840,10 +6052,13 @@
   // taken when the change is made. A save that waits in the queue builds its
   // patch from these, so a refill of the fields in the meantime does not
   // change what it saves.
-  function captureIntent(tops) {
+  function captureIntent(tops, sourceInput) {
     var intent = { inputs: [], states: [], submitted: [] };
     // hidden_groups is saved from the edits, not from the checkboxes.
     if (tops.indexOf("hidden_groups") >= 0) intent.shown = Object.assign({}, shownEdits);
+    if (sourceInput && sourceInput.hasAttribute && sourceInput.hasAttribute("data-channel")) {
+      intent.channelTarget = { channel: sourceInput.getAttribute("data-channel"), field: sourceInput.getAttribute("data-channel-field") };
+    }
     Array.prototype.forEach.call($("settings").elements, function (input) {
       if (tops.indexOf(inputTop(input)) < 0) return;
       intent.inputs.push(input);
@@ -5926,6 +6141,32 @@
       if (intent) intent.inputs.forEach(function (input) { if (input.hasAttribute && input.hasAttribute("data-shown-group")) intent.submitted.push(input); });
       patch[top] = hidden.length ? hidden : null;
     }
+    if (top === "notification_channels") {
+      var out = base && typeof base === "object" && !Array.isArray(base) ? JSON.parse(JSON.stringify(base)) : {};
+      var target = intent && intent.channelTarget;
+      var channels = target ? [target.channel] : NOTIFY_CHANNELS;
+      channels.forEach(function (ch) {
+        var cur = out[ch] && typeof out[ch] === "object" && !Array.isArray(out[ch]) ? out[ch] : {};
+        var fields = target ? [target.field] : (ch === "mcp" ? ["enabled", "scopes", "types"] : ["scopes", "types"]);
+        fields.forEach(function (field) {
+          var list = channelInputs(ch, field);
+          if (!list.length) return;
+          if (field === "enabled") {
+            cur.enabled = !!state(list[0]).checked;
+            if (intent) intent.submitted.push(list[0]);
+          } else {
+            var picked = [];
+            list.forEach(function (box) {
+              if (intent) intent.submitted.push(box);
+              if (state(box).checked) picked.push(box.getAttribute("data-channel-value"));
+            });
+            cur[field] = picked;
+          }
+        });
+        out[ch] = cur;
+      });
+      patch[top] = out;
+    }
     // Turning MCP on without a key also saves a new key, since the plugin
     // does not listen without one.
     if (top === "mcp_enabled" && patch.mcp_enabled && !mcpKey().trim()) patch.mcp_key = newMcpKey();
@@ -5953,6 +6194,9 @@
   function saveControls(input) {
     var group = input.closest(".thresholds, .mode-switch");
     if (group) return Array.prototype.slice.call(group.querySelectorAll("input"));
+    if (input.hasAttribute && input.hasAttribute("data-channel")) {
+      return channelInputs(input.getAttribute("data-channel"), input.getAttribute("data-channel-field"));
+    }
     return /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(input.tagName) ? [input] : [];
   }
 
@@ -5962,6 +6206,7 @@
     if (input.closest(".thresholds")) return "thresholds";
     if (input.hasAttribute("data-group")) return input.closest("[data-groups]").getAttribute("data-groups") + ":" + input.getAttribute("data-group");
     if (input.hasAttribute("data-shown-group")) return "shown:" + input.getAttribute("data-shown-group");
+    if (input.hasAttribute("data-channel")) return "channel:" + input.getAttribute("data-channel") + ":" + input.getAttribute("data-channel-field");
     return input.name || input.id;
   }
 
@@ -5980,6 +6225,11 @@
     if (input.hasAttribute("data-shown-group")) {
       var shown = input.getAttribute("data-shown-group"), at = shown.indexOf("|");
       return providerTitle(shown.slice(0, at)) + " · " + shown.slice(at + 1);
+    }
+    if (input.hasAttribute("data-channel")) {
+      var ch = input.getAttribute("data-channel"), field = input.getAttribute("data-channel-field");
+      if (ch === "mcp" && field === "enabled") return translate("mcp_notify_enabled");
+      return (CHANNEL_TITLES[ch] || ch) + " · " + translate(field === "scopes" ? "notify_matrix_scope" : "notify_matrix_type");
     }
     var label = input.closest("label"), text = label && label.querySelector("span");
     return text ? text.textContent : input.getAttribute("aria-label") || input.name || input.id;
@@ -6130,7 +6380,7 @@
   // Each control owns an edit generation, including changes made while a
   // different control of the same top-level key is awaiting confirmation.
   function noteEdit(input) {
-    var controls = input.type === "radio" ? saveControls(input) : [input];
+    var controls = input.type === "radio" || (input.hasAttribute && input.hasAttribute("data-channel")) ? saveControls(input) : [input];
     controls.forEach(function (control) { control.settingsEdit = (control.settingsEdit || 0) + 1; });
   }
 
@@ -6199,6 +6449,7 @@
         // saves, or the failure says what holds it back now.
         fillInput(input, effectiveConfig());
         input.settingsDirty = false;
+        if (THRESHOLDS.indexOf(top) >= 0 && typeof renderNotificationChannels === "function") renderNotificationChannels();
         var entry = host && host.saveEntries && host.saveEntries.get(saveItemKey(input));
         var others = THRESHOLDS.indexOf(top) >= 0 &&
           THRESHOLDS.some(function (name) { return $("settings").elements[name].settingsDirty; });
@@ -6236,10 +6487,14 @@
       return;
     }
     if (input.name === "ignition.enabled") renderIgnitionOff();
+    if (top === "notification_channels" && input.getAttribute("data-channel-field") === "enabled") {
+      if (typeof renderNotificationChannels === "function") renderNotificationChannels();
+      if (typeof renderNotifyOff === "function") renderNotifyOff();
+    }
     if (top === "hidden_groups") shownEdits[input.getAttribute("data-shown-group")] = { shown: input.checked };
     var say = claimState(host, input);
     noteEdit(input);
-    var intent = captureIntent(tops);
+    var intent = captureIntent(tops, input);
     saveQueue = saveQueue.then(function () {
       var patch = {};
       tops.forEach(function (name) {
@@ -6686,7 +6941,11 @@
     rawConfig = data;
     if (pendingOrder) rawConfig.account_order = pendingOrder.slice();
     renderMcp();
-    if (settingsFilled) renderTimezone();
+    if (settingsFilled) {
+      renderTimezone();
+      renderNotificationChannels();
+      renderNotifyOff();
+    }
   }
 
   function loadConfig(timeout) {
@@ -6927,6 +7186,7 @@
     // The client configs follow the addresses as they are typed.
     if (e.target.name === "public_listen" || e.target.name === "mcp_public_url") renderMcp();
     if (e.target.name === "ignition.start_hour" || e.target.name === "ignition.end_hour") renderIgnitionSlots();
+    if (THRESHOLDS.indexOf(e.target.name) >= 0 || e.target.name === "bark_url" || e.target.name === "webhook.url") renderNotificationChannels();
   });
   timezoneOptions().forEach(function (name) { $("timezone-options").appendChild(el("option", { value: name })); });
   // Saves the time zone the field shows, such as the browser's one filled in.

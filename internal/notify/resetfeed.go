@@ -8,11 +8,15 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/PosvdM/magpie-lamplighter/internal/config"
 	"github.com/PosvdM/magpie-lamplighter/internal/quota"
+	"github.com/PosvdM/magpie-lamplighter/internal/redact"
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
@@ -23,6 +27,8 @@ type ResetSource struct {
 	Name string
 	// Product is whose quota the site follows, as notifications call it.
 	Product string
+	// Provider is the ID of that service.
+	Provider string
 	// RecordsURL lists the latest records.
 	RecordsURL string
 	// Kind is the kind of its notifications (Message.Kind) and of the event
@@ -38,6 +44,7 @@ var (
 	DidCodexReset = ResetSource{
 		Name:       "Did Codex Reset",
 		Product:    "Codex",
+		Provider:   "codex",
 		RecordsURL: "https://didcodexreset.com/openapi/v1/records?kind=all&page=1&pageSize=10",
 		Kind:       KindCodexReset,
 		historyURL: map[string]string{
@@ -48,6 +55,7 @@ var (
 	AgyReset = ResetSource{
 		Name:       "Agy Reset",
 		Product:    "Antigravity",
+		Provider:   "antigravity",
 		RecordsURL: "https://agyreset.com/openapi/v1/records?kind=all&page=1&pageSize=10",
 		Kind:       KindAgyReset,
 		historyURL: map[string]string{
@@ -356,7 +364,68 @@ func modelsLabel(scope any, lang string) string {
 // ResetMessage builds the notification for one record of src, with its times
 // in loc (FormatTime).
 func ResetMessage(src ResetSource, r ResetRecord, loc *time.Location, lang string) Message {
-	return resetMessage(src, r, func(t time.Time) string { return FormatTime(t, loc, lang) }, lang)
+	msg := resetMessage(src, r, func(t time.Time) string { return FormatTime(t, loc, lang) }, lang)
+	msg.Items = resetItems(src, r)
+	return msg
+}
+
+// modelID is the form of the model names items take from a record: an ID,
+// so that no other text of the site gets through.
+var modelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// maxItemModels bounds the models of an item.
+const maxItemModels = 20
+
+// resetItems returns an item for each window of r, or one without a window
+// when the site does not know them. All of them have the same type, so a
+// channel takes the message whole.
+func resetItems(src ResetSource, r ResetRecord) []Item {
+	scope, _ := r["scope"].(map[string]any)
+	item := Item{Type: config.TypeResetCompleted, Scope: ScopeGlobal, Provider: src.Provider, Source: src.Kind}
+	if isSchedule(r) {
+		item.Type = config.TypeResetScheduled
+		start, end := scheduleWindow(r)
+		if start.Equal(end) && !strings.EqualFold(r.str("scheduleConstraint"), "deadline") {
+			item.ResetAt = formatReset(start)
+		}
+	} else {
+		// The time of the post is not that of the reset.
+		at := quota.ParseTime(r["completedAt"])
+		if at.IsZero() {
+			at = quota.ParseTime(r["effectiveAt"])
+		}
+		item.ResetAt = formatReset(at)
+	}
+	if c, ok := r["confidence"].(float64); ok && c >= 0 && c <= 1 {
+		percent := math.Round(c*10000) / 100
+		item.Confidence = &percent
+	}
+	for _, model := range scopeModels(scope) {
+		if len(item.Models) < maxItemModels && modelID.MatchString(model) && redact.Text(model) == model {
+			item.Models = append(item.Models, model)
+		}
+	}
+	var items []Item
+	for _, window := range []struct{ name, id string }{{"five_hour", quota.WindowFiveHour}, {"weekly", quota.WindowSevenDay}} {
+		if slices.Contains(stringList(scope["windows"]), window.name) {
+			item.Window = window.id
+			items = append(items, item)
+		}
+	}
+	if len(items) == 0 {
+		items = append(items, item)
+	}
+	return items
+}
+
+// undeliveredKey identifies what the notification of r says, for
+// ResetFeedState Undelivered: a later post that repeats a schedule carries
+// on its delivery.
+func undeliveredKey(src ResetSource, r ResetRecord) string {
+	if key := eventKey(r); key != "" {
+		return key + "\n" + eventContent(src, r)
+	}
+	return RecordKey(r)
 }
 
 // resetMessage builds the notification for one record, with its times
@@ -435,9 +504,10 @@ func isUpdate(src ResetSource, r ResetRecord, prev store.SentEvent) bool {
 // On the first run only the current pending schedule is sent (when
 // notifyPending is set); older records are marked as seen. Records that
 // are no longer news, schedules superseded by a later post about the same
-// window, and posts that repeat a schedule already sent are marked as seen
-// without a notification. A later post that changes a sent schedule is sent as
-// an update.
+// window, posts that repeat a schedule already sent, and records of a type
+// no channel selected are marked as seen without a notification. A later
+// post that changes a sent schedule is sent as an update. Only pushed
+// notifications count, not those for the MCP inbox alone.
 func ProcessResetRecords(ctx context.Context, src ResetSource, root *store.ResetFeedState, records []ResetRecord, notifyPending bool, sender Sender, loc *time.Location, lang string, now time.Time) int {
 	seen := map[string]bool{}
 	for _, key := range root.SeenKeys {
@@ -482,6 +552,10 @@ func ProcessResetRecords(ctx context.Context, src ResetSource, root *store.Reset
 
 	sent := 0
 	var newEvents []store.SentEvent
+	undelivered := root.Undelivered
+	if sender != nil {
+		root.Undelivered = nil
+	}
 	for _, r := range candidates {
 		if sender == nil {
 			break
@@ -491,14 +565,33 @@ func ProcessResetRecords(ctx context.Context, src ResetSource, root *store.Reset
 		if _, ok := sentEvents[key]; ok && key != "" {
 			msg.Title = T(lang, "reset_rescheduled", src.Product, resetTypeLabel(r.str("resetType"), lang))
 		}
-		if err := sender.Send(ctx, msg); err == nil {
+		progress := make([]store.Delivery, len(msg.Items))
+		for i := range progress {
+			progress[i] = undelivered[undeliveredKey(src, r)]
+		}
+		out := SendItems(ctx, sender, msg, progress)
+		// The items are of one type and go together.
+		done := out.Progress[0]
+		if out.Failed != nil {
+			if done != (store.Delivery{}) {
+				if root.Undelivered == nil {
+					root.Undelivered = map[string]store.Delivery{}
+				}
+				root.Undelivered[undeliveredKey(src, r)] = done
+			}
+			continue
+		}
+		// With notifications off the record waits for a channel.
+		if out.Err != ErrNotConfigured {
 			seen[RecordKey(r)] = true
-			if key != "" {
+			if key != "" && (out.Sent != nil || done != (store.Delivery{})) {
 				newEvents = append(newEvents, store.SentEvent{
 					Key: key, AnnouncedAt: quota.ParseTime(r.str("announcedAt")).Unix(), Content: eventContent(src, r),
 				})
 			}
-			sent++
+			if out.Sent != nil {
+				sent++
+			}
 		}
 	}
 	if len(newEvents) > 0 {

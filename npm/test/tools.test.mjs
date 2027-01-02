@@ -40,14 +40,16 @@ test("limit is an integer from 1 to 100, the other arguments strings", () => {
 })
 
 // goDescriptions reads the tool descriptions toolDefinitions gives: the
-// descriptions map, and the not-ready sentence added to every tool but one.
+// descriptions map, and the not-ready sentence added to the tools that wait
+// for the first full poll.
 function goDescriptions() {
   const literal = '("(?:[^"\\\\]|\\\\.)*")'
   const body = server.match(/descriptions := map\[string\]string\{([\s\S]*?)\n\t\}/)[1]
   const out = {}
   for (const m of body.matchAll(new RegExp(`"([a-z_]+)":\\s*${literal}`, "g"))) out[m[1]] = JSON.parse(m[2])
-  const added = server.match(new RegExp(`if name != "([a-z_]+)" \\{\\s*description \\+= ${literal}`))
-  for (const name of Object.keys(out)) if (name !== added[1]) out[name] += JSON.parse(added[2])
+  const added = server.match(new RegExp(`if (name != "[a-z_]+"(?: && name != "[a-z_]+")*) \\{\\s*description \\+= ${literal}`))
+  const without = [...added[1].matchAll(/"([a-z_]+)"/g)].map((m) => m[1])
+  for (const name of Object.keys(out)) if (!without.includes(name)) out[name] += JSON.parse(added[2])
   return out
 }
 
@@ -55,6 +57,18 @@ test("each description is internal/mcp's", () => {
   const go = goDescriptions()
   assert.deepEqual(Object.keys(go).sort(), Object.keys(TOOLS).sort())
   for (const [name, def] of Object.entries(TOOLS)) assert.equal(def.description, go[name], name)
+})
+
+test("each argument description is internal/mcp's", () => {
+  for (const [name, def] of Object.entries(TOOLS)) {
+    for (const [arg, schema] of Object.entries(def.properties)) assert.ok(server.includes(JSON.stringify(schema.description)), `${name}.${arg}`)
+  }
+})
+
+test("get_notifications takes a cursor, a time and a limit", () => {
+  assert.deepEqual(toolArguments("get_notifications", { after: "latest", limit: 100 }), { after: "latest", limit: "100" })
+  assert.throws(() => toolArguments("get_notifications", { account: "a" }), /Unknown argument: account/)
+  assert.throws(() => toolArguments("get_notifications", { after: 5 }), /must be strings/)
 })
 
 test("list_quotas names history_unavailable", () => {

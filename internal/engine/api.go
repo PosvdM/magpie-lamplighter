@@ -218,8 +218,9 @@ func (e *Engine) dispatch(ctx context.Context, kind, arg string) commandReply {
 // Refresh runs an active query now, for one credential or for all when
 // authIndex is empty, as the page asks for it: only a refresh of one
 // account has Magpie read an account it reads only when asked
-// (refreshAsked). The refresh_quotas tool sends its own command
-// ("refresh_tool"), which never does.
+// (refreshAsked). The refresh_quotas tool sends "refresh_tool", which
+// does the same when one account is specified and skips such accounts
+// when refreshing all.
 func (e *Engine) Refresh(ctx context.Context, authIndex string) error {
 	return e.send(ctx, "refresh", authIndex)
 }
@@ -299,9 +300,9 @@ func (e *Engine) runCommand(ctx context.Context, cmd command) {
 	e.refreshTargets(cfg)
 	e.saveState()
 	reply := commandReply{err: err, results: results}
-	if cmd.kind == "refresh_tool" && err == nil {
+	if cmd.kind == "refresh_tool" {
 		reply.asOf = e.now()
-		if cmd.arg == "" {
+		if err == nil && cmd.arg == "" {
 			reply.skipped = e.skippedAccounts(cfg)
 		}
 	}
@@ -1216,15 +1217,19 @@ type recordingSender struct {
 }
 
 func (r recordingSender) Send(ctx context.Context, msg notify.Message) error {
-	err := r.next.Send(ctx, msg)
-	switch {
-	case errors.Is(err, notify.ErrNotConfigured):
-	case err != nil:
-		r.e.notifyFailed("", msg, err)
-	default:
-		r.e.notified("", msg)
+	return r.SendItems(ctx, msg, nil).Err
+}
+
+// SendItems implements notify.ItemSender.
+func (r recordingSender) SendItems(ctx context.Context, msg notify.Message, progress []store.Delivery) notify.Outcome {
+	out := notify.SendItems(ctx, r.next, msg, progress)
+	if out.Sent != nil {
+		r.e.notified("", *out.Sent)
 	}
-	return err
+	if out.Failed != nil {
+		r.e.notifyFailed("", *out.Failed, out.Err)
+	}
+	return out
 }
 
 // language returns the notification language.
