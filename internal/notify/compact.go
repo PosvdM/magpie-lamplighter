@@ -152,12 +152,13 @@ func CompactBark(s BarkSummary) (title, body string) {
 			return s.title("⚪", what), s.text("仍无可用账号", "No accounts available yet")
 		}
 		// 换周期后第一次读数也可能已用完，不据此声称账号可用。
-		what := scope + s.text("周期更新", "new cycle") + " · " + barkPairs(names, values)
-		if recovered {
-			what = scope + s.text("已恢复", "recovered") + " · " + barkPairs(names, values)
-			if shared {
-				what = windows + " " + scope + s.text("已恢复至 ", "recovered to ") + value
-			}
+		if !recovered {
+			what := scope + s.text("周期更新", "new cycle") + " · " + barkPairs(names, values)
+			return s.title("⚪", what), body
+		}
+		what := scope + s.text("已恢复", "recovered") + " · " + barkPairs(names, values)
+		if shared {
+			what = windows + " " + scope + s.text("已恢复至 ", "recovered to ") + value
 		}
 		return s.title("🟢", what), body
 	case config.TypeExhausted:

@@ -164,7 +164,16 @@ func TestCompactBarkRecovery(t *testing.T) {
 	checkCompact(t, s, title, "当前可用账号 1/2")
 	s.English = true
 	checkCompact(t, s, "🟢 Claude#e2 · 5h recovered to 100%", "Available accounts: 1/2")
+	s.Items[0].RemainingPercent = new(0.0)
+	checkCompact(t, s, "⚪ Claude#e2 · new cycle · 5h 0%", "Available accounts: 1/2")
 	s.English = false
+	checkCompact(t, s, "⚪ Claude#e2 · 周期更新 · 5h 0%", "当前可用账号 1/2")
+	s.Items[0].RemainingPercent = nil
+	checkCompact(t, s, "⚪ Claude#e2 · 周期更新 · 5h 未知", "当前可用账号 1/2")
+	s.English = true
+	checkCompact(t, s, "⚪ Claude#e2 · new cycle · 5h unknown", "Available accounts: 1/2")
+	s.English = false
+	s.Items[0].RemainingPercent = new(100.0)
 	a.Available = 0
 	checkCompact(t, s, "⚪ Claude#e2 · 5h 回升至 100%", "仍无可用账号")
 	s.English = true
@@ -174,7 +183,7 @@ func TestCompactBarkRecovery(t *testing.T) {
 	checkCompact(t, s, title, "今天 21:40 重置")
 	for _, v := range []float64{-1, 101, math.Inf(1), math.NaN()} {
 		s.Items[0].RemainingPercent = &v
-		checkCompact(t, s, "🟢 Claude#e2 · 周期更新 · 5h 未知", "今天 21:40 重置")
+		checkCompact(t, s, "⚪ Claude#e2 · 周期更新 · 5h 未知", "今天 21:40 重置")
 	}
 }
 
