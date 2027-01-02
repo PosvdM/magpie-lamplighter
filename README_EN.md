@@ -8,7 +8,7 @@
 
 Lamplighter is a plugin for [Magpie](https://github.com/yetone/magpie), published on npm as `magpie-lamplighter` and shown in Magpie as **Lamplighter**. It monitors the quota of the ChatGPT (Codex) and Claude subscription accounts in Magpie, sends alerts through [Bark](https://github.com/Finb/Bark) or a generic webhook, and at fixed ignition times of the day it sends every account one minimal request through Magpie, so that the 5-hour quota windows roll on back to back (a request into a running window leaves it as it is); Antigravity accounts show the quota readings Magpie already has, and can be ignited. Coding agents can read the quota and the notifications over MCP.
 
-The technical documents are in Chinese: [configuration](./docs/configuration.md), [architecture](./docs/architecture.md) and [development](./docs/development.md).
+The technical documents are in Chinese: [configuration](./docs/configuration.md), [architecture](./docs/architecture.md), [harness plugins](./docs/harness-plugins.md) and [development](./docs/development.md).
 
 ![Management page: quota per account and ignition plans](./docs/images/overview.png)
 
@@ -233,7 +233,7 @@ Enable MCP notifications first; see [Notifications](#notifications). Reading the
 
 Without `after`, the newest page is returned; `since` reads from a time on and cannot be combined with `after`. Reading removes nothing, and clients do not affect each other. At most 1000 notifications are kept, for 30 days; turning MCP notifications off deletes them. `gap: true` means that some notifications are no longer kept; use `list_quotas` for the current quota. All fields are in [通知收件箱](./docs/architecture.md#通知收件箱) (Chinese).
 
-In Pi Roam, the separate plugin [pi-roam-lamplighter](https://github.com/PosvdM/pi-roam-lamplighter) (Chinese) can read the notifications at intervals for you and deliver them to the sessions that have receiving turned on. It connects only to Lamplighter's own `/mcp`, not to Magpie's plugin tools, so [turn on the MCP endpoint](#public-access) and enter the address and the MCP key in that plugin as well. Other clients still have to call `get_notifications` at intervals themselves.
+In [Pi Roam](#pi-roam-and-other-harnesses), a plugin can read the notifications at intervals for you and deliver them to the sessions that have receiving turned on. Other clients have to call `get_notifications` at intervals themselves.
 
 ### Refreshing the quota
 
@@ -244,6 +244,12 @@ In Pi Roam, the separate plugin [pi-roam-lamplighter](https://github.com/PosvdM/
 - **Antigravity**: has Magpie read the account again only when `account` names that one account, at most once every 10 minutes per account. Refreshing all accounts and scheduled queries never read Antigravity accounts.
 
 The 10-minute limits are shared with **Refresh** on the page. Magpie reads the Antigravity quota through the official agy client, and one read can send several requests to Google. Frequent reads may put the account at risk: do not let an agent refresh an Antigravity account on a schedule or again and again, only when it really needs a current reading.
+
+### Pi Roam and other harnesses
+
+For Pi Roam there is a separate plugin, [pi-roam-lamplighter](https://github.com/PosvdM/pi-roam-lamplighter) (Chinese). It provides the five tools above as native Pi Roam tools and can deliver the notifications to the sessions that have receiving turned on. Both use the same address and MCP key, with no MCP server to configure in Pi Roam. The plugin connects only to Lamplighter's own `/mcp`, not to Magpie's plugin tools, so [turn on the MCP endpoint](#public-access) first.
+
+To write a plugin for another harness, see [Harness 插件接入](./docs/harness-plugins.md) (Chinese), with example code for calling the tools and receiving notifications.
 
 ## Webhook
 
