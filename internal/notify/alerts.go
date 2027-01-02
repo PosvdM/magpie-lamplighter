@@ -74,6 +74,9 @@ type Group struct {
 	// Single marks the windows, by ID, that no other account has: their
 	// items stand for the account and the total (ScopeBoth).
 	Single map[string]bool
+	// Limits are the other windows that apply together with a used-up
+	// window, by the ID of that window, for its RecoveryEstimate.
+	Limits map[string][]Limit
 }
 
 // item returns the item of type kind about window w of g.
@@ -89,15 +92,25 @@ func (g Group) item(kind string, w quota.Window) Item {
 	return item
 }
 
+// asTotal is g for a channel that takes its alert as the total: under the
+// name of the total, without the windows other accounts have too, of which g
+// has only a part.
+func (a *Alerts) asTotal(g Group) Group {
+	g.Label = a.totalText("label", redact.Text(g.SourceLabel))
+	g.Windows = slices.DeleteFunc(slices.Clone(g.Windows), func(w quota.Window) bool { return !g.Single[w.ID] })
+	return g
+}
+
 // itemMessage is build's message about parts, with an item per part, which
-// a channel can also get in part.
-func itemMessage[T any](g Group, parts []T, item func(T) Item, build func(Group, []T) Message) Message {
+// a channel can also get in part. One that takes them as the total gets the
+// message about asTotal of g, whatever the type.
+func itemMessage[T any](g Group, parts []T, item func(T) Item, asTotal func(Group) Group, build func(Group, []T) Message) Message {
 	msg := build(g, parts)
 	for _, part := range parts {
 		msg.Items = append(msg.Items, item(part))
 	}
 	items := msg.Items
-	msg.subset = func(keep []bool) Message {
+	msg.subset = func(keep []bool, total bool) Message {
 		var kept []T
 		var keptItems []Item
 		left := map[string]bool{}
@@ -110,6 +123,9 @@ func itemMessage[T any](g Group, parts []T, item func(T) Item, build func(Group,
 		}
 		shown := g
 		shown.Windows = slices.DeleteFunc(slices.Clone(g.Windows), func(w quota.Window) bool { return left[w.ID] })
+		if total {
+			shown = asTotal(shown)
+		}
 		msg := build(shown, kept)
 		msg.Items = keptItems
 		return msg
@@ -240,6 +256,9 @@ func (a *Alerts) body(g Group, now time.Time) string {
 type change struct {
 	window quota.Window
 	to     string
+	// recovery is set for a window that is used up, and totalRecovery when
+	// it is the total too (groupEstimate).
+	recovery, totalRecovery *store.RecoveryEstimate
 }
 
 type recovery struct {
@@ -281,10 +300,16 @@ func (a *Alerts) buildChangeMessage(g Group, changes []change, now time.Time) Me
 	case SeverityCritical, SeverityExhausted:
 		prefix, level = "🔴", LevelTimeSensitive
 	}
+	body := a.body(g, now)
+	for _, c := range changes {
+		if c.recovery != nil {
+			body += "\n" + a.groupForecast(quota.ShortLabel(c.window.Label), c.recovery, now)
+		}
+	}
 	return Message{
 		Kind:  KindQuota,
 		Title: fmt.Sprintf("%s %s · %s", prefix, g.Label, strings.Join(parts, " / ")),
-		Body:  a.body(g, now),
+		Body:  body,
 		Level: level,
 		Label: g.Label,
 		Group: g.Key,
@@ -735,7 +760,11 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 
 		switch {
 		case severityRank[current] > severityRank[notified]:
-			changes = append(changes, change{window: w, to: current})
+			c := change{window: w, to: current}
+			if current == SeverityExhausted {
+				c.recovery, c.totalRecovery = a.groupEstimate(g, w, now)
+			}
+			changes = append(changes, c)
 		case severityRank[notified] > severityRank[current] && renewed(old, w):
 			// The baseline follows the recovered quota; otherwise an old
 			// exhausted state would suppress alerts in the next cycle.
@@ -791,7 +820,11 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 		for i, c := range changes {
 			progress[i] = thresholdDelivery(groupState.Windows[c.window.ID], c.to)
 		}
-		msg := itemMessage(g, changes, func(c change) Item { return g.item(c.to, c.window) },
+		msg := itemMessage(g, changes, func(c change) Item {
+			item := g.item(c.to, c.window)
+			item.Recovery, item.totalRecovery = c.recovery, c.totalRecovery
+			return item
+		}, a.asTotal,
 			func(g Group, changes []change) Message { return a.buildChangeMessage(g, changes, now) })
 		out := a.deliver(ctx, g, msg, progress)
 		for i, c := range changes {
@@ -809,7 +842,7 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 		for i, r := range recoveries {
 			progress[i] = groupState.Windows[r.window.ID].PendingRecovery.Delivery
 		}
-		msg := itemMessage(g, recoveries, func(r recovery) Item { return g.item(config.TypeRecovery, r.window) },
+		msg := itemMessage(g, recoveries, func(r recovery) Item { return g.item(config.TypeRecovery, r.window) }, a.asTotal,
 			func(g Group, recoveries []recovery) Message { return a.buildRecoveryMessage(g, recoveries, now) })
 		out := a.deliver(ctx, g, msg, progress)
 		for i, r := range recoveries {
@@ -828,7 +861,7 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 		for i, r := range reminders {
 			progress[i] = reminderDelivery(groupState.Windows[r.window.ID], r)
 		}
-		msg := itemMessage(g, reminders, func(r reminder) Item { return g.item(config.TypeReminder, r.window) },
+		msg := itemMessage(g, reminders, func(r reminder) Item { return g.item(config.TypeReminder, r.window) }, a.asTotal,
 			func(g Group, reminders []reminder) Message { return a.buildReminderMessage(g, reminders, now) })
 		out := a.deliver(ctx, g, msg, progress)
 		for i, r := range reminders {

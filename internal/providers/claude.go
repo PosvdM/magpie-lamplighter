@@ -36,6 +36,19 @@ func WindowLabel(id string) string {
 	return claudeWindows[id]
 }
 
+// LimitingGroup returns the raw key of the group of the same account whose
+// windows also hold up the raw group key of provider, "" for none. Claude's
+// account-wide windows count every model, so the weekly window of one model,
+// Opus, Sonnet or Fable, is of no use while one of them is used up. It does
+// not work the other way round, and paid extra usage is not considered.
+func LimitingGroup(provider, key string) string {
+	id, ok := strings.CutPrefix(key, "claude:")
+	if provider != claude.ID || !ok || claudeWindows[id] == "" {
+		return ""
+	}
+	return "claude:main"
+}
+
 var claude = &Provider{
 	ID:      "claude",
 	Title:   "Claude",

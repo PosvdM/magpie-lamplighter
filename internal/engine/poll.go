@@ -2872,6 +2872,14 @@ func (e *Engine) processAlerts(ctx context.Context, cfg config.Config, group *Gr
 	e.mu.Lock()
 	cred := e.creds[group.AuthIndex]
 	accounts := e.accountsLocked(cfg)
+	if cred != nil && e.state != nil {
+		g.Limits = map[string][]notify.Limit{}
+		for _, w := range group.Windows {
+			if w.Remaining <= notify.ExhaustedRemaining {
+				g.Limits[w.ID] = e.limitsLocked(cfg, cred, group, w.ID, now)
+			}
+		}
+	}
 	e.mu.Unlock()
 	if i := slices.IndexFunc(accounts, func(a AccountStatus) bool { return a.AuthIndex == group.AuthIndex }); i >= 0 {
 		g.Account = accountLabels(accounts)[i]

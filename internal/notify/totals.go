@@ -34,6 +34,9 @@ type Total struct {
 	// Members are the windows of all accounts of the total, each with a
 	// reading that still holds.
 	Members []TotalMember
+	// Others are the other windows of the same quota group over the same
+	// accounts, each with readings that hold. Only Members of them counts.
+	Others []Total
 }
 
 // TotalMember is the window of one account in a Total. A reset that is
@@ -44,6 +47,9 @@ type TotalMember struct {
 	Weight float64
 	Plan   string
 	Window quota.Window
+	// Limits are the other windows of the account that apply together with
+	// Window, for a Window that is used up.
+	Limits []Limit
 }
 
 // weighted returns the average of the values value gives the members of t
@@ -435,10 +441,7 @@ func totalPercent(remaining float64, exhausted bool) string {
 // It names no account and gives the item no reset time: a total has none.
 func (a *Alerts) totalMessage(t Total, kind, itemType string, remaining float64) Message {
 	group := redact.Text(t.Group)
-	value := math.Round(remaining*100) / 100
-	if value == 0 && itemType != SeverityExhausted && remaining > 0 {
-		value = 0.01
-	}
+	value := itemPercent(remaining, itemType == SeverityExhausted)
 	return Message{
 		Kind:  kind,
 		Level: LevelActive,
@@ -477,7 +480,16 @@ func (a *Alerts) totalChangeMessage(t Total, severity string, remaining float64,
 	}
 	exhausted := severity == SeverityExhausted
 	msg.Title = fmt.Sprintf("%s %s · %s %s", prefix, msg.Label, t.short(), totalPercent(remaining, exhausted))
-	msg.Body = strings.Join(a.totalBody(t, remaining, exhausted, true, now), "\n")
+	if !exhausted {
+		msg.Body = strings.Join(a.totalBody(t, remaining, exhausted, true, now), "\n")
+		return msg
+	}
+	// The next reset alone may bring nothing back, while another window of
+	// that account is used up: it is shown only when no step is known.
+	estimate := a.totalEstimate(t, now)
+	msg.Items[0].Recovery = estimate
+	lines := append(a.totalBody(t, remaining, exhausted, len(estimate.Steps) == 0, now), a.totalForecast(estimate, now)...)
+	msg.Body = strings.Join(lines, "\n")
 	return msg
 }
 
