@@ -138,12 +138,16 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 	current := a.totalSeverity(remaining, exhausted)
 	levels := [3]float64{a.Cfg.NoticeThreshold, a.Cfg.LowThreshold, a.Cfg.CriticalThreshold}
 
+	var rising []string
 	members := make(map[string]*store.TotalMember, len(t.Members))
 	long := old != nil && old.Long
 	for _, m := range t.Members {
 		member := &store.TotalMember{Weight: m.Weight, Plan: m.Plan, Remaining: read(m)}
 		if old != nil {
 			if was := old.Members[m.Key]; was != nil {
+				if member.Remaining > was.Remaining {
+					rising = append(rising, m.Key)
+				}
 				member.ResetNotices = maps.Clone(was.ResetNotices)
 				member.Undelivered = maps.Clone(was.Undelivered)
 				withReminders(member, func(ws *store.WindowState) { dropPassedReminders(ws, now) })
@@ -262,6 +266,9 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 			if msg.Kind != KindReminder && w.Reset.After(now) && roundPercent(w.Remaining) < 100 && (msg.nextReset.IsZero() || w.Reset.Before(msg.nextReset)) {
 				msg.nextReset = w.Reset
 			}
+		}
+		if msg.Kind == KindRecovery && old.PendingRecovery.At == now.Unix() {
+			msg.rising = rising
 		}
 		if t.Pool != nil && !t.Pool.attach(&msg, t) {
 			return progress, true
@@ -516,6 +523,9 @@ func (a *Alerts) totalRecoveryMessage(t Total, previous, remaining float64, now 
 func (a *Alerts) totalReminderMessage(t Total, due []totalReminder, severity string, remaining float64, now time.Time) Message {
 	msg := a.totalMessage(t, KindReminder, KindReminder, remaining)
 	msg.nextReset = due[0].window.Reset
+	for _, r := range due {
+		msg.reminding = append(msg.reminding, r.key)
+	}
 	title, head := "reminder_part", a.totalText("due_part", len(t.Members), len(due))
 	if len(due) == len(t.Members) {
 		title, head = "reminder_all", a.totalText("due_all", len(t.Members))

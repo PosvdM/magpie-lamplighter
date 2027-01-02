@@ -40,6 +40,8 @@ var ErrInboxOnly = fmt.Errorf("只存入 MCP 收件箱：%w", ErrNotConfigured)
 // Outcome is what became of a message, by item; a message without items
 // counts as one.
 type Outcome struct {
+	// A covered threshold shares the log event of the actual outage push.
+	folded bool
 	// Done marks the items with nothing left to deliver, and Progress says
 	// what is done of each; it goes into the next try of the others.
 	Done     []bool
@@ -155,19 +157,25 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 				for i, item := range part.Items {
 					part.Items[i], _ = route(channel.Filter, item)
 				}
-				if part.Group != "" && (part.Kind == KindRecovery || slices.ContainsFunc(part.Items, func(i Item) bool { return i.Type == SeverityExhausted })) {
+				if part.Group != "" && (part.Kind == KindRecovery || slices.ContainsFunc(part.Items, func(i Item) bool {
+					return i.Type == SeverityExhausted || i.Type == KindReminder && i.RemainingPercent != nil && *i.RemainingPercent <= ExhaustedRemaining
+				})) {
 					deferred = &heldBark{msg: part, channel: channel, matched: -1}
 					waiting = keep
 					continue
 				}
-				part = f.Batch.format(ctx, part, nil)
+				part = f.Batch.prepare(ctx, &channel, part)
 			}
 			if channel.Name != "Bark" {
-				part.memberKeys, part.pool = nil, nil
+				part.memberKeys, part.pool, part.rising, part.reminding = nil, nil, nil, nil
 			}
 			pushes = append(pushes, &push{channel: channel, keep: keep, msg: part})
 			merge(tried, keep)
 		}
+	}
+	if len(pushes) == 1 {
+		_, shared := pushes[0].channel.Sender.(*barkDispatch)
+		out.folded = shared && inboxErr == nil && msg.Items[0].Type != SeverityExhausted
 	}
 	var wg sync.WaitGroup
 	for _, p := range pushes {

@@ -65,6 +65,8 @@ type Message struct {
 	// total in the webhook or MCP.
 	merged     *heldBark
 	memberKeys []string
+	rising     []string
+	reminding  []string
 	back       bool
 	pool       *Pool
 	nextReset  time.Time

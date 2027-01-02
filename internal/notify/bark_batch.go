@@ -4,14 +4,15 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/config"
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
-// BarkBatch lives on the loop. Only the Bark leg of account exhaustion
-// and recovery waits for the totals. Until FlushBark the account remains
+// BarkBatch holds the account items that can share a Bark push with
+// a total in the same pass. Until FlushBark the account remains
 // undelivered, including when the loop saves state between readings.
 type BarkBatch struct {
 	Depletes func(context.Context, []string, string, time.Time) time.Time
@@ -36,6 +37,65 @@ func (b *BarkBatch) hold(h *heldBark) {
 		}
 	}
 	b.held = append(b.held, h)
+}
+
+// A lower threshold or reminder may reach Fanout before the outage it
+// describes. All selected items covered by the outage share one attempt,
+// including its error. Each still keeps its own webhook and inbox result.
+type barkDispatch struct {
+	msg    Message
+	causes map[string][]string
+	send   func() error
+}
+
+func (d *barkDispatch) Send(context.Context, Message) error { return d.send() }
+
+func (p *Pool) covers(msg Message) bool {
+	item := msg.Items[0]
+	if p == nil || p.State.Available != 0 || !p.due {
+		return false
+	}
+	n := p.State.Pending
+	if n == nil || n.Delivery.Pushed {
+		return false
+	}
+	switch item.Type {
+	case SeverityExhausted:
+		return true
+	case KindReminder:
+		// An unrelated account's pending reminder is not about the outage.
+		return len(msg.reminding) > 0 && !slices.ContainsFunc(msg.reminding, func(key string) bool {
+			return !slices.Contains(n.Causes[key], item.Window) || !slices.Contains(p.State.Members[key].Blocked, item.Window)
+		})
+	case SeverityNotice, SeverityLow, SeverityCritical:
+		for key, ids := range n.Causes {
+			if slices.Contains(ids, item.Window) && slices.Contains(p.State.Members[key].Blocked, item.Window) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (b *BarkBatch) prepare(ctx context.Context, c *Channel, msg Message) Message {
+	p := msg.pool
+	first := msg.Items[0]
+	if _, ok := route(c.Filter, Item{Scope: config.ScopeTotal, Type: SeverityExhausted}); !ok || !p.covers(msg) {
+		return b.format(ctx, msg, nil)
+	}
+	if p.outage == nil {
+		primary := Message{Kind: KindQuota, Level: LevelTimeSensitive, Label: p.Label, pool: p,
+			Items: []Item{{Scope: config.ScopeTotal, Type: SeverityExhausted, Provider: p.Provider, Group: p.Label, Window: AvailabilityWindow}}}
+		primary = b.format(ctx, primary, nil)
+		channel := *c
+		p.outage = &barkDispatch{msg: primary, causes: p.State.Pending.Causes, send: sync.OnceValue(func() error { return sendHeld(ctx, channel, primary) })}
+	}
+	c.Sender = p.outage
+	if first.Type == SeverityExhausted {
+		msg.merged = p.outage.msg.merged
+	}
+	msg.Title, msg.Body, msg.Level = p.outage.msg.Title, p.outage.msg.Body, p.outage.msg.Level
+	return msg
 }
 
 func (b *BarkBatch) format(ctx context.Context, msg Message, accountPool *Pool) Message {
@@ -65,6 +125,8 @@ func (b *BarkBatch) format(ctx context.Context, msg Message, accountPool *Pool) 
 		s.Availability = &v
 		if v.AllDown || v.Back {
 			s.Label = p.Label
+		}
+		if v.AllDown || v.Back || first.Type == KindRecovery && len(msg.rising) > 0 {
 			// Only the matching change is part of the pool message. Other
 			// items in that batch keep their own delivery and retry progress.
 			for _, h := range slices.Backward(b.held) {
@@ -72,7 +134,16 @@ func (b *BarkBatch) format(ctx context.Context, msg Message, accountPool *Pool) 
 					continue
 				}
 				j := slices.IndexFunc(h.msg.Items, func(i Item) bool {
-					return barkWindow(i.Window) != "" && i.Type == first.Type && slices.Contains(p.changed[h.msg.Group], i.Window)
+					if barkWindow(i.Window) == "" || i.Type != first.Type || i.elapsed {
+						return false
+					}
+					if v.Back && first.Window != AvailabilityWindow && first.Window != i.Window {
+						return false
+					}
+					if v.AllDown || v.Back {
+						return slices.Contains(p.changed[h.msg.Group], i.Window)
+					}
+					return first.Window == i.Window && slices.Contains(msg.rising, h.msg.Group)
 				})
 				if j < 0 {
 					continue
@@ -81,7 +152,7 @@ func (b *BarkBatch) format(ctx context.Context, msg Message, accountPool *Pool) 
 				msg.merged = h
 				i := h.msg.Items[j]
 				if i.Scope == config.ScopeAccount {
-					if v.Back {
+					if first.Type == KindRecovery {
 						s.Label, s.Items = h.msg.Label, h.msg.Items[j:j+1]
 						v.Back = false
 					} else {
@@ -130,13 +201,20 @@ func (a *Alerts) FlushBark(ctx context.Context, st *store.State, pools map[strin
 				break
 			}
 		}
-		valid := true
-		for _, i := range h.msg.Items {
+		valid := !slices.ContainsFunc(h.msg.Items, func(i Item) bool {
 			w := g.Windows[i.Window]
-			if w == nil || w.Rebase || i.Type == KindRecovery && w.PendingRecovery == nil || i.Type != KindRecovery && i.Type != w.Severity {
-				valid = false
+			if w == nil || w.Rebase {
+				return true
 			}
-		}
+			switch i.Type {
+			case KindRecovery:
+				return w.PendingRecovery == nil
+			case KindReminder:
+				return i.due == nil || !resetsWithin(w.Reset, i.due.reset, alertResetTolerance)
+			default:
+				return i.Type != w.Severity
+			}
+		})
 		if !valid {
 			continue
 		}
@@ -149,8 +227,18 @@ func (a *Alerts) FlushBark(ctx context.Context, st *store.State, pools map[strin
 			}
 		}
 		part := h.msg
-		if h.matched >= 0 {
-			part.Items = slices.Delete(slices.Clone(part.Items), h.matched, h.matched+1)
+		part.Items = nil
+		var included []int
+		for j, i := range h.msg.Items {
+			if j == h.matched {
+				continue
+			}
+			if pool != nil && i.Type == KindReminder && pool.outage != nil && slices.Contains(pool.outage.causes[h.msg.Group], i.Window) {
+				h.pushed[j] = h.pushed[j] || pool.outage.send() == nil
+				continue
+			}
+			included = append(included, j)
+			part.Items = append(part.Items, i)
 		}
 		sent := false
 		if len(part.Items) > 0 {
@@ -167,11 +255,17 @@ func (a *Alerts) FlushBark(ctx context.Context, st *store.State, pools map[strin
 			}
 		}
 		for j, i := range h.msg.Items {
-			if !h.pushed[j] && (!sent || j == h.matched) {
+			if !h.pushed[j] && (!sent || !slices.Contains(included, j)) {
 				continue
 			}
 			w := g.Windows[i.Window]
-			if i.Type == KindRecovery {
+			if i.Type == KindReminder {
+				if h.inboxFailed[j] {
+					noteReminder(w, *i.due, store.Delivery{Pushed: true})
+				} else {
+					recordReminders(w, *i.due)
+				}
+			} else if i.Type == KindRecovery {
 				if h.inboxFailed[j] {
 					w.PendingRecovery.Delivery.Pushed = true
 				} else {

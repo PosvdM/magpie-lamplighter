@@ -166,7 +166,10 @@ func TestCompactBarkRecovery(t *testing.T) {
 	checkCompact(t, s, "🟢 Claude#e2 · 5h recovered to 100%", "Available accounts: 1/2")
 	s.English = false
 	a.Available = 0
-	checkCompact(t, s, title, "当前可用账号 0/2")
+	checkCompact(t, s, "⚪ Claude#e2 · 5h 回升至 100%", "仍无可用账号")
+	s.English = true
+	checkCompact(t, s, "⚪ Claude#e2 · 5h rose to 100%", "No accounts available yet")
+	s.English = false
 	a.Available = -1
 	checkCompact(t, s, title, "今天 21:40 重置")
 	for _, v := range []float64{-1, 101, math.Inf(1), math.NaN()} {

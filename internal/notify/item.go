@@ -22,6 +22,7 @@ const (
 // keeps it in place of the text. It holds no text of a third party.
 type Item struct {
 	elapsed bool
+	due     *reminder
 	// Type is one of the types of notification_channels.
 	Type string `json:"type"`
 	// Scope is ScopeAccount, ScopeTotal, ScopeGlobal or ScopeBoth.

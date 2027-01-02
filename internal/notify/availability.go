@@ -28,10 +28,13 @@ type Pool struct {
 	down, back bool
 	carrier    *Message
 	summary    BarkAvailability
+	outage     *barkDispatch
+	due        bool
 }
 
 func (p *Pool) Begin(old *store.AvailabilityState, now time.Time) {
 	s := &p.State
+	p.due = true
 	p.summary = BarkAvailability{Available: s.Available, Total: len(s.Members)}
 	if len(p.Blockers) > 0 {
 		var times []time.Time
@@ -77,6 +80,8 @@ func (p *Pool) Begin(old *store.AvailabilityState, now time.Time) {
 		if old.Pending != nil {
 			n := *old.Pending
 			s.Pending = &n
+			wait := time.Unix(n.RetryAt, 0).Sub(now)
+			p.due = wait <= 0 || wait > totalRetryGap
 		}
 		return
 	}
@@ -98,13 +103,21 @@ func (p *Pool) Begin(old *store.AvailabilityState, now time.Time) {
 			}
 		}
 	}
+	if p.down {
+		n.Causes = p.changed
+	}
 	s.Pending = n
 }
 
 // attach gives the first exhausted window spanning this entire pool the
 // outage. A change of the blocking windows is not a second outage.
 func (p *Pool) attach(msg *Message, t Total) bool {
+	// A partial total is still about this pool but cannot carry the
+	// entire outage or its end.
 	if len(t.Members) != len(p.State.Members) {
+		if msg.Items[0].Type != SeverityExhausted {
+			msg.pool = p
+		}
 		return true
 	}
 	msg.pool = p
@@ -120,8 +133,8 @@ func (p *Pool) attach(msg *Message, t Total) bool {
 			return false
 		}
 	case KindRecovery:
-		if pair := p.State.Pair; pair != nil && pair.Total == t.WindowID && p.State.Available > 0 {
-			msg.back = true
+		if pair := p.State.Pair; pair != nil && pair.Total == t.WindowID && pair.Window == t.WindowID {
+			msg.rising = append(msg.rising, pair.Group)
 		}
 		if p.back && p.State.Pending != nil {
 			for _, ids := range p.changed {
@@ -150,7 +163,7 @@ func (a *Alerts) FinishPool(ctx context.Context, p *Pool, now time.Time) bool {
 		s.Pending = nil
 		return false
 	}
-	if wait := time.Unix(n.RetryAt, 0).Sub(now); wait > 0 && wait <= totalRetryGap {
+	if !p.due {
 		return false
 	}
 	msg := p.carrier

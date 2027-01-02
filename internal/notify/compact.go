@@ -143,6 +143,13 @@ func CompactBark(s BarkSummary) (title, body string) {
 		if count := s.count(); count != "" {
 			body = count
 		}
+		if a := s.Availability; a != nil && a.Total > 0 && a.Available == 0 {
+			what := scope + barkPairs(names, values)
+			if recovered && shared {
+				what = windows + " " + scope + s.text("回升至 ", "rose to ") + value
+			}
+			return s.title("⚪", what), s.text("仍无可用账号", "No accounts available yet")
+		}
 		// 换周期后第一次读数也可能已用完，不据此声称账号可用。
 		what := scope + s.text("周期更新", "new cycle") + " · " + barkPairs(names, values)
 		if recovered {

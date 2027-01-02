@@ -149,8 +149,10 @@ type PoolMember struct {
 }
 
 type AvailabilityNotice struct {
-	At      int64 `json:"at"`
-	RetryAt int64 `json:"retry_at,omitempty"`
+	// Causes limits merging on a retry to windows involved in the outage.
+	Causes  map[string][]string `json:"causes,omitempty"`
+	At      int64               `json:"at"`
+	RetryAt int64               `json:"retry_at,omitempty"`
 	// Classes lists recovery settings that apply to the returning accounts.
 	Classes  []bool   `json:"classes,omitempty"`
 	Delivery Delivery `json:"delivery,omitzero"`

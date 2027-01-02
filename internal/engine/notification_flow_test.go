@@ -41,11 +41,12 @@ type flowRig struct {
 	mcp    *MCPBackend
 	feeds  []*resetFeed
 
-	mu       sync.Mutex
-	accounts []*flowAccount
-	barkDown bool
-	pushed   []string // the titles and bodies Bark accepted
-	records  string   // the records of both reset sites
+	mu           sync.Mutex
+	accounts     []*flowAccount
+	barkDown     bool
+	barkAttempts int
+	pushed       []string // the titles and bodies Bark accepted
+	records      string   // the records of both reset sites
 
 	cursor string
 	ids    map[string]bool
@@ -81,6 +82,9 @@ func (r *flowRig) serve(w http.ResponseWriter, req *http.Request) {
 	var data []any
 	switch {
 	case strings.HasPrefix(req.URL.Path, "/bark/"):
+		if !strings.HasPrefix(req.URL.Path, "/bark/hook ") {
+			r.barkAttempts++
+		}
 		if r.barkDown && !strings.HasPrefix(req.URL.Path, "/bark/hook ") {
 			http.Error(w, "down", http.StatusBadGateway)
 			return
