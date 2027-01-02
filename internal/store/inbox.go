@@ -46,9 +46,11 @@ type InboxItem struct {
 	Window           string    `json:"window,omitempty"`
 	RemainingPercent *float64  `json:"remaining_percent,omitempty"`
 	ResetAt          string    `json:"reset_at,omitempty"`
-	Source           string    `json:"source,omitempty"`
-	Models           []string  `json:"models,omitempty"`
-	Confidence       *float64  `json:"confidence,omitempty"`
+	// RecoveryEstimate is only in an item of type exhausted.
+	RecoveryEstimate *RecoveryEstimate `json:"recovery_estimate,omitempty"`
+	Source           string            `json:"source,omitempty"`
+	Models           []string          `json:"models,omitempty"`
+	Confidence       *float64          `json:"confidence,omitempty"`
 }
 
 // InboxQuery selects a page. After and Since exclude each other; without

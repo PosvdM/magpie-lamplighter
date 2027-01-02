@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/config"
+	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
 // Scopes of an Item besides config.ScopeAccount and config.ScopeTotal.
@@ -36,6 +37,10 @@ type Item struct {
 	// ResetAt is the known time of the reset in RFC 3339, empty for a
 	// date, a range or a deadline.
 	ResetAt string `json:"reset_at,omitempty"`
+	// Recovery is when the window is expected to have quota again, for
+	// TypeExhausted only. Unlike ResetAt, it counts the other windows that
+	// apply, and it is an estimate.
+	Recovery *store.RecoveryEstimate `json:"recovery_estimate,omitempty"`
 	// Source is the kind of the site a reset signal comes from
 	// (ResetSource Kind).
 	Source string   `json:"source,omitempty"`

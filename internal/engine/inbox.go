@@ -25,6 +25,9 @@ const inboxFileName = "notifications.json"
 const (
 	inboxMaxText   = 120 // characters of a group, account or window
 	inboxMaxModels = 20
+	// The steps and the other windows of a recovery estimate.
+	inboxMaxSteps   = 20
+	inboxMaxWindows = 10
 )
 
 // inboxModel is a model or model scope of a reset site, such as gemini or
@@ -83,6 +86,9 @@ func inboxItem(item notify.Item) (out store.InboxItem, ok bool) {
 			out.Account = inboxText(item.Account)
 		}
 		out.RemainingPercent = inboxPercent(item.RemainingPercent)
+		if item.Type == "exhausted" {
+			out.RecoveryEstimate = inboxRecovery(item.Recovery)
+		}
 	case "reset_scheduled", "reset_completed":
 		provider, known := inboxSources[item.Source]
 		if !known || item.Scope != "global" {
@@ -99,6 +105,31 @@ func inboxItem(item notify.Item) (out store.InboxItem, ok bool) {
 		return out, false
 	}
 	return out, true
+}
+
+// inboxRecovery is r with what is valid of it, and the earliest steps when
+// there are too many; what is left out makes it incomplete.
+func inboxRecovery(r *store.RecoveryEstimate) *store.RecoveryEstimate {
+	if r == nil {
+		return nil
+	}
+	out := &store.RecoveryEstimate{Steps: []store.RecoveryStep{}, Incomplete: r.Incomplete}
+	for _, step := range r.Steps {
+		at, err := time.Parse(time.RFC3339, step.At)
+		percent := inboxPercent(&step.RemainingPercent)
+		if err != nil || percent == nil || len(out.Steps) == inboxMaxSteps {
+			out.Incomplete = true
+			continue
+		}
+		out.Steps = append(out.Steps, store.RecoveryStep{At: at.Format(time.RFC3339), RemainingPercent: *percent})
+	}
+	for _, w := range r.OtherWindows {
+		name, percent := inboxText(w.Window), inboxPercent(&w.RemainingPercent)
+		if name != "" && percent != nil && len(out.OtherWindows) < inboxMaxWindows {
+			out.OtherWindows = append(out.OtherWindows, store.WindowRemaining{Window: name, RemainingPercent: *percent})
+		}
+	}
+	return out
 }
 
 // inboxText is s on one line, bounded and with every email masked, as the

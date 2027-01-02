@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"cmp"
 	"context"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -59,6 +61,7 @@ func (e *Engine) processTotals(ctx context.Context, cfg config.Config, now time.
 	}
 	totals := e.quotaTotalsLocked(cfg, now, "")
 	e.mu.Unlock()
+	others := otherTotals(totals)
 	keys := make([]string, 0, len(totals))
 	for key := range totals {
 		keys = append(keys, key)
@@ -84,7 +87,7 @@ func (e *Engine) processTotals(ctx context.Context, cfg config.Config, now time.
 		}
 		before := stored.Clone()
 		tried := e.alerts.ProcessTotal(ctx, e.state, notify.Total{
-			Key: key, Provider: t.provider, Group: t.label, WindowID: t.window, Hidden: hidden, Members: t.members,
+			Key: key, Provider: t.provider, Group: t.label, WindowID: t.window, Hidden: hidden, Members: t.members, Others: others[key],
 		}, now)
 		if !reflect.DeepEqual(before, e.state.Totals[key]) {
 			e.dirty = true
@@ -95,6 +98,90 @@ func (e *Engine) processTotals(ctx context.Context, cfg config.Config, now time.
 			e.saveState()
 		}
 	}
+}
+
+// otherTotals returns, by the key of each total, the totals of the other
+// windows of its quota groups, 5-hour window first. Only those of the same
+// accounts count, each with a reading that holds: another set of accounts
+// would pass for the same scope, and one account alone would show its quota.
+func otherTotals(totals map[string]*quotaTotal) map[string][]notify.Total {
+	same := func(x, y notify.TotalMember) bool { return x.Key == y.Key }
+	out := map[string][]notify.Total{}
+	for key, t := range totals {
+		for otherKey, other := range totals {
+			if otherKey != key && !other.missing && !other.stale && len(other.members) > 0 && slices.EqualFunc(t.members, other.members, same) {
+				out[key] = append(out[key], notify.Total{Key: otherKey, WindowID: other.window, Members: other.members})
+			}
+		}
+		slices.SortFunc(out[key], func(x, y notify.Total) int {
+			return cmp.Or(cmp.Compare(windowOrder(x.Members[0].Window), windowOrder(y.Members[0].Window)), cmp.Compare(x.Key, y.Key))
+		})
+	}
+	return out
+}
+
+// limitsLocked returns the windows that apply together with the window id of
+// g, a group of cred, for its recovery estimate: the other windows of the
+// group and, for the weekly window of one model, which has a group of its
+// own but the same source label, those of the account's main group. Groups
+// with another label are quota of their own. The caller holds mu and runs on
+// the loop, which owns e.state.
+func (e *Engine) limitsLocked(cfg config.Config, cred *Cred, g *GroupView, id string, now time.Time) []notify.Limit {
+	limits := e.groupLimitsLocked(cfg, cred, g.Key, g, id, now)
+	if p := providers.Lookup(g.Provider); p != nil && len(p.KeptGroups) > 0 && p.KeptGroups[0].SourceLabel == g.SourceLabel {
+		if main := g.Provider + ":" + g.AuthIndex + ":" + p.KeptGroups[0].Key; main != g.Key {
+			for _, l := range e.groupLimitsLocked(cfg, cred, main, e.groups[main], "", now) {
+				l.Apart = true
+				limits = append(limits, l)
+			}
+		}
+	}
+	return limits
+}
+
+// groupLimitsLocked returns the windows of g, the group key of cred or nil,
+// other than except, and the ones it should have but does not show.
+func (e *Engine) groupLimitsLocked(cfg config.Config, cred *Cred, key string, g *GroupView, except string, now time.Time) []notify.Limit {
+	var out []notify.Limit
+	shown := map[string]bool{except: true}
+	if g != nil {
+		for _, w := range g.Windows {
+			if shown[w.ID] {
+				continue
+			}
+			shown[w.ID] = true
+			window := g.ownWindow(w)
+			out = append(out, notify.Limit{Window: window, Unread: !e.readingHoldsLocked(cfg, cred, g, w, window, now)})
+		}
+	}
+	if e.state == nil || e.state.Groups[key] == nil {
+		return out
+	}
+	rawKeys := map[string]bool{strings.TrimPrefix(key, cred.Provider+":"+cred.AuthIndex+":"): true}
+	for _, id := range slices.Sorted(maps.Keys(e.state.Groups[key].Windows)) {
+		if shown[id] || !e.windowMissingLocked(cred, rawKeys, id) {
+			continue
+		}
+		window := quota.Window{ID: id, Remaining: 100}
+		switch providers.WindowKind(id) {
+		case quota.KindFiveHour:
+			window.Period = quota.FiveHours
+		case quota.KindSevenDay:
+			window.Period = quota.SevenDays
+		}
+		out = append(out, notify.Limit{Window: window, Unread: true})
+	}
+	return out
+}
+
+// ownWindow is w, a window of g, without a reset that is not its own
+// (GroupView placeholder).
+func (g *GroupView) ownWindow(w WindowView) quota.Window {
+	window := w.Window
+	if g.placeholder && quota.IsFiveHour(window) {
+		window.Reset = time.Time{}
+	}
+	return window
 }
 
 // singleQuotaWindow reports whether the quota group groupKey is of the only
@@ -146,10 +233,7 @@ func (e *Engine) quotaTotalsLocked(cfg config.Config, now time.Time, only string
 			}
 			t.rawKeys[strings.TrimPrefix(g.Key, g.Provider+":"+g.AuthIndex+":")] = true
 			t.pins[g.AuthIndex] = true
-			window := w.Window
-			if g.placeholder && quota.IsFiveHour(window) {
-				window.Reset = time.Time{}
-			}
+			window := g.ownWindow(w)
 			t.stale = t.stale || !e.readingHoldsLocked(cfg, cred, g, w, window, now)
 			plan := providers.PlanOf(cred.Provider, e.plans[cred.AuthIndex])
 			weight := cfg.AccountWeights[cred.Name]
@@ -159,7 +243,11 @@ func (e *Engine) quotaTotalsLocked(cfg config.Config, now time.Time, only string
 			if !(weight > 0) {
 				weight = 1
 			}
-			t.members = append(t.members, notify.TotalMember{Key: g.Key, Weight: weight, Plan: plan.Name, Window: window})
+			member := notify.TotalMember{Key: g.Key, Weight: weight, Plan: plan.Name, Window: window}
+			if window.Remaining <= notify.ExhaustedRemaining {
+				member.Limits = e.limitsLocked(cfg, cred, g, w.ID, now)
+			}
+			t.members = append(t.members, member)
 		}
 	}
 	for key, stored := range e.state.Totals {

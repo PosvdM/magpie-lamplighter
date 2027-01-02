@@ -19,7 +19,7 @@ Lamplighter 是一个 Go 程序。Magpie 的插件 `magpie-lamplighter`（npm �
 | `internal/models` | 缓存网关的模型列表，提供按新旧排列候选模型的工具 |
 | `internal/ignite` | 点火时间计算、滑动重置判断、失败分类和失败保护 |
 | `internal/failure` | 把点火和额度查询的上游错误分成凭证失效、账号停用、限流，并提炼一句话摘要 |
-| `internal/notify` | 额度提醒和多账号合计的提醒、按渠道过滤、Bark 和 webhook 发送、第三方重置信号的读取和转发 |
+| `internal/notify` | 额度提醒和多账号合计的提醒、耗尽后的预计恢复、按渠道过滤、Bark 和 webhook 发送、第三方重置信号的读取和转发 |
 | `internal/release` | 读取 GitHub 上的最新 Release，比较版本号 |
 | `internal/store` | `state.json`、MCP 通知收件箱、额度历史和实例锁 |
 | `internal/redact` | 错误文本离开进程或写入磁盘前的脱敏，见“错误文本的脱敏” |
@@ -523,9 +523,10 @@ Magpie 在转发请求时按自己的规则选择账号。Lamplighter 读不到�
 | `group`、`window`、`remaining_percent` | 额度组名称、窗口 ID、剩余百分比，只有 `account` 和 `total` 有 |
 | `account` | 当时的账号标识，与其他工具相同，只有 `account` 有 |
 | `reset_at` | 已知的重置时间或预告时间，不代表额度已经可用 |
+| `recovery_estimate` | 预计恢复，只有 `exhausted` 有，见“通知”的“耗尽后的预计恢复”。0.11.0 写入的通知没有这一项 |
 | `source`、`models`、`confidence` | `codex_reset` 或 `agy_reset`、涉及的模型、可信度（0～100），只有 `global` 有 |
 
-通知由模型读取，所以 `engine.inboxItem` 只接受上述取值和已支持的服务，丢弃其他通知；邮箱打码，文字去掉控制字符并截到 120 个字符，不像模型 ID 的模型名和不属于该范围的字段不保留。推送的标题和正文、站点帖子、错误文字和内部 key 不进入收件箱。新增字段时沿用这一规则，不加入任意文字。
+通知由模型读取，所以 `engine.inboxItem` 只接受上述取值和已支持的服务，丢弃其他通知；邮箱打码，文字去掉控制字符并截到 120 个字符，不像模型 ID 的模型名和不属于该范围的字段不保留。`recovery_estimate` 最多保留最早的 20 个阶段和 10 个其他窗口，时间或百分比无效的项丢弃；丢弃了阶段时 `incomplete` 为 `true`（`inboxRecovery`）。推送的标题和正文、站点帖子、错误文字和内部 key 不进入收件箱。新增字段时沿用这一规则，不加入任意文字。
 
 **写入**：`engine.enqueueNotifications` 接收按 MCP 渠道的范围和类型选出的通知，写入文件后才返回。写入失败时这一批都不保留，调用方可以重试。调用方不能持有 `engine.mu`。
 
@@ -902,7 +903,7 @@ Bark 请求为 `GET {bark_url}/{标题}/{正文}?group&level&icon&url`，标题�
 
 **推送**（`notify.Alerts.ProcessTotal`，文字在 `internal/notify/totals.go`）：每个窗口、每种类型各发一条，`Message.Items` 中有一项，`scope` 为 `total`。标题和正文不写账号名，`Items` 不带 `reset_at`，因为合计没有统一的重置时间。
 
-- 额度下降：等级比已通知等级差时推送。正文附上已使用的账号中最早的重置时间，并写明是“下一个账号重置”。
+- 额度下降：等级比已通知等级差时推送。正文附上已使用的账号中最早的重置时间，并写明是“下一个账号重置”；耗尽时改为附上预计恢复，没有已知阶段时才保留这一行，因为最早重置的账号可能还受其他窗口限制。
 - 恢复：合计比上次恢复以来的最低值（`rise_from`）高出 `RecoveryJump` 及以上才算恢复，并重新计算已通知等级，较小的回升不算。`all` 模式下每次恢复都推送，各账号错开重置时可能推送多次。`after_critical` 模式下，合计曾降到临界值（`lowest`），并且回升到临界值以上、比最低值高出 `RecoveryJump` 及以上时推送一次，此后其他账号重置不再推送。
 - 恢复只依据实际读数。Claude 和 agy-cli 的窗口过了重置时间、还没有重新读取时（`quota.Window.Elapsed`），计算等级按 100% 计入，与图表相同；判断恢复仍用重置前的读数，等 Magpie 读到新读数后再推送。因此合计的恢复可能晚于单账号的恢复通知。
 - 重置前提醒：按 `reset_reminder` 和 `reset_reminder_hours`，以各账号自己的重置时间判断，写明几个账号中有几个即将重置，并列出它们的时间。剩余四舍五入为 100% 的账号不提醒；`has_remaining` 模式按该账号自己的剩余判断。每个账号的每个提前时间在一个周期内只提醒一次。
@@ -918,6 +919,43 @@ Bark 请求为 `GET {bark_url}/{标题}/{正文}?group&level&icon&url`，标题�
 **只有一个账号**：只有一个账号有这个窗口时不计算合计，并删除已有的基线。`engine.singleQuotaWindow` 判断这种情况，这时单账号的通知同时代表合计。其他账号只是暂时缺少读数，或从未被读到过时，它返回 `false`。
 
 基线存在 `state.json` 的 `totals` 中，键为 `<服务>|<SourceLabel>|<窗口 ID>`，包括各账号的权重、套餐、最近的实际读数、已发的重置前提醒和投递进度。没有 `totals` 的旧文件照常加载，第一次计算时建立基线。
+
+### 耗尽后的预计恢复
+
+范围为 `account` 或 `total` 的 `exhausted` 通知带有 `recovery_estimate`（`store.RecoveryEstimate`），Bark 和 webhook 的正文显示同样的内容。它只用通知生成时内存中的读数计算，不查询或刷新额度，也不影响恢复通知。计算在 `internal/notify/forecast.go` 中，单账号和合计共用。
+
+```json
+{
+  "steps": [
+    {"at": "2027-01-02T17:00:00+08:00", "remaining_percent": 50},
+    {"at": "2027-01-03T09:00:00+08:00", "remaining_percent": 100}
+  ],
+  "incomplete": false,
+  "other_windows": [{"window": "7d", "remaining_percent": 42}]
+}
+```
+
+| 字段 | 内容 |
+| --- | --- |
+| `steps` | 预计恢复的各个阶段，按时间升序，同一秒的合并；没有已知时间时为空数组。`at` 带 Lamplighter 时区的偏移（`config.Location`），UTC 写作 `Z` |
+| `steps[].remaining_percent` | 从 `at` 起，这个窗口预计可用的累计百分比，假设期间没有新用量、重置后回满。合计按全部账号的权重计算，包括时间未知的账号 |
+| `incomplete` | 有账号的恢复时间未知，或阶段过多没有全部列出 |
+| `other_windows` | 同一范围、同一额度组中其他窗口当时的剩余百分比，`window` 为 `5h`、`7d` 或长度（如 `30d`）；没有可靠读数时不输出 |
+
+**每个账号的恢复时间**（`recoversAt`）：取这个窗口和同时适用的其他窗口中，已用完的窗口里最晚的重置时间。例如 5 小时窗口 17:00 重置、7 天窗口三天后重置，两者都用完时，5 小时额度三天后才可用。`reset_at` 仍是这个窗口自己的重置时间，两者可能不同。
+
+**同时适用的窗口**（`engine.limitsLocked`）：同一账号、同一额度组的其他窗口。Claude 的 Opus 和 Sonnet 周额度各自成组，但 `SourceLabel` 与主额度组相同，计算它们时还包括主额度组的 5 小时和 7 天窗口；反过来，它们用完不限制主额度组。`SourceLabel` 不同的组（如 Fable、Antigravity 的两个额度池）单独计算，互不影响。
+
+**时间未知**：以下情况不推算时间，这个账号不计入 `steps`，`incomplete` 为 `true`。
+
+- 用完的窗口没有重置时间，重置时间已过但还没有新读数，或读数已失效。重置时间已过不等于额度已恢复。
+- 其他窗口可能已用完：读数已失效（`readingHoldsLocked`）、过了重置时间后还没有重新读取（`quota.Window.Elapsed`），或应有这个窗口却没有读数（`windowMissingLocked`）。没有新用量时，这样的窗口最晚在一个周期后可用，所以已知的恢复时间不早于“现在加一个周期”时，它不影响结果。例如 7 天额度两天后重置时，不需要知道 5 小时窗口的状态。
+
+agy-cli 账号占位窗口的重置时间不是真实的，按没有重置时间处理；占位窗口是满的，不限制恢复。
+
+合计的 `other_windows` 只包括账号完全相同、每个账号的读数都有效的窗口，否则会把另一组账号的额度当作同一范围，或显示出其中一个账号的额度。
+
+**推送文字**：每个阶段一行，写明日期、时间、从发送时起的等待时长和累计百分比，同一分钟的阶段合并。最多显示最早的 4 个阶段（`forecastSteps`），其余写明还有几个。合计的文字不写账号。渠道只选中一部分窗口时，预计恢复只显示选中的窗口，时间仍按全部适用的窗口计算。推送失败后重试时，按当时的读数重新计算。
 
 ### 渠道
 

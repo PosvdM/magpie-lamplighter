@@ -60,7 +60,7 @@
 | 类型 | 通知 |
 | --- | --- |
 | `notice`、`low`、`critical` | 剩余额度降到第一、二、三档阈值 |
-| `exhausted` | 额度用完 |
+| `exhausted` | 额度用完，附[预计恢复](./architecture.md#耗尽后的预计恢复)的时间 |
 | `recovery` | 额度恢复 |
 | `reminder` | 重置前提醒 |
 | `reset_scheduled`、`reset_completed` | 重置站点的排期（包括排期更新）和完成记录，不受 `scopes` 限制 |

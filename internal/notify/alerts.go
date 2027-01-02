@@ -74,6 +74,9 @@ type Group struct {
 	// Single marks the windows, by ID, that no other account has: their
 	// items stand for the account and the total (ScopeBoth).
 	Single map[string]bool
+	// Limits are the other windows that apply together with a used-up
+	// window, by the ID of that window, for its RecoveryEstimate.
+	Limits map[string][]Limit
 }
 
 // item returns the item of type kind about window w of g.
@@ -240,6 +243,8 @@ func (a *Alerts) body(g Group, now time.Time) string {
 type change struct {
 	window quota.Window
 	to     string
+	// recovery is set for a window that is used up.
+	recovery *store.RecoveryEstimate
 }
 
 type recovery struct {
@@ -281,10 +286,16 @@ func (a *Alerts) buildChangeMessage(g Group, changes []change, now time.Time) Me
 	case SeverityCritical, SeverityExhausted:
 		prefix, level = "🔴", LevelTimeSensitive
 	}
+	body := a.body(g, now)
+	for _, c := range changes {
+		if c.recovery != nil {
+			body += "\n" + a.groupForecast(quota.ShortLabel(c.window.Label), c.recovery, now)
+		}
+	}
 	return Message{
 		Kind:  KindQuota,
 		Title: fmt.Sprintf("%s %s · %s", prefix, g.Label, strings.Join(parts, " / ")),
-		Body:  a.body(g, now),
+		Body:  body,
 		Level: level,
 		Label: g.Label,
 		Group: g.Key,
@@ -735,7 +746,11 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 
 		switch {
 		case severityRank[current] > severityRank[notified]:
-			changes = append(changes, change{window: w, to: current})
+			c := change{window: w, to: current}
+			if current == SeverityExhausted {
+				c.recovery = a.groupEstimate(g, w, now)
+			}
+			changes = append(changes, c)
 		case severityRank[notified] > severityRank[current] && renewed(old, w):
 			// The baseline follows the recovered quota; otherwise an old
 			// exhausted state would suppress alerts in the next cycle.
@@ -791,7 +806,11 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 		for i, c := range changes {
 			progress[i] = thresholdDelivery(groupState.Windows[c.window.ID], c.to)
 		}
-		msg := itemMessage(g, changes, func(c change) Item { return g.item(c.to, c.window) },
+		msg := itemMessage(g, changes, func(c change) Item {
+			item := g.item(c.to, c.window)
+			item.Recovery = c.recovery
+			return item
+		},
 			func(g Group, changes []change) Message { return a.buildChangeMessage(g, changes, now) })
 		out := a.deliver(ctx, g, msg, progress)
 		for i, c := range changes {
