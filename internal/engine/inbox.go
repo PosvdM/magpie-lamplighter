@@ -86,6 +86,9 @@ func inboxItem(item notify.Item) (out store.InboxItem, ok bool) {
 			out.Account = inboxText(item.Account)
 		}
 		out.RemainingPercent = inboxPercent(item.RemainingPercent)
+		if n := item.AvailableAccounts; item.Scope == "total" && item.Window == notify.AvailabilityWindow && n != nil && *n >= 0 && *n <= item.TotalAccounts && item.TotalAccounts > 0 {
+			out.AvailableAccounts, out.TotalAccounts = new(*n), item.TotalAccounts
+		}
 		if item.Type == "exhausted" {
 			out.RecoveryEstimate = inboxRecovery(item.Recovery)
 		}

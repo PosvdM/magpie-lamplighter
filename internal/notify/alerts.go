@@ -81,7 +81,7 @@ type Group struct {
 
 // item returns the item of type kind about window w of g.
 func (g Group) item(kind string, w quota.Window) Item {
-	item := Item{Type: kind, Scope: config.ScopeAccount, Provider: g.Provider, Group: g.SourceLabel,
+	item := Item{elapsed: !w.Elapsed.IsZero(), Type: kind, Scope: config.ScopeAccount, Provider: g.Provider, Group: g.SourceLabel,
 		Account: g.Account, Window: w.ID, ResetAt: formatReset(w.Reset)}
 	if g.Single[w.ID] {
 		item.Scope = ScopeBoth
@@ -687,10 +687,10 @@ func (a *Alerts) deliver(ctx context.Context, g Group, msg Message, progress []s
 		return out
 	}
 	out := SendItems(ctx, a.Sender, msg, progress)
-	if out.Sent != nil && a.OnSent != nil {
+	if !out.folded && out.Sent != nil && a.OnSent != nil {
 		a.OnSent(*out.Sent)
 	}
-	if out.Failed != nil && a.OnError != nil {
+	if !out.folded && out.Failed != nil && a.OnError != nil {
 		a.OnError(*out.Failed, out.Err)
 	}
 	return out
@@ -861,7 +861,7 @@ func (a *Alerts) ProcessGroup(ctx context.Context, st *store.State, g Group, now
 		for i, r := range reminders {
 			progress[i] = reminderDelivery(groupState.Windows[r.window.ID], r)
 		}
-		msg := itemMessage(g, reminders, func(r reminder) Item { return g.item(config.TypeReminder, r.window) }, a.asTotal,
+		msg := itemMessage(g, reminders, func(r reminder) Item { i := g.item(config.TypeReminder, r.window); i.due = &r; return i }, a.asTotal,
 			func(g Group, reminders []reminder) Message { return a.buildReminderMessage(g, reminders, now) })
 		out := a.deliver(ctx, g, msg, progress)
 		for i, r := range reminders {

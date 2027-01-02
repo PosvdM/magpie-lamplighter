@@ -23,6 +23,7 @@ const totalRetryGap = 5 * time.Minute
 
 // Total is one window of a quota group over several accounts.
 type Total struct {
+	Pool *Pool
 	// Key is the key of its baseline in store.State Totals.
 	Key      string
 	Provider string
@@ -133,15 +134,20 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 	}
 	remaining, exhausted := t.weighted(func(m TotalMember) float64 { return m.Window.Remaining })
 	measured, measuredOut := t.weighted(read)
+	a.retryCarrier(t, remaining, exhausted, now)
 	current := a.totalSeverity(remaining, exhausted)
 	levels := [3]float64{a.Cfg.NoticeThreshold, a.Cfg.LowThreshold, a.Cfg.CriticalThreshold}
 
+	var rising []string
 	members := make(map[string]*store.TotalMember, len(t.Members))
 	long := old != nil && old.Long
 	for _, m := range t.Members {
 		member := &store.TotalMember{Weight: m.Weight, Plan: m.Plan, Remaining: read(m)}
 		if old != nil {
 			if was := old.Members[m.Key]; was != nil {
+				if member.Remaining > was.Remaining {
+					rising = append(rising, m.Key)
+				}
 				member.ResetNotices = maps.Clone(was.ResetNotices)
 				member.Undelivered = maps.Clone(was.Undelivered)
 				withReminders(member, func(ws *store.WindowState) { dropPassedReminders(ws, now) })
@@ -195,7 +201,8 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 	mode := a.Cfg.RecoveryNotify.For(sevenDay)
 	rose := measured-old.RiseFrom >= RecoveryJump
 	left := old.Lowest <= critical && measured > critical && measured-old.Lowest >= RecoveryJump
-	if rose || left {
+	newRecovery := rose || left
+	if newRecovery {
 		p := &store.TotalRecovery{At: now.Unix(), Previous: old.RiseFrom, Rose: rose, LeftCritical: left}
 		if left {
 			p.Previous = math.Min(p.Previous, old.Lowest)
@@ -206,7 +213,10 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 			if news := mode == config.RecoveryAll && rose || mode == config.RecoveryAfterCritical && left; !news {
 				// The same notification, such as of a total that left the
 				// critical threshold before this rise.
+				newRecovery = false
+				p.At = was.At
 				p.Delivery = was.Delivery
+				p.Back = was.Back
 			}
 		}
 		old.PendingRecovery = p
@@ -247,22 +257,64 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 		}
 	}
 
-	if wait := time.Unix(old.RetryAt, 0).Sub(now); old.RetryAt != 0 && wait > 0 && wait <= totalRetryGap && !t.Hidden {
-		return false
+	wait := time.Unix(old.RetryAt, 0).Sub(now)
+	waiting := wait > 0 && wait <= totalRetryGap && !t.Hidden
+	if waiting {
+		// Earlier failures (including reminders) must not delay a new
+		// recovery until after the pool has already announced it.
+		if !newRecovery || !t.Pool.returns(t.WindowID) {
+			return false
+		}
+	} else {
+		old.RetryAt = 0
 	}
-	old.RetryAt = 0
 	// deliver sends msg, of whose earlier tries progress is done, and
 	// reports whether nothing of it is left to deliver.
 	deliver := func(msg Message, progress store.Delivery) (store.Delivery, bool) {
+		for _, member := range t.Members {
+			msg.memberKeys = append(msg.memberKeys, member.Key)
+			w := member.Window
+			if msg.Kind != KindReminder && w.Reset.After(now) && roundPercent(w.Remaining) < 100 && (msg.nextReset.IsZero() || w.Reset.Before(msg.nextReset)) {
+				msg.nextReset = w.Reset
+			}
+		}
+		if msg.Kind == KindRecovery {
+			msg.ref = store.BarkRef{Key: t.Key, Window: t.WindowID, At: old.PendingRecovery.At}
+			if newRecovery {
+				msg.rising = rising
+			} else if t.Pool.waits(msg.ref) {
+				t.Pool.carryReturn(t.Key, progress, false, old.RetryAt)
+				return progress, false
+			}
+		}
+		if msg.Items[0].Type == SeverityExhausted {
+			msg.ref = store.BarkRef{Key: t.Key, Window: t.WindowID}
+			if t.Pool.waits(msg.ref) {
+				return progress, false
+			}
+		}
+		if t.Pool != nil && !t.Pool.attach(&msg, t, progress, now) {
+			return progress, true
+		}
+		if t.Pool != nil && t.Pool.waitForAccount && t.Pool.covers(msg) {
+			return progress, false
+		}
+		if msg.Kind == KindRecovery && t.Pool != nil && t.Pool.State.Available > 0 {
+			msg.back = msg.back || old.PendingRecovery.Back
+			old.PendingRecovery.Back = msg.back
+		}
 		tried = tried || !t.Hidden
 		out := a.deliver(ctx, Group{Hidden: t.Hidden}, msg, []store.Delivery{progress})
-		if !out.Done[0] {
+		if !out.Done[0] && !out.pendingBark {
 			old.RetryAt = now.Add(totalRetryGap).Unix()
+		}
+		if msg.Kind == KindRecovery {
+			t.Pool.carryReturn(t.Key, out.Progress[0], out.Done[0], old.RetryAt)
 		}
 		return out.Progress[0], out.Done[0]
 	}
 
-	if severityRank[current] > severityRank[old.NotifiedSeverity] {
+	if !waiting && severityRank[current] > severityRank[old.NotifiedSeverity] {
 		progress, done := deliver(a.totalChangeMessage(t, current, remaining, now), a.totalProgress(old, current))
 		if done {
 			old.NotifiedSeverity, old.NotifiedRemaining = current, remaining
@@ -293,6 +345,9 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 				old.PendingRecovery = nil
 			}
 		}
+	}
+	if waiting {
+		return tried
 	}
 	// Reminders of which different halves are done go apart: one that came
 	// due since the last try does not repeat the others.
@@ -503,6 +558,10 @@ func (a *Alerts) totalRecoveryMessage(t Total, previous, remaining float64, now 
 
 func (a *Alerts) totalReminderMessage(t Total, due []totalReminder, severity string, remaining float64, now time.Time) Message {
 	msg := a.totalMessage(t, KindReminder, KindReminder, remaining)
+	msg.nextReset = due[0].window.Reset
+	for _, r := range due {
+		msg.reminding = append(msg.reminding, r.key)
+	}
 	title, head := "reminder_part", a.totalText("due_part", len(t.Members), len(due))
 	if len(due) == len(t.Members) {
 		title, head = "reminder_all", a.totalText("due_all", len(t.Members))

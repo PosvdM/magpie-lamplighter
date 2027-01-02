@@ -55,7 +55,7 @@ func TestFlowOfRecoveryEstimate(t *testing.T) {
 	b.reset = b.reset.Add(30 * time.Minute)
 	r.expect(0, 0)
 	a.five, a.week, b.five = 0, 0, 0
-	bark := r.expect(pollGap, 3, "exhausted account ***aa five-hour 0", "exhausted account ***aa seven-day 0",
+	bark := r.expect(pollGap, 2, "exhausted account ***aa five-hour 0", "exhausted account ***aa seven-day 0",
 		"exhausted account ***bb five-hour 0", "exhausted total five-hour 0")
 	const aBack, bBack = "2026-12-04T16:00:00+08:00", "2026-12-01T16:30:00+08:00"
 	want := map[string]string{
@@ -65,9 +65,8 @@ func TestFlowOfRecoveryEstimate(t *testing.T) {
 		"total five-hour":         `{"steps":[{"at":"` + bBack + `","remaining_percent":50},{"at":"` + aBack + `","remaining_percent":100}],"incomplete":false,"other_windows":[{"window":"7d","remaining_percent":45}]}`,
 	}
 	r.wantEstimates(want)
-	total := bark[2]
-	if !strings.HasSuffix(total, "预计恢复（期间没有新用量时）：\n12/01 周二 16:30（4 小时 25 分钟后）到 50%\n12/04 周五 16:00（3 天 4 小时后）到 100%\n其他窗口合计剩余：7d 45%") || strings.Contains(total, "***") {
-		t.Fatalf("push %q", total)
+	if bark[0] != "🔴 Claude · 全部账号不可用/Claude#bb 的 5h 额度已耗尽\n预计今天 16:30 恢复 1 个，12/04 16:00 全部恢复" || !strings.Contains(bark[1], "Claude#aa") {
+		t.Fatalf("pushes %q", bark)
 	}
 	// Read back from disk, and nothing is notified again.
 	r.start(flowExhausted)
@@ -110,7 +109,7 @@ func TestFlowOfMixedPlans(t *testing.T) {
 	r := start(t, flowScopes)
 	account, total := pushTo(t, r.expect(pollGap, 2, "exhausted total five-hour 0"))
 	r.wantEstimates(map[string]string{"total five-hour": steps + `}`})
-	if !strings.Contains(account, "Claude#aa") || !strings.Contains(account, "7d：20%") {
+	if !strings.Contains(account, "Claude#aa") || strings.Contains(account, "7d") || !strings.Contains(account, "5h") {
 		t.Errorf("account %q", account)
 	}
 	if want := "hook Claude 合计/🔴 Claude 合计 · 5h 0% | 04h/5h：0% | 04h | 12/01 周二 16:00\n5h 预计恢复：12/01 周二 16:00（3 小时 55 分钟后）到 100%"; total != want {
@@ -126,7 +125,7 @@ func TestFlowOfMixedPlans(t *testing.T) {
 }
 
 // The same holds for every type: the webhook of totals never reads the name of
-// the account or its week, and Bark always does.
+// the account or its week, and Bark names the account but only the affected window.
 func TestFlowOfMixedPlansByType(t *testing.T) {
 	settings := strings.NewReplacer(`"types":["exhausted"]`, `"types":["critical","recovery","reminder"]`,
 		`"timezone"`, `"recovery_notify":{"five_hour":"all"},"reset_reminder":{"five_hour":"all","seven_day":"off"},"timezone"`).Replace(flowScopes)
@@ -137,7 +136,7 @@ func TestFlowOfMixedPlansByType(t *testing.T) {
 	check := func(d time.Duration, want, title string) {
 		t.Helper()
 		account, total := pushTo(t, r.expect(d, 2, want))
-		if !strings.Contains(account, "Claude#aa") || !strings.Contains(account, "7d：20%") {
+		if !strings.Contains(account, "Claude#aa") || strings.Contains(account, "7d") || !strings.Contains(account, "5h") {
 			t.Errorf("account %q", account)
 		}
 		if !strings.HasPrefix(total, "hook Claude 合计/"+title) || strings.Contains(total, "aa") || strings.Contains(total, "7d") {
@@ -162,7 +161,7 @@ func TestFlowOfOneAccountWithBothWindows(t *testing.T) {
 	r.accounts[0].five = 0
 	account, total := pushTo(t, r.expect(pollGap, 2, "exhausted total five-hour 0"))
 	r.wantEstimates(map[string]string{"total five-hour": `{"steps":[{"at":"2026-12-01T16:00:00+08:00","remaining_percent":100}],"incomplete":false,"other_windows":[{"window":"7d","remaining_percent":20}]}`})
-	if !strings.HasPrefix(account, "🔴 Claude · ") || !strings.Contains(account, "7d：20%") {
+	if !strings.HasPrefix(account, "🔴 Claude · ") || strings.Contains(account, "7d") || !strings.Contains(account, "5h") {
 		t.Errorf("account %q", account)
 	}
 	if !strings.Contains(total, "7d：20%") || !strings.Contains(total, "🔴 Claude 合计 · ") || strings.Contains(total, "aa") {

@@ -21,12 +21,13 @@ import (
 
 // flowAccount is a Claude account of the fake Magpie of flowRig.
 type flowAccount struct {
-	user       string
-	five, week float64 // remaining percentages
-	reset      time.Time
-	failed     bool // Magpie has no reading and gives an error
-	gone       bool // Magpie does not list the account
-	noFive     bool // the plan has no 5-hour window
+	user             string
+	fable            *float64
+	five, week       float64 // remaining percentages
+	reset, weekReset time.Time
+	failed           bool // Magpie has no reading and gives an error
+	gone             bool // Magpie does not list the account
+	noFive           bool // the plan has no 5-hour window
 }
 
 // flowRig runs readings through Magpie's real Host, the engine, the real
@@ -41,11 +42,15 @@ type flowRig struct {
 	mcp    *MCPBackend
 	feeds  []*resetFeed
 
-	mu       sync.Mutex
-	accounts []*flowAccount
-	barkDown bool
-	pushed   []string // the titles and bodies Bark accepted
-	records  string   // the records of both reset sites
+	mu           sync.Mutex
+	accounts     []*flowAccount
+	barkDown     bool
+	hookDown     bool
+	hookAttempts int
+	barkAttempts int
+	listDown     bool
+	pushed       []string // the titles and bodies Bark accepted
+	records      string   // the records of both reset sites
 
 	cursor string
 	ids    map[string]bool
@@ -81,8 +86,14 @@ func (r *flowRig) serve(w http.ResponseWriter, req *http.Request) {
 	var data []any
 	switch {
 	case strings.HasPrefix(req.URL.Path, "/bark/"):
-		if r.barkDown {
-			http.Error(w, "down", http.StatusBadGateway)
+		hook := strings.HasPrefix(req.URL.Path, "/bark/hook ")
+		if hook {
+			r.hookAttempts++
+		} else {
+			r.barkAttempts++
+		}
+		if hook && r.hookDown || !hook && r.barkDown {
+			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
 		}
 		r.pushed = append(r.pushed, strings.TrimPrefix(req.URL.Path, "/bark/"))
@@ -92,6 +103,10 @@ func (r *flowRig) serve(w http.ResponseWriter, req *http.Request) {
 		io.WriteString(w, `{"ok":true,"data":{"items":[`+r.records+`]}}`)
 		return
 	case req.Method == http.MethodGet && req.URL.Path == "/v1/magpie/accounts":
+		if r.listDown {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
 		for i, a := range r.accounts {
 			if !a.gone {
 				id := strconv.Itoa(i + 1)
@@ -105,9 +120,16 @@ func (r *flowRig) serve(w http.ResponseWriter, req *http.Request) {
 				card["windows"], card["error"] = []any{}, "no answer"
 			} else {
 				card["readAt"] = r.c.t.UTC().Format(time.RFC3339Nano)
+				week := a.weekReset
+				if week.IsZero() {
+					week = a.reset.Add(72 * time.Hour)
+				}
 				windows := []any{
 					map[string]any{"name": "5 hours", "used": 100 - a.five, "resetsAt": a.reset.UTC().Format(time.RFC3339)},
-					map[string]any{"name": "7 days", "used": 100 - a.week, "resetsAt": a.reset.Add(72 * time.Hour).UTC().Format(time.RFC3339)},
+					map[string]any{"name": "7 days", "used": 100 - a.week, "resetsAt": week.UTC().Format(time.RFC3339)},
+				}
+				if a.fable != nil {
+					windows = append(windows, map[string]any{"name": "7 days · Fable", "used": 100 - *a.fable, "resetsAt": week.UTC().Format(time.RFC3339)})
 				}
 				if a.noFive {
 					windows = windows[1:]

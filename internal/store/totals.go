@@ -88,6 +88,8 @@ type TotalReminderDelivery struct {
 // TotalRecovery is a rise of a total whose notification is not delivered
 // yet.
 type TotalRecovery struct {
+	// Back keeps retries of weighted windows in the same availability push.
+	Back bool `json:"back,omitempty"`
 	// At is when the rise was seen, in Unix seconds.
 	At int64 `json:"at"`
 	// Previous is the lowest total before the rise.
@@ -121,4 +123,58 @@ func (t *TotalState) Clone() *TotalState {
 		out.PendingRecovery = &pending
 	}
 	return &out
+}
+
+// BarkBatch links the still pending items of one failed request. An
+// empty Group means only totals remain. No endpoint or rendered text
+// survives a configuration change.
+type BarkBatch struct {
+	Group   string    `json:"group,omitempty"`
+	Kind    string    `json:"kind"`
+	Account []BarkRef `json:"account,omitempty"`
+	Totals  []BarkRef `json:"totals"`
+	RetryAt int64     `json:"retry_at"`
+}
+
+// BarkRef identifies an event, not just a window. Key is the weighted
+// total's state key, empty for an account or pool transition.
+type BarkRef struct {
+	Key    string `json:"key,omitempty"`
+	Window string `json:"window"`
+	At     int64  `json:"at,omitempty"`
+	Reset  string `json:"reset,omitempty"`
+}
+
+// AvailabilityState counts accounts once across the windows of a pool.
+// Blocked records the windows that must recover, by quota group key.
+type AvailabilityState struct {
+	// Cross stays set when another window takes over during an outage.
+	Cross bool `json:"cross,omitempty"`
+
+	Batches   []BarkBatch           `json:"bark_batches,omitempty"`
+	Members   map[string]PoolMember `json:"members"`
+	Available int                   `json:"available"`
+	// Owner is the window carrying the exhaustion notice during an outage.
+	Owner   string              `json:"owner,omitempty"`
+	Pending *AvailabilityNotice `json:"pending,omitempty"`
+}
+
+type PoolMember struct {
+	Unknown bool     `json:"unknown,omitempty"`
+	Long    []string `json:"long,omitempty"`
+	Plan    string   `json:"plan,omitempty"`
+	Windows []string `json:"windows"`
+	Blocked []string `json:"blocked,omitempty"`
+}
+
+type AvailabilityNotice struct {
+	// Carrier is the weighted total currently delivering this return.
+	Carrier string `json:"carrier,omitempty"`
+	// Causes limits merging on a retry to windows involved in the outage.
+	Causes  map[string][]string `json:"causes,omitempty"`
+	At      int64               `json:"at"`
+	RetryAt int64               `json:"retry_at,omitempty"`
+	// Classes lists recovery settings that apply to the returning accounts.
+	Classes  []bool   `json:"classes,omitempty"`
+	Delivery Delivery `json:"delivery,omitzero"`
 }

@@ -21,6 +21,8 @@ const (
 // reset signal, in fields: channels are filtered by it, and the MCP inbox
 // keeps it in place of the text. It holds no text of a third party.
 type Item struct {
+	elapsed bool
+	due     *reminder
 	// Type is one of the types of notification_channels.
 	Type string `json:"type"`
 	// Scope is ScopeAccount, ScopeTotal, ScopeGlobal or ScopeBoth.
@@ -32,8 +34,10 @@ type Item struct {
 	// ScopeAccount only.
 	Account string `json:"account,omitempty"`
 	// Window is the ID of the window.
-	Window           string   `json:"window,omitempty"`
-	RemainingPercent *float64 `json:"remaining_percent,omitempty"`
+	Window            string   `json:"window,omitempty"`
+	AvailableAccounts *int     `json:"available_accounts,omitempty"`
+	TotalAccounts     int      `json:"total_accounts,omitempty"`
+	RemainingPercent  *float64 `json:"remaining_percent,omitempty"`
 	// ResetAt is the known time of the reset in RFC 3339, empty for a
 	// date, a range or a deadline.
 	ResetAt string `json:"reset_at,omitempty"`

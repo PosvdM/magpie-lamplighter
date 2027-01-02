@@ -119,23 +119,26 @@ Set up notifications under **Notification channels** in the Settings view. There
 
 Under **Channel scopes and types**, each channel selects:
 
-- **Scope**: **Per account** notifies about the quota of each account, **Total** about the weighted average of the accounts that share a service and quota group.
+- **Scope**: **Per account** notifies about the quota of each account, **Total** about the weighted average for each window and the number of accounts with usable quota in a pool.
 - **Types**: the three quota levels, exhausted, recovery and reset reminders, and the reset schedules and completed resets of third-party sites.
 
 By default, Bark and the webhook take every type per account. MCP takes only the critical, exhausted and recovery notifications of totals, and completed resets of the sites. The thresholds and the settings for recovery notices, reset reminders and site forwarding apply to every channel; a channel only selects from what they allow.
 
 ### Expected recovery
 
-A notification of an exhausted quota tells when it is expected back, how long that is from now and the percentage available by then. With two accounts of equal weight that reset one after the other, the total first recovers to 50%, then to 100%. When the 5-hour and the 7-day quota are both used up, the later reset counts.
+Bark alerts name the exhausted window and give an estimated recovery time. Webhook and MCP notifications also give the percentage expected at each stage. With two accounts of equal weight that reset one after the other, the total first recovers to 50%, then to 100%. When the 5-hour and the 7-day quota are both used up, the later reset counts.
 
 This is an estimate from the known reset times, without new use in the meantime and without paid extra usage; it does not mean that the quota is back. When the recovery of an account is not known, the notification says so and lists only the known part.
 
 ### Notifications of totals
 
 - With 0% and 80% left in two accounts of equal weight, the total is 40% and not exhausted. The total is reported as exhausted only once every account is used up. Weights default to the plan's and can be changed with [`account_weights`](./docs/configuration.md#配置项) (Chinese).
+- Different windows can block different accounts. For example, one Claude account may have no weekly quota left and the other no 5-hour quota. Even if both totals are positive, you get an exhaustion alert when the last account runs out. With recovery notices enabled, a new reading showing quota in every applicable window of at least one account is enough to report a recovery. Passing a reset time alone does not count as confirmed availability.
+- With both **Per account** and **Total** selected, Bark combines the last account running out and the pool becoming unavailable in the same pass into one alert. It names the account and gives the estimated recovery schedule. **Total** alone omits account names.
+- When Bark sends “All accounts unavailable”, it skips separate threshold alerts for the drop that triggered it in the same pass. If one account’s 5-hour and weekly quotas recover together, Bark combines their per-account and total recovery alerts. If only the 5-hour quota rises and the weekly limit still blocks that account, with no other account available, Bark says “No accounts available yet”.
 - The accounts reset at different times, so a total has no reset time of its own. Its recovery follows the quota actually read, which may be later than the reset of an account.
 - The quota of a single account counts as both: a channel gets it with either scope selected, and only once with both. With only **Total** selected, the notification uses a name such as `GPT total` and does not name the account.
-- A total needs a valid reading of every account. While an account cannot be read, notifications of the totals of its windows are paused, and they go on once it can be read. If it stays unreadable, they stay paused until the account is back, or is turned off or removed in Magpie. Per-account notifications of the other accounts and the signals of the sites go on.
+- A weighted window total needs a valid reading of every account. While an account cannot be read, notifications of the totals of its windows are paused, and they go on once it can be read. If it stays unreadable, they stay paused until the account is back, or is turned off or removed in Magpie. Per-account notifications of the other accounts and the signals of the sites go on.
 - An account turned off in Magpie leaves the totals at once. When an account disappears from Magpie's list, for example because it was removed, Magpie may only be reloading, so notifications of the totals of its windows are paused for 30 minutes first. During that time, even if only one account is left, its notifications go only to channels with **Per account** selected, which MCP does not have by default. After the 30 minutes, the comparison starts anew with the accounts that are left, and changes from the meantime are not sent later.
 
 ### Other notifications
