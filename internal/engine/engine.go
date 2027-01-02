@@ -702,6 +702,7 @@ func (e *Engine) applyRuntimeConfig(cfg config.Config) {
 	client := &http.Client{Timeout: cfg.RequestTimeout()}
 	channels := cfg.NotificationChannels
 	fanout := &notify.Fanout{
+		Batch:          &notify.BarkBatch{Depletes: e.barkDepletion, Now: e.now, Language: e.language, Location: cfg.Location()},
 		OnChannelError: func(msg notify.Message, err error) { e.notifyFailed("", msg, err) },
 	}
 	if cfg.MCPNotificationsEnabled() {

@@ -26,7 +26,7 @@ const totalAbsentGrace = 30 * time.Minute
 // quotaTotal is one window of a quota group, by provider, source label and
 // window ID as in list_quotas and the chart, with the accounts that have it.
 type quotaTotal struct {
-	provider, label, window string
+	provider, label, window, raw string
 	// rawKeys are the quota group keys without the provider and the pin.
 	rawKeys map[string]bool
 	pins    map[string]bool
@@ -60,8 +60,13 @@ func (e *Engine) processTotals(ctx context.Context, cfg config.Config, now time.
 		return
 	}
 	totals := e.quotaTotalsLocked(cfg, now, "")
+	pools, next := e.poolsLocked(cfg, totals, now)
 	e.mu.Unlock()
+	for raw, p := range pools {
+		p.Begin(e.state.Availability[raw], now)
+	}
 	others := otherTotals(totals)
+	sent := false
 	keys := make([]string, 0, len(totals))
 	for key := range totals {
 		keys = append(keys, key)
@@ -87,16 +92,30 @@ func (e *Engine) processTotals(ctx context.Context, cfg config.Config, now time.
 		}
 		before := stored.Clone()
 		tried := e.alerts.ProcessTotal(ctx, e.state, notify.Total{
-			Key: key, Provider: t.provider, Group: t.label, WindowID: t.window, Hidden: hidden, Members: t.members, Others: others[key],
+			Pool: pools[t.raw], Key: key, Provider: t.provider, Group: t.label, WindowID: t.window, Hidden: hidden, Members: t.members, Others: others[key],
 		}, now)
 		if !reflect.DeepEqual(before, e.state.Totals[key]) {
 			e.dirty = true
 		}
-		if tried {
-			// What was delivered is not repeated after a crash later in the
-			// pass, which an ignition can hold for minutes.
-			e.saveState()
+		sent = sent || tried
+	}
+	for _, raw := range slices.Sorted(maps.Keys(pools)) {
+		if e.alerts.FinishPool(ctx, pools[raw], now) {
+			sent = true
 		}
+	}
+	if e.alerts.FlushBark(ctx, e.state, pools) {
+		sent = true
+		e.dirty = true
+	}
+	if len(next)+len(e.state.Availability) > 0 && !reflect.DeepEqual(e.state.Availability, next) {
+		e.state.Availability = next
+		e.dirty = true
+	}
+	// Save the pass together: a restart must see the carrier and the
+	// account it covered at the same point in their delivery.
+	if sent {
+		e.saveState()
 	}
 }
 

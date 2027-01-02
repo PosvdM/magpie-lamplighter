@@ -21,12 +21,12 @@ import (
 
 // flowAccount is a Claude account of the fake Magpie of flowRig.
 type flowAccount struct {
-	user       string
-	five, week float64 // remaining percentages
-	reset      time.Time
-	failed     bool // Magpie has no reading and gives an error
-	gone       bool // Magpie does not list the account
-	noFive     bool // the plan has no 5-hour window
+	user             string
+	five, week       float64 // remaining percentages
+	reset, weekReset time.Time
+	failed           bool // Magpie has no reading and gives an error
+	gone             bool // Magpie does not list the account
+	noFive           bool // the plan has no 5-hour window
 }
 
 // flowRig runs readings through Magpie's real Host, the engine, the real
@@ -81,7 +81,7 @@ func (r *flowRig) serve(w http.ResponseWriter, req *http.Request) {
 	var data []any
 	switch {
 	case strings.HasPrefix(req.URL.Path, "/bark/"):
-		if r.barkDown {
+		if r.barkDown && !strings.HasPrefix(req.URL.Path, "/bark/hook ") {
 			http.Error(w, "down", http.StatusBadGateway)
 			return
 		}
@@ -105,9 +105,13 @@ func (r *flowRig) serve(w http.ResponseWriter, req *http.Request) {
 				card["windows"], card["error"] = []any{}, "no answer"
 			} else {
 				card["readAt"] = r.c.t.UTC().Format(time.RFC3339Nano)
+				week := a.weekReset
+				if week.IsZero() {
+					week = a.reset.Add(72 * time.Hour)
+				}
 				windows := []any{
 					map[string]any{"name": "5 hours", "used": 100 - a.five, "resetsAt": a.reset.UTC().Format(time.RFC3339)},
-					map[string]any{"name": "7 days", "used": 100 - a.week, "resetsAt": a.reset.Add(72 * time.Hour).UTC().Format(time.RFC3339)},
+					map[string]any{"name": "7 days", "used": 100 - a.week, "resetsAt": week.UTC().Format(time.RFC3339)},
 				}
 				if a.noFive {
 					windows = windows[1:]

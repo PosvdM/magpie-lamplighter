@@ -36,16 +36,18 @@ var ErrInboxCursor = errors.New("not a cursor of the notification inbox")
 // InboxItem is one notification as get_notifications returns it. It holds
 // fixed fields only, no message text. Append sets ID and Time.
 type InboxItem struct {
-	ID               string    `json:"id"`
-	Time             time.Time `json:"time"`
-	Type             string    `json:"type"`
-	Scope            string    `json:"scope"`
-	Provider         string    `json:"provider"`
-	Group            string    `json:"group,omitempty"`
-	Account          string    `json:"account,omitempty"`
-	Window           string    `json:"window,omitempty"`
-	RemainingPercent *float64  `json:"remaining_percent,omitempty"`
-	ResetAt          string    `json:"reset_at,omitempty"`
+	ID                string    `json:"id"`
+	Time              time.Time `json:"time"`
+	Type              string    `json:"type"`
+	Scope             string    `json:"scope"`
+	Provider          string    `json:"provider"`
+	Group             string    `json:"group,omitempty"`
+	Account           string    `json:"account,omitempty"`
+	Window            string    `json:"window,omitempty"`
+	AvailableAccounts *int      `json:"available_accounts,omitempty"`
+	TotalAccounts     int       `json:"total_accounts,omitempty"`
+	RemainingPercent  *float64  `json:"remaining_percent,omitempty"`
+	ResetAt           string    `json:"reset_at,omitempty"`
 	// RecoveryEstimate is only in an item of type exhausted.
 	RecoveryEstimate *RecoveryEstimate `json:"recovery_estimate,omitempty"`
 	Source           string            `json:"source,omitempty"`

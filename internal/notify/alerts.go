@@ -81,7 +81,7 @@ type Group struct {
 
 // item returns the item of type kind about window w of g.
 func (g Group) item(kind string, w quota.Window) Item {
-	item := Item{Type: kind, Scope: config.ScopeAccount, Provider: g.Provider, Group: g.SourceLabel,
+	item := Item{elapsed: !w.Elapsed.IsZero(), Type: kind, Scope: config.ScopeAccount, Provider: g.Provider, Group: g.SourceLabel,
 		Account: g.Account, Window: w.ID, ResetAt: formatReset(w.Reset)}
 	if g.Single[w.ID] {
 		item.Scope = ScopeBoth

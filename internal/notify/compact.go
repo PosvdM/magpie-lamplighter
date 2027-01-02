@@ -136,6 +136,10 @@ func CompactBark(s BarkSummary) (title, body string) {
 		}
 		return s.title("⏰", windows+" "+what), body
 	case config.TypeRecovery:
+		// Magpie shows an elapsed window as full even without a new reading.
+		if slices.ContainsFunc(s.Items, func(i Item) bool { return i.elapsed }) {
+			return s.title("⏰", windows+s.text(" 重置时间已到", " reset time reached")), s.text("额度恢复待确认", "Quota recovery not yet confirmed")
+		}
 		if count := s.count(); count != "" {
 			body = count
 		}

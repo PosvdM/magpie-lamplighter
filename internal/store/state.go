@@ -271,6 +271,7 @@ type AgyIgnitionState struct {
 
 // State is the content of state.json.
 type State struct {
+	Availability map[string]*AvailabilityState `json:"availability,omitempty"`
 	// AbsentSince 记录自哪次成功列出账号起不再包含该 pin（Unix 秒）。
 	AbsentSince map[string]int64        `json:"absent_since,omitempty"`
 	Version     int                     `json:"version"`

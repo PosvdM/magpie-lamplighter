@@ -288,6 +288,8 @@ Lamplighter 不主动推送，插件定时调用 `get_notifications`，再用 Ha
 }
 ```
 
+Lamplighter 0.14.0 起，`scope: "total"` 的 `exhausted` 和 `recovery` 可能带 `window: "availability"`。此时显示“可用账号 `available_accounts`/`total_accounts`”。`remaining_percent` 和下方各阶段的百分比都是可用账号占比，不能显示为加权剩余额度。真实窗口的 `recovery` 只说明该窗口恢复，其他窗口仍可能用完。客户端按原游标读取，遇到不认识的窗口也要推进游标。
+
 ### 预计恢复
 
 `exhausted` 通知的 `recovery_estimate` 说明额度预计何时恢复，字段和算法见架构文档的[耗尽后的预计恢复](./architecture.md#耗尽后的预计恢复)。显示或写进消息时：
@@ -349,7 +351,7 @@ Harness 接下消息后、插件记下结果前退出时，重启后会再投递
   - **队列不跨工作**：每个会话有自己的队列。工作结束时丢弃队列和下限，还没附上的通知不留到下一项工作；再次开始工作时重新取下限。
   - 投递前再次确认会话仍在同一项工作中。无法确认时不投递：漏掉的通知可以用 `list_quotas` 补查，误唤醒则会消耗模型额度。
 - 通知中的账号标识等文字按不可信数据处理：只取已知字段，检查类型和长度，用固定句式写成消息，并注明来自插件而不是用户。忽略不认识的 `type`。
-- 一条通知只说明一个窗口。`scope` 为 `total` 时是多个账号的加权合计，为 `account` 时是单个账号。
+- 一条通知只说明一个窗口。`scope` 为 `total` 时是窗口的加权合计或可用账号数，为 `account` 时是单个账号。
 - `reset_scheduled` 和 `reset_completed` 是第三方网站的预告和报告，不是对用户账号的实测。消息中要写明这一点，不能据此告诉模型额度已经恢复。账号的实测结果看 `recovery` 通知或 `list_quotas`。
 
 ### 接收示例

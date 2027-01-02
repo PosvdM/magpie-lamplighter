@@ -23,6 +23,7 @@ const totalRetryGap = 5 * time.Minute
 
 // Total is one window of a quota group over several accounts.
 type Total struct {
+	Pool *Pool
 	// Key is the key of its baseline in store.State Totals.
 	Key      string
 	Provider string
@@ -133,6 +134,7 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 	}
 	remaining, exhausted := t.weighted(func(m TotalMember) float64 { return m.Window.Remaining })
 	measured, measuredOut := t.weighted(read)
+	a.retryCarrier(t, remaining, exhausted, now)
 	current := a.totalSeverity(remaining, exhausted)
 	levels := [3]float64{a.Cfg.NoticeThreshold, a.Cfg.LowThreshold, a.Cfg.CriticalThreshold}
 
@@ -254,6 +256,16 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 	// deliver sends msg, of whose earlier tries progress is done, and
 	// reports whether nothing of it is left to deliver.
 	deliver := func(msg Message, progress store.Delivery) (store.Delivery, bool) {
+		for _, member := range t.Members {
+			msg.memberKeys = append(msg.memberKeys, member.Key)
+			w := member.Window
+			if msg.Kind != KindReminder && w.Reset.After(now) && roundPercent(w.Remaining) < 100 && (msg.nextReset.IsZero() || w.Reset.Before(msg.nextReset)) {
+				msg.nextReset = w.Reset
+			}
+		}
+		if t.Pool != nil && !t.Pool.attach(&msg, t) {
+			return progress, true
+		}
 		tried = tried || !t.Hidden
 		out := a.deliver(ctx, Group{Hidden: t.Hidden}, msg, []store.Delivery{progress})
 		if !out.Done[0] {
@@ -503,6 +515,7 @@ func (a *Alerts) totalRecoveryMessage(t Total, previous, remaining float64, now 
 
 func (a *Alerts) totalReminderMessage(t Total, due []totalReminder, severity string, remaining float64, now time.Time) Message {
 	msg := a.totalMessage(t, KindReminder, KindReminder, remaining)
+	msg.nextReset = due[0].window.Reset
 	title, head := "reminder_part", a.totalText("due_part", len(t.Members), len(due))
 	if len(due) == len(t.Members) {
 		title, head = "reminder_all", a.totalText("due_all", len(t.Members))

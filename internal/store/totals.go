@@ -122,3 +122,36 @@ func (t *TotalState) Clone() *TotalState {
 	}
 	return &out
 }
+
+// BarkMatch keeps a failed pair together until the next total retry.
+type BarkMatch struct {
+	Group   string `json:"group"`
+	Window  string `json:"window"`
+	Total   string `json:"total"`
+	RetryAt int64  `json:"retry_at"`
+}
+
+// AvailabilityState counts accounts once across the windows of a pool.
+// Blocked records the windows that must recover, by quota group key.
+type AvailabilityState struct {
+	Pair      *BarkMatch            `json:"bark_pair,omitempty"`
+	Members   map[string]PoolMember `json:"members"`
+	Available int                   `json:"available"`
+	// Owner is the window carrying the exhaustion notice during an outage.
+	Owner   string              `json:"owner,omitempty"`
+	Pending *AvailabilityNotice `json:"pending,omitempty"`
+}
+
+type PoolMember struct {
+	Plan    string   `json:"plan,omitempty"`
+	Windows []string `json:"windows"`
+	Blocked []string `json:"blocked,omitempty"`
+}
+
+type AvailabilityNotice struct {
+	At      int64 `json:"at"`
+	RetryAt int64 `json:"retry_at,omitempty"`
+	// Classes lists recovery settings that apply to the returning accounts.
+	Classes  []bool   `json:"classes,omitempty"`
+	Delivery Delivery `json:"delivery,omitzero"`
+}

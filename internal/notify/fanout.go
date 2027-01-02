@@ -89,6 +89,7 @@ func SendItems(ctx context.Context, s Sender, msg Message, progress []store.Deli
 // to OnChannelError. The MCP inbox is apart: a push does not stand for it,
 // nor it for a push, so each is retried without repeating the other.
 type Fanout struct {
+	Batch    *BarkBatch
 	Channels []Channel
 	// Invalid is why the webhook could not be built, and InvalidFilter what
 	// it would take. Items no other push channel takes then fail with
@@ -117,6 +118,7 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 	copy(out.Progress, progress)
 	// wanted returns the items filter takes that are not pushed yet, and
 	// whether it takes items of ScopeBoth as the total.
+	quota := len(msg.Items) > 0 && msg.Items[0].Scope != ScopeGlobal
 	wanted := func(filter *config.NotificationChannel) (keep []bool, total bool) {
 		keep = make([]bool, n)
 		for i := range keep {
@@ -133,6 +135,8 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 	failed := make([]bool, n)
 	queued, inboxErr := f.queue(msg, out.Progress, failed)
 
+	// Deferred delivery can turn a failed push into a success, never a failed inbox write.
+	inboxFailed := slices.Clone(failed)
 	type push struct {
 		channel Channel
 		keep    []bool
@@ -141,9 +145,26 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 	}
 	var pushes []*push
 	tried := make([]bool, n)
+	var deferred *heldBark
+	var waiting []bool
 	for _, channel := range f.Channels {
 		keep, total := wanted(channel.Filter)
 		if part, ok := msg.only(keep, total); ok {
+			if channel.Name == "Bark" && quota && f.Batch != nil {
+				part.Items = slices.Clone(part.Items)
+				for i, item := range part.Items {
+					part.Items[i], _ = route(channel.Filter, item)
+				}
+				if part.Group != "" && (part.Kind == KindRecovery || slices.ContainsFunc(part.Items, func(i Item) bool { return i.Type == SeverityExhausted })) {
+					deferred = &heldBark{msg: part, channel: channel, matched: -1}
+					waiting = keep
+					continue
+				}
+				part = f.Batch.format(ctx, part, nil)
+			}
+			if channel.Name != "Bark" {
+				part.memberKeys, part.pool = nil, nil
+			}
 			pushes = append(pushes, &push{channel: channel, keep: keep, msg: part})
 			merge(tried, keep)
 		}
@@ -168,8 +189,20 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 
 	pushed := make([]bool, n)
 	for _, p := range pushes {
+		if h := p.msg.merged; h != nil && p.err == nil {
+			h.pushed[h.matched] = true
+		}
 		if p.err == nil {
 			merge(pushed, p.keep)
+		}
+	}
+	for _, p := range pushes {
+		if h := p.msg.merged; h != nil {
+			state := &p.msg.pool.State
+			state.Pair = nil
+			if !h.pushed[h.matched] && !pushed[0] {
+				state.Pair = &store.BarkMatch{Group: h.msg.Group, Window: h.msg.Items[h.matched].Window, Total: p.msg.Items[0].Window, RetryAt: f.Batch.Now().Add(totalRetryGap).Unix()}
+			}
 		}
 	}
 	var errs []string
@@ -208,6 +241,16 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 	for i := range out.Done {
 		out.Done[i] = !failed[i]
 		out.Progress[i].Pushed = out.Progress[i].Pushed || pushed[i]
+	}
+	if deferred != nil {
+		for i, keep := range waiting {
+			if keep {
+				deferred.inboxFailed = append(deferred.inboxFailed, inboxFailed[i])
+				deferred.pushed = append(deferred.pushed, pushed[i])
+				out.Done[i] = false
+			}
+		}
+		f.Batch.hold(deferred)
 	}
 	// A message that cannot be split is reported whole.
 	part := func(keep []bool) *Message {

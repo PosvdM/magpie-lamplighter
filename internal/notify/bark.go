@@ -61,6 +61,13 @@ type Message struct {
 	// selected (Fanout). A message with several items a channel may select
 	// apart needs subset; without it the channel gets all or nothing.
 	Items []Item
+	// Only for the filtered Bark summary. No account key is part of a
+	// total in the webhook or MCP.
+	merged     *heldBark
+	memberKeys []string
+	back       bool
+	pool       *Pool
+	nextReset  time.Time
 	// subset builds the message for the items marked in keep, without the
 	// windows of the others. total is set for a channel that takes the items
 	// of ScopeBoth as the total.
