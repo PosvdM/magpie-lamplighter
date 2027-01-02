@@ -35,7 +35,8 @@ const (
 	stopTimeout = 10 * time.Second
 	maxBody     = 1 << 20
 	// toolTimeout keeps a tool call under the 55 seconds the plugin host
-	// gives it.
+	// of older Magpie versions gives it (10 minutes since Magpie commit
+	// a4932b01).
 	toolTimeout = 50 * time.Second
 )
 

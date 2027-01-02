@@ -175,11 +175,14 @@ type ChartView struct {
 
 // Config is the effective plugin configuration.
 type Config struct {
-	ConfigToken       string  `yaml:"config_token" json:"config_token"`
-	BarkURL           string  `yaml:"bark_url" json:"bark_url"`
-	BarkGroup         string  `yaml:"bark_group" json:"bark_group"`
-	BarkIcon          string  `yaml:"bark_icon" json:"bark_icon"`
-	Webhook           Webhook `yaml:"webhook" json:"webhook"`
+	ConfigToken string  `yaml:"config_token" json:"config_token"`
+	BarkURL     string  `yaml:"bark_url" json:"bark_url"`
+	BarkGroup   string  `yaml:"bark_group" json:"bark_group"`
+	BarkIcon    string  `yaml:"bark_icon" json:"bark_icon"`
+	Webhook     Webhook `yaml:"webhook" json:"webhook"`
+	// NotificationChannels selects what each notification channel takes.
+	NotificationChannels NotificationChannels `yaml:"notification_channels" json:"notification_channels"`
+
 	NoticeThreshold   float64 `yaml:"notice_threshold" json:"notice_threshold"`
 	LowThreshold      float64 `yaml:"low_threshold" json:"low_threshold"`
 	CriticalThreshold float64 `yaml:"critical_threshold" json:"critical_threshold"`
@@ -285,6 +288,7 @@ func Default() Config {
 	return Config{
 		BarkGroup:             "Magpie",
 		BarkIcon:              DefaultBarkIcon,
+		NotificationChannels:  DefaultNotificationChannels(),
 		NoticeThreshold:       50,
 		LowThreshold:          20,
 		CriticalThreshold:     10,
@@ -430,6 +434,7 @@ func (c *Config) normalize() {
 	if c.Webhook.Method == "" {
 		c.Webhook.Method = "POST"
 	}
+	c.NotificationChannels.normalize()
 	c.PublicListen = strings.TrimSpace(c.PublicListen)
 	if c.PublicListen == "" {
 		c.PublicListen = "127.0.0.1:8318"
@@ -548,8 +553,9 @@ func loadTimezone(name string) (*time.Location, error) {
 	return time.LoadLocation(name)
 }
 
-// Check returns the reason a configuration must not be saved: ErrSameKeys
-// or ErrTimezone. The errors name the setting, never its value. A
+// Check returns the reason a configuration must not be saved: ErrSameKeys,
+// ErrTimezone, ErrMCPPublicURL or ErrNotificationChannels. The errors name
+// the setting, never its value. A
 // configuration read at startup is used despite them; see Open.
 func (c Config) Check() error {
 	if c.SameKeys() {
@@ -561,7 +567,7 @@ func (c Config) Check() error {
 	if !c.MCPPublicURLValid() {
 		return ErrMCPPublicURL
 	}
-	return nil
+	return c.NotificationChannels.check()
 }
 
 // hasScheme matches an address that starts with a URL scheme, the way the

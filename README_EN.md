@@ -6,7 +6,7 @@
 
 > When he lights his street lamp, it is as if he brought one more star to life, or one flower. — *The Little Prince*
 
-Lamplighter is a plugin for [Magpie](https://github.com/yetone/magpie), published on npm as `magpie-lamplighter` and shown in Magpie as **Lamplighter**. It monitors the quota of the ChatGPT (Codex) and Claude subscription accounts in Magpie, sends alerts through [Bark](https://github.com/Finb/Bark) or a generic webhook, and at fixed ignition times of the day it sends every account one minimal request through Magpie, so that the 5-hour quota windows roll on back to back (a request into a running window leaves it as it is); Antigravity accounts show the quota readings Magpie already has, and can be ignited. Coding agents can read the quota over MCP.
+Lamplighter is a plugin for [Magpie](https://github.com/yetone/magpie), published on npm as `magpie-lamplighter` and shown in Magpie as **Lamplighter**. It monitors the quota of the ChatGPT (Codex) and Claude subscription accounts in Magpie, sends alerts through [Bark](https://github.com/Finb/Bark) or a generic webhook, and at fixed ignition times of the day it sends every account one minimal request through Magpie, so that the 5-hour quota windows roll on back to back (a request into a running window leaves it as it is); Antigravity accounts show the quota readings Magpie already has, and can be ignited. Coding agents can read the quota and the notifications over MCP.
 
 The technical documents are in Chinese: [configuration](./docs/configuration.md), [architecture](./docs/architecture.md) and [development](./docs/development.md).
 
@@ -20,7 +20,7 @@ The technical documents are in Chinese: [configuration](./docs/configuration.md)
 
 - **Quota monitoring**: queries the quota of Codex accounts on a schedule, reads the quota Magpie records for each account, and shows it in quota cards and charts. The quota of Claude accounts comes only from Magpie; see [Known limitations](#known-limitations).
 - **Resets**: compare advance notices, announcements and reset times from [Did Codex Reset](https://didcodexreset.com/) and [Agy Reset](https://agyreset.com/) with the first signs of early recovery in up to 40 days of local quota history. Nearby events may be unrelated. A single account’s recovery does not confirm a global reset.
-- **Notifications**: through Bark or a webhook. Alerts when the remaining quota falls to 50%, 20%, 10% and when it runs out; optional recovery notices, pre-reset reminders and forwarding of third-party reset signals.
+- **Notifications**: pushed through Bark or a webhook, or read by an agent over MCP; each channel has its own selection of scopes and types. Alerts when the remaining quota of an account, or the total of several accounts, falls to 50%, 20%, 10% and when it runs out; optional recovery notices, pre-reset reminders and forwarding of third-party reset signals. See [Notifications](#notifications).
 - **Ignition** (off by default): sends every account a minimal request at fixed times of the day, so that 5-hour windows roll on back to back.
 - **MCP**: coding agents can read the quota, history and events, and refresh the quota.
 
@@ -28,7 +28,7 @@ The technical documents are in Chinese: [configuration](./docs/configuration.md)
 | --- | --- | --- | --- |
 | ChatGPT / Codex | Magpie's Codex accounts | 5-hour, 7-day | Supported |
 | Claude | Magpie's Claude accounts | 5-hour, 7-day, plus separately counted quotas such as Fable | Supported, 5-hour window only |
-| Antigravity | Accounts of the agy-cli plugin (`@magpie-community/opencode-agy-cli-auth`) | 5 hours and 7 days of the Gemini and Claude & GPT pools, only as Magpie last read them; refreshed only by hand on the page | Off by default; once on, Gemini only by default |
+| Antigravity | Accounts of the agy-cli plugin (`@magpie-community/opencode-agy-cli-auth`) | 5 hours and 7 days of the Gemini and Claude & GPT pools, only as Magpie last read them; refreshed only by hand, one account at a time | Off by default; once on, Gemini only by default |
 
 Magpie's built-in Antigravity accounts (service `antigravity`) and API keys are not monitored; to ignite Antigravity accounts, add them through the agy-cli plugin. Accounts without a 5-hour window (such as ChatGPT Pro) are monitored for their other windows and are not ignited.
 
@@ -37,7 +37,7 @@ Magpie's built-in Antigravity accounts (service `antigravity`) and API keys are 
 - Magpie v0.1.4634 or later. Earlier versions may lack the endpoint Lamplighter reads the account list from; v0.1.4479, for example, shows no accounts.
 - The desktop app, `magpie web` and Docker deployments all work. The plugin carries its programs for Linux, macOS and Windows on amd64 and arm64, so nothing is downloaded at install time.
 - To ignite Antigravity accounts, install the agy-cli plugin in Magpie and add the accounts there.
-- For notifications, an iPhone with Bark, or a service that receives webhooks.
+- For push notifications, an iPhone with Bark, or a service that receives webhooks. Notifications that an agent reads over MCP need neither.
 
 ## Installation
 
@@ -107,6 +107,37 @@ If you enable both Antigravity pools (Gemini and Claude / GPT), leave the shared
 
 Magpie's own warm-up (the built-in plugin **Warm-up and check-in**) also sends requests after a window resets or at set times, starting the 5-hour windows of Codex and Claude. Running it together with Lamplighter's ignition ignites twice. When Lamplighter's ignition is on and Magpie also warms up the 5-hour window of the same accounts, the top of the page lists those accounts; turn their warm-up off in Magpie. Warm-up only at 7-day resets does not conflict.
 
+## Notifications
+
+Set up notifications under **Notification channels** in the Settings view. There are three channels, which can be used together:
+
+- **Bark**: enter the push URL.
+- **Webhook**: see [Webhook](#webhook).
+- **MCP**: check **Enable MCP notifications**, off by default. Lamplighter keeps the notifications for an agent to read, without Bark or a webhook; see [Reading notifications](#reading-notifications).
+
+Under **Channel scopes and types**, each channel selects:
+
+- **Scope**: **Per account** notifies about the quota of each account, **Total** about the weighted average of the accounts that share a service and quota group.
+- **Types**: the three quota levels, exhausted, recovery and reset reminders, and the reset schedules and completed resets of third-party sites.
+
+By default, Bark and the webhook take every type per account. MCP takes only the critical, exhausted and recovery notifications of totals, and completed resets of the sites. The thresholds and the settings for recovery notices, reset reminders and site forwarding apply to every channel; a channel only selects from what they allow.
+
+### Notifications of totals
+
+- With 0% and 80% left in two accounts of equal weight, the total is 40% and not exhausted. The total is reported as exhausted only once every account is used up. Weights default to the plan's and can be changed with [`account_weights`](./docs/configuration.md#配置项) (Chinese).
+- The accounts reset at different times, so a total has no reset time of its own. Its recovery follows the quota actually read, which may be later than the reset of an account.
+- The quota of a single account counts as both: a channel gets it with either scope selected, and only once with both.
+- A total needs a valid reading of every account. While an account cannot be read, notifications of the totals of its windows are paused, and they go on once it can be read. If it stays unreadable, they stay paused until the account is back, or is turned off or removed in Magpie. Per-account notifications of the other accounts and the signals of the sites go on.
+- An account turned off in Magpie leaves the totals at once. When an account disappears from Magpie's list, for example because it was removed, Magpie may only be reloading, so notifications of the totals of its windows are paused for 30 minutes first. During that time, even if only one account is left, its notifications go only to channels with **Per account** selected, which MCP does not have by default. After the 30 minutes, the comparison starts anew with the accounts that are left, and changes from the meantime are not sent later.
+
+### Other notifications
+
+Reset schedules and completed resets come from Did Codex Reset and Agy Reset. They need [forwarding](./docs/configuration.md#重置信号转发) (Chinese) to be on and ignore the scope. They do not mean that your own account has reset or has quota available; rely on `list_quotas` or the page for that.
+
+Credential problems, plan changes and ignition pauses always go to the configured Bark and webhook, and never to MCP.
+
+The keys and the types are described in the [configuration document](./docs/configuration.md#通知渠道) (Chinese).
+
 ## Public access
 
 The public listener lets other devices reach Lamplighter in a browser or over MCP; it is off by default. Under **Advanced** in the Settings view, tick **Serve the page and API on the public listener** under **Public access** for the page, and **Enable the MCP endpoint** under **MCP** for `/mcp`. The listen address is `127.0.0.1:8318` by default.
@@ -153,7 +184,7 @@ The configuration keys are in [对外监听](./docs/configuration.md#对外监�
 
 ## MCP
 
-MCP lets coding agents read the quota. There are two ways in:
+MCP lets coding agents read the quota and the notifications. There are two ways in:
 
 | Way | Address | Authentication | Tool names |
 | --- | --- | --- | --- |
@@ -186,10 +217,33 @@ Tools:
 | --- | --- |
 | `list_quotas(provider?, account?, model?)` | Each account's current quota windows, totals, reset and projected run-out times, credential state and next ignition time |
 | `get_quota_history(provider?, account?, window?, range?)` | Quota history, including windows that have disappeared |
-| `refresh_quotas(account?)` | Refresh the quota, at most once every 60 seconds overall: queries Codex accounts, and has Magpie read Claude accounts again (at most once every 10 minutes per account); never refreshes Antigravity accounts, which are refreshed only by hand on the page |
+| `refresh_quotas(account?)` | Refresh the quota of all accounts or of one; see [Refreshing the quota](#refreshing-the-quota) |
 | `get_quota_events(since?, limit?)` | Recent resets, exhaustion, ignition results and credential problems |
+| `get_notifications(after?, since?, limit?)` | Read quota alerts, recoveries and reset site signals; see [Reading notifications](#reading-notifications) |
 
 In the account identifiers the tools return, emails keep only the last two characters of the user name (such as `***rk`); full emails are never returned. Field meanings are in [工具数据](./docs/architecture.md#工具数据) (Chinese).
+
+### Reading notifications
+
+Enable MCP notifications first; see [Notifications](#notifications). Reading them through Magpie's plugin tool does not need the public listener. Lamplighter does not wake an agent: the client calls `get_notifications` at intervals.
+
+1. Call `get_notifications({"after": "latest"})` once. It returns no notifications, only the `cursor` of the current position.
+2. Then call `get_notifications({"after": "<cursor>"})` at intervals. It returns the notifications after that position, oldest first. Save the returned `cursor` for the next call. While `has_more` is `true`, read the next page at once.
+3. Leave out notifications whose `id` was seen before.
+
+Without `after`, the newest page is returned; `since` reads from a time on and cannot be combined with `after`. Reading removes nothing, and clients do not affect each other. At most 1000 notifications are kept, for 30 days; turning MCP notifications off deletes them. `gap: true` means that some notifications are no longer kept; use `list_quotas` for the current quota. All fields are in [通知收件箱](./docs/architecture.md#通知收件箱) (Chinese).
+
+In Pi Roam, the separate plugin [pi-roam-lamplighter](https://github.com/PosvdM/pi-roam-lamplighter) (Chinese) can read the notifications at intervals for you and deliver them to the sessions that have receiving turned on. It connects only to Lamplighter's own `/mcp`, not to Magpie's plugin tools, so [turn on the MCP endpoint](#public-access) and enter the address and the MCP key in that plugin as well. Other clients still have to call `get_notifications` at intervals themselves.
+
+### Refreshing the quota
+
+`refresh_quotas` refreshes at most once every 60 seconds overall. A call within a limit refreshes nothing and returns the reason, usually with the seconds to wait.
+
+- **Codex**: queries the quota directly.
+- **Claude**: has Magpie read the account again, at most once every 10 minutes per account.
+- **Antigravity**: has Magpie read the account again only when `account` names that one account, at most once every 10 minutes per account. Refreshing all accounts and scheduled queries never read Antigravity accounts.
+
+The 10-minute limits are shared with **Refresh** on the page. Magpie reads the Antigravity quota through the official agy client, and one read can send several requests to Google. Frequent reads may put the account at risk: do not let an agent refresh an Antigravity account on a schedule or again and again, only when it really needs a current reading.
 
 ## Webhook
 
@@ -207,7 +261,7 @@ The URL, headers and body may contain placeholders:
 | `{{url}}` | Link: the history page for Did Codex Reset and Agy Reset notices, the https appeal link for suspension notices, empty otherwise |
 | `{{priority}}` | `high` when the quota falls to the third threshold or runs out, the plan changes, ignition pauses, the credential is invalid, the account is suspended or rate-limited; `normal` otherwise |
 | `{{kind}}` | Notification type: `quota` quota drop, `recovery` quota recovered, `reminder` reset reminder, `plan` plan changed, `circuit` ignition paused, `credential` credential invalid, `suspended` account suspended, `rate_limited` rate limited, `credential_ok` credential restored, `codex_reset` Did Codex Reset, `agy_reset` Agy Reset, `test` test notification |
-| `{{label}}` | Quota group, such as `GPT#rk` or `GPT#main`; empty for notifications not tied to a quota group |
+| `{{label}}` | Quota group, such as `GPT#rk` or `GPT#main`, or `GPT total` for a total; empty for notifications not tied to a quota group |
 | `{{time}}` | Send time in RFC 3339, in the plugin's time zone |
 
 Formats for common services follow. They are based on each service's documentation and have not all been tested.
@@ -230,7 +284,7 @@ Formats for common services follow. They are based on each service's documentati
 - Lamplighter runs with Magpie's plugin host. After a plugin is installed or updated or its options change, and after the plugin host is replaced for using too much memory, Lamplighter starts again only at the next plugin call; until then it does not query, ignite or notify. Opening Lamplighter's page, calling its tools, or a request served by a plugin such as agy-cli starts it, so open the page once after these. Running in the background needs support from Magpie, which has been requested upstream ([yetone/magpie#7114](https://github.com/yetone/magpie/issues/7114)).
 - The quota and plan of Claude accounts come only from the readings Magpie keeps: Magpie notes the quota from Claude Code's replies and also reads it with Claude Code's `/usage`, and Lamplighter reads Magpie's readings every 60 seconds. Quota used outside Magpie (on the Claude website, or by Claude Code on another machine) shows only after Magpie reads the account again. When the reading has not changed for 6 hours, Lamplighter asks Magpie to refresh it once; while refreshes bring no new reading, the next one waits 30 minutes, doubling up to 6 hours, and an account whose last read by Magpie failed is refreshed at most once every 6 hours. You can also click the account's "Refresh" on the page or call `refresh_quotas`, at most once every 10 minutes per account. These gaps are kept in `state.json` and survive a restart of the plugin; saving an account's note only updates the page for a Claude account and asks Magpie for no refresh. On a refresh request Magpie may run `/usage`, or defer the read, or fail to read the account; an account added by a setup-token, for one, cannot be read with `/usage`.
 - A window whose reset time has passed while the reading has not changed shows as full. When Magpie's last read of the account failed, the account shows why, the quota on that card is neither shown nor counted in the totals, the windows already shown are not treated as full, and the account is not ignited automatically; **Ignite now** still works. When the card has only the error and no quota, the account's windows are removed from the page; the account stays in its quota group, marked **Unreadable** and left out of the totals, and is not ignited automatically until Magpie reads its quota again. When Magpie says the account has to be signed in again, it is marked **Signed out**, any older quota on the card is removed from the page too, and it counts as an invalid credential, with a notification; it recovers once it is signed in again in Magpie and Magpie reads its quota. When the reading of an unused 5-hour window has no reset time while the reset last read has not come yet, it only means that Magpie could not read the reset, so the reading is not shown: the page keeps the window it showed (or none, when the window had been removed) and treats it as full only at that reset. Windows Magpie no longer reports (such as a separately counted weekly quota) are removed from the page.
-- The Antigravity quota comes only from the readings Magpie keeps. Magpie reads an account only when you refresh it (in Magpie, or with "Refresh" on the account's card on Lamplighter's page), and may read agy's signed-in account on its own. Each read sends a request to Google through the official agy client, so Lamplighter asks Magpie to read an Antigravity account only when you refresh that account on the page: scheduled queries, "Refresh all" and `refresh_quotas` do not read it. An account can be refreshed once every 10 minutes; the gap is kept in `state.json` and survives a restart of the plugin. The card shows when Magpie read the quota, which may be long ago. An account Magpie has not read yet has no quota, and its card says so; its remaining quota is unknown. When Magpie fails to read the account, the card still shows the last reading, with the reason. When agy refuses the quota check and there is no reading, the card shows the models Magpie has recorded as out of quota, with their estimated recovery. These records cover the listed models only and do not count in charts, alerts or ignition; if the quota comes back early, a record stays until the model answers again.
+- The Antigravity quota comes only from the readings Magpie keeps. Magpie reads an account only when that account is refreshed (in Magpie, with "Refresh" on the account's card on Lamplighter's page, or with `refresh_quotas` naming the account), and may read agy's signed-in account on its own. Each read sends requests, possibly several, to Google through the official agy client, so scheduled queries, "Refresh all" and `refresh_quotas` without an account do not read Antigravity accounts, and refreshing one again and again is not recommended. An account can be refreshed once every 10 minutes; the gap is kept in `state.json` and survives a restart of the plugin. The card shows when Magpie read the quota, which may be long ago. An account Magpie has not read yet has no quota, and its card says so; its remaining quota is unknown. When Magpie fails to read the account, the card still shows the last reading, with the reason. When agy refuses the quota check and there is no reading, the card shows the models Magpie has recorded as out of quota, with their estimated recovery. These records cover the listed models only and do not count in charts, alerts or ignition; if the quota comes back early, a record stays until the model answers again.
 - Antigravity accounts are ignited at every ignition time as well, except while the reading shows the 5-hour quota used up and not yet reset, or another window used up. When Magpie reads a full window that resets about 5 hours after the reading, and the last successful ignition did not start it, the window has not started: the page shows **Window not started** without its reset, and no reset reminder is sent for it. When Magpie fails to read the account, ignition goes on, unlike that of a Claude account.
 - Before each Antigravity ignition, Lamplighter checks that agy is signed in to this account; when the check fails, it does not ignite, and the events say why. For the first account agy signed in to by itself, the credential is in the system keychain on macOS and Windows, which Lamplighter does not read, so the check cannot pass; on Linux it fails too when agy has signed in to another account or no email was recorded for the account. Add the account again in Magpie with the agy-cli plugin's "Add another Google account" to ignite it; when agy has merely signed in to another account, sign agy back in to this one.
 - When Magpie's `MAGPIE_ADDR` is a LAN address, the gateway requires a gateway key and Lamplighter cannot reach it.
@@ -242,7 +296,7 @@ Formats for common services follow. They are based on each service's documentati
 - The Codex quota is queried directly from OpenAI's quota endpoint, without going through the Magpie gateway, over the same proxy Magpie uses for that account; when the proxy cannot be resolved, the query is skipped instead of going direct.
 - The Claude quota and plan are read only through the Magpie gateway; the plugin sends nothing to Anthropic. Magpie may run Claude Code to read a Claude account again, so an idle Claude account runs Claude Code at most about every 6 hours.
 - The plugin only reads the Codex tokens and never refreshes them: refreshing replaces the refresh token, so a refresh by the plugin would sign Magpie out. When a token has expired, the plugin asks Magpie to read the account's quota again, at most once every 30 minutes per account in automatic queries.
-- The plugin sends nothing to Google. The Antigravity quota is read only through the Magpie gateway; the plugin asks Magpie to read an Antigravity account only when you refresh that account on the page, and each read by Magpie sends a request to Google through the official agy client.
+- The plugin sends nothing to Google. The Antigravity quota is read only through the Magpie gateway; the plugin asks Magpie to read an Antigravity account only when that one account is refreshed on the page or with `refresh_quotas`, and each read by Magpie sends requests to Google through the official agy client.
 - External addresses the plugin connects to: `chatgpt.com` (Codex quota), `api.github.com` (update check), `didcodexreset.com` and `agyreset.com` (when you open the quota page or enable forwarding for the corresponding site), the configured Bark and webhook addresses, and the configured proxy servers. Ignition requests and the reads of the Claude quota go only to the Magpie gateway. Requests for quotas, GitHub, Did Codex Reset, Agy Reset, Bark and webhooks follow redirects; requests to the Magpie gateway do not.
 - Before an error text is written to the log, the state, the events and the history, or shown on the page, in the API, over MCP and in notifications, emails keep only the last two characters of the user name (such as `***rk`), URLs lose their query and user info, and token-like strings become an ellipsis. The rules are in [错误文本的脱敏](./docs/architecture.md#错误文本的脱敏) (Chinese).
 - `bark_url`, `webhook`, `admin_key` and `mcp_key` are stored in plain text in `config.json` (mode 600), readable by anyone who can read the data directory, reach the internal listener or holds the admin key.

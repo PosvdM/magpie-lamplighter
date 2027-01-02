@@ -12,9 +12,9 @@ import { toolArguments } from "./tools.js"
 // magpie.page.service.port.
 export const DEFAULT_PORT = 8317
 
-// TOOL_TIMEOUT_MS bounds a tool call below Magpie's 55 s (ToolTimeout), so
-// the call ends with Lamplighter's own error. The internal listener gives a
-// tool 50 s.
+// TOOL_TIMEOUT_MS bounds a tool call below the 55 s (ToolTimeout) of older
+// Magpie versions (10 minutes since Magpie commit a4932b01), so the call
+// ends with Lamplighter's own error. The internal listener gives a tool 50 s.
 export const TOOL_TIMEOUT_MS = 54_000
 
 // START_WAIT_MS is how long a tool call waits for the internal listener to

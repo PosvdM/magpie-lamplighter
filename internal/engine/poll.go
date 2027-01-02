@@ -68,10 +68,10 @@ func (c *Cred) keptOnly() bool {
 // comes only from Magpie, only when asked (providers.Provider
 // ReadWhenAsked), as an agy-cli account's: each reading has agy send
 // Google a request. Lamplighter asks Magpie to read such an account only
-// for a refresh of that one account on the page (refreshAsked), never on
-// a schedule, for a refresh of all accounts or through MCP. Its groups are
-// declared by loadCreds (GroupView asked), and automatic ignition never
-// waits for Magpie (keptHeldLocked).
+// for a manual refresh of that one account from the page or through
+// refresh_quotas (refreshAsked), never on a schedule or for a refresh of
+// all accounts. Its groups are declared by loadCreds (GroupView asked),
+// and automatic ignition never waits for Magpie (keptHeldLocked).
 func (c *Cred) askedOnly() bool {
 	p := providers.Lookup(c.Provider)
 	return p != nil && p.ReadWhenAsked && c.keptOnly()
@@ -880,8 +880,8 @@ func (e *Engine) shouldSkipActive(cfg config.Config, cred *Cred, slot, now time.
 }
 
 // The time of a manual refresh. A tool call through Magpie waits at most
-// about 50 seconds for the whole refresh (the plugin host gives it 55, and
-// Lamplighter's tool route 50). One RefreshQuota of package magpie takes
+// 50 seconds for the whole refresh, the limit of Lamplighter's own tool
+// route (toolTimeout). One RefreshQuota of package magpie takes
 // at most 8 seconds for its readings before the refresh and 32 for the
 // refresh, in which Magpie's gateway waits at most 30 seconds for one
 // quota. Tests shorten them.
@@ -1214,8 +1214,9 @@ const (
 	// queryManual.
 	queryView
 	// queryTool: a manual refresh asked through MCP (refresh_quotas): as
-	// queryManual, but an account Magpie reads only when asked
-	// (Cred.askedOnly) is queried without renew.
+	// queryManual, including a single-account refresh of an account Magpie
+	// reads only when asked (Cred.askedOnly); a refresh of all accounts
+	// queries such accounts without renew (refreshAsked).
 	queryTool
 )
 
@@ -1234,9 +1235,10 @@ const (
 // refreshAsked reports whether a query of kind for the round limited to
 // onlyAuth ("" for all accounts) may have Magpie read cred, an account
 // Magpie reads only when asked (Cred.askedOnly): only a manual refresh of
-// that one account from the page (queryManual) may.
+// that one account from the page (queryManual) or through refresh_quotas
+// (queryTool) may.
 func refreshAsked(cred *Cred, kind queryKind, onlyAuth string) bool {
-	return kind == queryManual && onlyAuth != "" && onlyAuth == cred.AuthIndex
+	return (kind == queryManual || kind == queryTool) && onlyAuth != "" && onlyAuth == cred.AuthIndex
 }
 
 // poll runs one round of active queries. slot is the aligned time this round
@@ -1275,10 +1277,9 @@ func (e *Engine) poll(ctx context.Context, cfg config.Config, slot time.Time, on
 // whose quota comes only from Magpie reads Magpie's kept reading, and
 // Magpie refreshes none of them. The other accounts are refreshed as by
 // any manual refresh. An account Magpie reads only when asked
-// (Cred.askedOnly) is refreshed only from the page, and only by a refresh
-// of that one account (refreshAsked); otherwise it reads Magpie's kept
-// reading, and the refresh_quotas tool (queryTool) never has Magpie read
-// it.
+// (Cred.askedOnly) is refreshed only by a manual refresh of that one
+// account from the page or through refresh_quotas (refreshAsked);
+// otherwise it reads Magpie's kept reading.
 func (e *Engine) manualPoll(ctx context.Context, cfg config.Config, onlyAuth string, deadline time.Time, from refreshFrom) error {
 	end := manualRefreshEnd(time.Now(), deadline)
 	round, cancelRound := context.WithDeadlineCause(ctx, end, errManualTimeUp)
@@ -1318,9 +1319,12 @@ func (e *Engine) manualPoll(ctx context.Context, cfg config.Config, onlyAuth str
 // sentence ("Magpie 这次没有读到新额度：…") and may end with the short
 // cause that package magpie gives with refresh_stale.
 type refreshFailure struct {
-	reason string
-	err    error
-	stale  bool
+	reason  string
+	err     error
+	stale   bool
+	limited bool
+	retryAt time.Time
+	gap     time.Duration
 }
 
 func (f *refreshFailure) Error() string { return f.reason }
@@ -1871,6 +1875,8 @@ func alertBaseline(g *store.GroupState) *store.GroupState {
 		if w != nil {
 			copy := *w
 			copy.ResetNotices = maps.Clone(w.ResetNotices)
+			copy.Undelivered = maps.Clone(w.Undelivered)
+			copy.UndeliveredReminders = maps.Clone(w.UndeliveredReminders)
 			before.Windows[id] = &copy
 		}
 	}
@@ -2009,8 +2015,9 @@ func (e *Engine) refreshKept(ctx, renew context.Context, cfg config.Config, cred
 		return err
 	}
 	before := e.keptAt[cred.AuthIndex]
-	if wait := e.keptSendWait(cred.AuthIndex, e.now()); wait > 0 {
-		return e.settleRefresh(ctx, cred, before, e.limitedRefresh(ctx, wait))
+	now := e.now()
+	if wait := e.keptSendWait(cred.AuthIndex, now); wait > 0 {
+		return e.settleRefresh(ctx, cred, before, e.limitedRefresh(ctx, now, wait))
 	}
 	record := e.keptRecord(cred.AuthIndex)
 	previous, noted := record.Sent, false
@@ -2112,12 +2119,17 @@ func (e *Engine) prewriteKeptSent(renew context.Context, record *store.KeptRefre
 const errSaveBeforeSendReason = "保存 state.json 失败，没有发出刷新请求，详见日志"
 
 // limitedRefresh is the refreshResult of a refresh that is not asked for
-// because the account was refreshed within keptSendGap, wait ago less than
-// the gap: it fails with errRefreshLimitedReason, and Magpie's kept quota
-// is read again for display within keptRereadWait.
-func (e *Engine) limitedRefresh(ctx context.Context, wait time.Duration) refreshResult {
-	return e.unaskedRefresh(ctx, &refreshFailure{reason: errRefreshLimitedReason,
-		err: fmt.Errorf("%w：%s 后才能再次刷新", host.ErrRefreshLimited, wait.Round(time.Second))})
+// because the account was refreshed within keptSendGap, wait before the
+// gap ends at now+wait: it fails with errRefreshLimitedReason, and
+// Magpie's kept quota is read again for display within keptRereadWait.
+func (e *Engine) limitedRefresh(ctx context.Context, now time.Time, wait time.Duration) refreshResult {
+	return e.unaskedRefresh(ctx, &refreshFailure{
+		reason:  errRefreshLimitedReason,
+		err:     fmt.Errorf("%w：%s 后才能再次刷新", host.ErrRefreshLimited, wait.Round(time.Second)),
+		limited: true,
+		retryAt: now.Add(wait),
+		gap:     keptSendGap,
+	})
 }
 
 // unaskedRefresh is the refreshResult of a refresh that is not asked for
@@ -2192,7 +2204,7 @@ func (e *Engine) requestRefresh(renew context.Context, pin string) refreshResult
 	case errors.As(r.err, &hostErr) && refreshReasons[hostErr.Code] != "":
 		r.err = &refreshFailure{reason: refreshReasons[hostErr.Code], err: r.err}
 	case errors.Is(r.err, host.ErrRefreshLimited):
-		r.err = &refreshFailure{reason: errRefreshLimitedReason, err: r.err}
+		r.err = &refreshFailure{reason: errRefreshLimitedReason, err: r.err, limited: true}
 	case r.err != nil && timeUp(renew):
 		r.err = fmt.Errorf("超过手动刷新的时限，未完成：%w", r.err)
 	}
@@ -2242,6 +2254,11 @@ func (e *Engine) settleRefresh(ctx context.Context, cred *Cred, before time.Time
 			readAt = r.card.ReadAt
 			if cred.keptOnly() && keptDrops(cred, r.card) {
 				err = keptUnreadable(r.card)
+			} else if cred.askedOnly() && r.card.Unreadable {
+				err = keptUnreadable(r.card)
+			}
+			if cred.askedOnly() && refreshErr == nil && err == nil && (r.card.NotRead || !readAt.After(before)) {
+				refreshErr = staleRefresh("", nil)
 			}
 		}
 	} else {
@@ -2834,7 +2851,11 @@ func (e *Engine) noteStartLocked(group *GroupView, requested, keptOnly, freshFiv
 // the reading older than the window that runs. Only a reset that is the
 // window's own counts for an agy-cli account.
 func (e *Engine) processAlerts(ctx context.Context, cfg config.Config, group *GroupView, now time.Time) {
-	g := notify.Group{Key: group.Key, Label: group.Label, Windows: group.windows(), Hidden: cfg.GroupHidden(group.Provider, group.SourceLabel)}
+	g := notify.Group{Key: group.Key, Label: group.Label, Windows: group.windows(), Hidden: cfg.GroupHidden(group.Provider, group.SourceLabel),
+		Provider: group.Provider, SourceLabel: group.SourceLabel, Single: map[string]bool{}}
+	for _, w := range group.Windows {
+		g.Single[w.ID] = e.singleQuotaWindow(group.Key, w.ID)
+	}
 	if group.asked && e.state != nil {
 		ts := e.state.Scheduler[group.Key]
 		if ts == nil {
@@ -2850,7 +2871,11 @@ func (e *Engine) processAlerts(ctx context.Context, cfg config.Config, group *Gr
 	}
 	e.mu.Lock()
 	cred := e.creds[group.AuthIndex]
+	accounts := e.accountsLocked(cfg)
 	e.mu.Unlock()
+	if i := slices.IndexFunc(accounts, func(a AccountStatus) bool { return a.AuthIndex == group.AuthIndex }); i >= 0 {
+		g.Account = accountLabels(accounts)[i]
+	}
 	if cred != nil && cred.keptOnly() {
 		g.ReadAt = make(map[string]time.Time, len(group.Windows))
 		for _, w := range group.Windows {

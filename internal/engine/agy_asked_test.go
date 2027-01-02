@@ -235,12 +235,13 @@ func TestAgyNotReadYet(t *testing.T) {
 	}
 }
 
-// Lamplighter asks Magpie to read an agy-cli account only for a refresh of
-// that account on the page: not in a scheduled round, a probe, a scheduled
-// kept refresh, a refresh of all accounts or of the page view, nor with
-// refresh_quotas, which skips it with its reason without a command. Two
-// refreshes of the account are at least keptSendGap apart, also across a
-// restart.
+// Lamplighter asks Magpie to read an agy-cli account only for a manual
+// refresh of that one account on the page or through refresh_quotas: not
+// in a scheduled round, a probe, a scheduled kept refresh, a refresh of
+// all accounts or of the page view, nor with refresh_quotas without an
+// account filter, which skips it with its reason. Two refreshes of the
+// account are at least keptSendGap apart, shared between the page and
+// refresh_quotas and surviving restarts.
 func TestAgyIsReadOnlyWhenTheUserRefreshesItOnThePage(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, shanghai)}
 	h, e := agyHost(t, c)
@@ -280,16 +281,6 @@ func TestAgyIsReadOnlyWhenTheUserRefreshesItOnThePage(t *testing.T) {
 	skipped, _ := all.(map[string]any)["skipped"].([]any)
 	if len(skipped) != 1 || skipped[0].(map[string]any)["reason"] != askedSkipNote {
 		t.Fatalf("refresh_quotas skipped %#v", all)
-	}
-	// Asked alone, it is skipped at once, without a command or the limit.
-	label := accountLabels(e.Status().Accounts)[0]
-	b.nextRefresh = time.Time{}
-	one, err := b.refresh(ctx, map[string]string{"account": label})
-	if err != nil || one.(map[string]any)["ok"] != true || len(one.(map[string]any)["skipped"].([]any)) != 1 || !b.nextRefresh.IsZero() {
-		t.Fatalf("refresh_quotas of the agy-cli account = %#v, %v", one, err)
-	}
-	if one.(map[string]any)["skipped"].([]any)[0].(map[string]any)["reason"] != askedSkipNote {
-		t.Fatalf("reason %#v", one)
 	}
 	if len(h.refreshed) != 0 {
 		t.Fatalf("Magpie was asked to read the agy-cli account: %v", h.refreshed)

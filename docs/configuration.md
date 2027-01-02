@@ -16,6 +16,7 @@
 | `bark_group` | `Magpie` | Bark 通知分组 |
 | `bark_icon` | Lamplighter 图标 | 通知图标 |
 | `webhook` | 空 | 通用 webhook，见下文 [webhook](#webhook) |
+| `notification_channels` | 见[通知渠道](#通知渠道) | 各通知渠道接收的范围和类型，以及 MCP 通知的开关 |
 | `notice_threshold` | `50` | 第一档提醒阈值（剩余百分比） |
 | `low_threshold` | `20` | 第二档提醒阈值 |
 | `critical_threshold` | `10` | 第三档提醒阈值 |
@@ -44,7 +45,47 @@
 
 提醒阈值按 `100 ≥ notice_threshold ≥ low_threshold ≥ critical_threshold ≥ 0` 规整，后两档不能高于前一档。
 
-`bark_url` 和 `webhook.url` 都为空时通知关闭：不发送任何通知，也不在事件中记录推送失败。之后再填上地址，关闭期间的额度提醒不会补发。
+`bark_url` 和 `webhook.url` 都为空时不推送，也不在事件中记录推送失败；MCP 通知可以单独开启。之后再填上地址，此前的额度提醒不会补发。
+
+## 通知渠道
+
+`notification_channels` 下的 `bark`、`webhook`、`mcp` 分别设置各渠道接收的通知：
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `scopes` | `bark`、`webhook` 为 `["account"]`，`mcp` 为 `["total"]` | 额度通知的范围：`account` 为单个账号，`total` 为多个账号按权重计算的合计 |
+| `types` | `bark`、`webhook` 为全部类型，`mcp` 为 `["critical", "exhausted", "recovery", "reset_completed"]` | 接收的类型，见下表 |
+| `enabled` | `false` | 仅 `mcp`：是否保存通知，供 MCP 工具 `get_notifications` 读取。与 `mcp_enabled` 无关，后者控制对外监听的 `/mcp` |
+
+| 类型 | 通知 |
+| --- | --- |
+| `notice`、`low`、`critical` | 剩余额度降到第一、二、三档阈值 |
+| `exhausted` | 额度用完 |
+| `recovery` | 额度恢复 |
+| `reminder` | 重置前提醒 |
+| `reset_scheduled`、`reset_completed` | 重置站点的排期（包括排期更新）和完成记录，不受 `scopes` 限制 |
+
+缺少的渠道或字段使用默认值；空数组表示不接收，例如 `"scopes": []` 关闭这个渠道的额度通知。含有未知的范围或类型时不保存；手动写入时，插件启动时记一条警告，忽略未知的值，改正之前页面不能保存设置。
+
+- 这里的选择不代替其他设置：`bark` 和 `webhook` 仍需填写各自的地址，提醒阈值、恢复通知、重置前提醒、隐藏的额度组和重置信号转发的开关照常生效。
+- 一次查询有多个窗口降到不同档位时，各渠道只收到所选类型的窗口。
+- 一次降过多档时，只按最后到达的档位通知。例如从 60% 直接用完时，类型为 `exhausted`，没有选择它的渠道收不到通知。
+- 只有一个账号有某个窗口时，它的额度同时算作单个账号和合计：选择任意一种都会收到，两种都选也只收到一次。
+- 没有渠道选择的通知不保留，之后再选择也不补发。
+- 凭证、套餐变化和点火暂停等其他通知总是发给已配置的 Bark 和 webhook，不发给 MCP。
+
+MCP 与推送互不影响，一边失败时只重试失败的一边。只存入 MCP 的通知不记为“已推送”。
+
+例如，Bark 只接收合计的告急和用完，同时开启 MCP 通知：
+
+```json
+{
+  "notification_channels": {
+    "bark": {"scopes": ["total"], "types": ["critical", "exhausted"]},
+    "mcp": {"enabled": true}
+  }
+}
+```
 
 ## 恢复通知和重置前提醒
 
@@ -101,7 +142,7 @@ Antigravity 的 `model` 作用于所有未在 `models` 中单独指定模型的�
 | `poll_seconds` | `300` | 查询间隔，最小 300 |
 | `notify_current_pending` | `true` | 第一次开启时推送当前尚未生效的排期 |
 
-只转发尚未到期的排期和 48 小时内的完成记录；同一次排期有多条帖子时，只在时间或置信度变化时作为排期更新再推送，套餐范围或模型不同的帖子视为另一次排期。转发只发送通知，不影响额度查询和点火。两个网站都是第三方监测站，信号不代表 OpenAI 或 Google 官方确认，也不代表自己的账号已经重置。
+只转发尚未到期的排期和 48 小时内的完成记录，并且只发给选择了 `reset_scheduled` 或 `reset_completed` 的[通知渠道](#通知渠道)；同一次排期有多条帖子时，只在时间或置信度变化时作为排期更新再推送，套餐范围或模型不同的帖子视为另一次排期。转发只发送通知，不影响额度查询和点火。两个网站都是第三方监测站，信号不代表 OpenAI 或 Google 官方确认，也不代表自己的账号已经重置。
 
 ## 对外监听
 
@@ -139,7 +180,7 @@ Antigravity 的 `model` 作用于所有未在 `models` 中单独指定模型的�
 {"source":"lamplighter","kind":"quota","title":"🔴 GPT#rk · 5h 8% | 03h","body":"5h：8% | 03h | 10/10 周六 19:00\n7d：60% | 04d | 10/14 周三 09:00","text":"…","url":"","priority":"high","label":"GPT#rk","time":"2026-10-10T16:00:00+08:00"}
 ```
 
-Bark 和 webhook 都配置时，每条通知同时发给两边；只要有一边发送成功就算送达，不再重试，失败的一边在事件中记为“推送失败”。
+Bark 和 webhook 都配置时，两边都选择的通知同时发送；只要有一边发送成功就算送达，不再重试，失败的一边在事件中记为“推送失败”。只有一边选择的通知，由这一边单独重试。各渠道接收的通知见[通知渠道](#通知渠道)。
 
 ## 示例
 

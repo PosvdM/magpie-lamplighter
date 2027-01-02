@@ -99,6 +99,9 @@ func Open(path string) (*Store, Config, error) {
 	if !cfg.TimezoneValid() {
 		log.Printf("warning: %s: %v; using the time zone of the process", path, ErrTimezone)
 	}
+	if err := cfg.NotificationChannels.check(); err != nil {
+		log.Printf("warning: %s: %v; the unknown values are ignored", path, err)
+	}
 	return s, cfg, nil
 }
 

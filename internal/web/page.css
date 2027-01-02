@@ -788,6 +788,41 @@ form input[type="checkbox"][aria-invalid="true"], form input[type="radio"][aria-
 .test-result { color: var(--text-primary); overflow-wrap: anywhere; }
 .test-result.failed { color: var(--failure-text); }
 .test-result .hint { display: block; }
+.mcp-notify-field { gap: 6px; }
+.channel-matrix-field { gap: 8px; }
+.channel-matrix-wrap {
+  width: 100%; max-width: 560px; overflow-y: hidden;
+  border: 1px solid var(--border-color); border-radius: 10px; background-color: var(--fieldset-bg);
+}
+table.channel-matrix { table-layout: fixed; width: 100%; font-size: 13px; }
+table.channel-matrix th, table.channel-matrix td { border-bottom: 1px solid var(--border-color); }
+table.channel-matrix thead th {
+  padding: 9px 10px; text-align: center; vertical-align: middle; white-space: normal;
+  color: var(--text-primary); font-size: 12.5px; font-weight: 650; background-color: var(--bg-tertiary);
+}
+table.channel-matrix thead th:first-child { text-align: left; color: var(--text-secondary); width: auto; }
+table.channel-matrix thead th[data-channel-col] { width: 96px; }
+.channel-head-name { display: block; line-height: 1.3; }
+.channel-head-state { display: block; margin-top: 2px; font-size: 11px; font-weight: 500; color: var(--text-tertiary); line-height: 1.2; }
+.channel-head-state[hidden] { display: none; }
+table.channel-matrix tr.matrix-group-row th {
+  padding: 6px 10px; text-align: left; font-size: 11.5px; font-weight: 600; color: var(--text-tertiary);
+  background-color: var(--bg-tertiary); white-space: normal;
+}
+table.channel-matrix tbody th[scope="row"] {
+  padding: 0 10px; font-size: 13px; font-weight: 500; color: var(--text-primary);
+  white-space: normal; line-height: 1.35; overflow-wrap: break-word; font-variant-numeric: tabular-nums;
+}
+table.channel-matrix tbody td { padding: 0; text-align: center; }
+table.channel-matrix tbody tr:last-child th, table.channel-matrix tbody tr:last-child td { border-bottom: none; }
+table.channel-matrix tbody tr:hover th[scope="row"], table.channel-matrix tbody tr:hover td { background-color: var(--row-hover); }
+table.channel-matrix tbody tr.matrix-group-row:hover th { background-color: var(--bg-tertiary); }
+form label.matrix-cell {
+  display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 0;
+  min-height: 36px; width: 100%; padding: 6px 4px; cursor: pointer;
+}
+table.channel-matrix td.channel-inactive input[type="checkbox"] { opacity: 0.55; }
+table.channel-matrix th.channel-inactive .channel-head-name { color: var(--text-secondary); }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field-label { font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
 .thresholds { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
@@ -880,6 +915,11 @@ table.services .sub-row td { border-bottom: none; padding-top: 4px; text-align: 
   .notify-modes .mode-corner { display: none; }
   .notify-modes .mode-row { grid-column: 1 / -1; margin-top: 4px; }
   form label.mode-option { padding: 4px 2px; }
+  table.channel-matrix thead th { padding: 8px 6px; font-size: 12px; }
+  table.channel-matrix thead th[data-channel-col] { width: 64px; }
+  table.channel-matrix tbody th[scope="row"] { padding: 6px 8px; font-size: 12.5px; }
+  table.channel-matrix tr.matrix-group-row th { padding: 5px 8px; }
+  form label.matrix-cell { min-height: 40px; padding: 8px 2px; }
 }
 
 @media (max-width: 800px) {
@@ -904,6 +944,9 @@ table.services .sub-row td { border-bottom: none; padding-top: 4px; text-align: 
   .filters .seg { padding-inline: 6px; }
   .event-type .badge { white-space: normal; max-width: 112px; }
   .event-type .badge-dot { flex: none; }
+  table.channel-matrix thead th[data-channel-col] { width: 56px; }
+  table.channel-matrix thead th { padding: 7px 4px; font-size: 11.5px; }
+  table.channel-matrix tbody th[scope="row"] { padding: 6px 6px; font-size: 12px; }
 }
 
 /* Last, so that it overrides the transitions and animations above. */

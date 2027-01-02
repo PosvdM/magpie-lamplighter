@@ -6726,3 +6726,338 @@ test("a suspended Antigravity account says on its card and in the ignition table
   assert.equal(vm.runInContext("I18N.zh.suspended_note", texts), "解封后可手动点火，成功后清除停用标记。仅刷新额度不会清除。");
   assert.match(vm.runInContext("I18N.en.suspended_note", texts), /ignite manually.*Refreshing the quota alone does not/);
 });
+
+test("notification channels matrix covers three channels, two scopes, eight types and MCP toggle without extra rules", () => {
+  const html = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
+  const form = html.slice(html.indexOf('<form id="settings">'));
+  const section = form.slice(form.indexOf('data-i18n="notify_channels">'), form.indexOf('data-i18n="alert_rules">'));
+  assert.doesNotMatch(section, /<fieldset/);
+  assert.match(section, /id="mcp-notify-enabled"[^>]*data-channel="mcp"[^>]*data-channel-field="enabled"/);
+  const cols = [...section.matchAll(/<th scope="col" data-channel-col="(\w+)">/g)].map((m) => m[1]);
+  assert.deepEqual(cols, ["bark", "webhook", "mcp"]);
+  const scopes = [...section.matchAll(/data-matrix-kind="scopes" data-matrix-value="(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(scopes, ["account", "total"]);
+  const types = [...section.matchAll(/data-matrix-kind="types" data-matrix-value="(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(types, ["notice", "low", "critical", "exhausted", "recovery", "reminder", "reset_scheduled", "reset_completed"]);
+  const boxes = [...section.matchAll(/<input[^>]*data-channel="(\w+)"[^>]*data-channel-field="(\w+)"(?:[^>]*data-channel-value="(\w+)")?[^>]*>/g)];
+  assert.equal(boxes.length, 1 + 3 * (2 + 8));
+  // Threshold rows never hardcode percentage numbers in markup.
+  const matrix = section.slice(section.indexOf('<table class="channel-matrix"'), section.indexOf("</table>"));
+  assert.doesNotMatch(matrix, /data-matrix-label="(?:notice|low|critical)"[^>]*>[^<]*\d/);
+  // No credential/ignition/plan rows or recovery strategy radios in the matrix.
+  assert.doesNotMatch(matrix, /credential|ignite|plan|after_critical|has_remaining|type="radio"/);
+  const css = fs.readFileSync(path.join(__dirname, "page.css"), "utf8");
+  assert.match(css, /@media \(max-width: 640px\)[\s\S]*table\.channel-matrix thead th\[data-channel-col\] \{ width: 64px; \}/);
+  assert.match(css, /@media \(max-width: 480px\)[\s\S]*table\.channel-matrix thead th\[data-channel-col\] \{ width: 56px; \}/);
+});
+
+test("notification channel translations cover both languages and explain MCP switch vs standalone listener", () => {
+  const texts = vm.createContext({});
+  vm.runInContext(pageVar("I18N"), texts);
+  const zh = vm.runInContext("I18N.zh", texts);
+  const en = vm.runInContext("I18N.en", texts);
+  const keys = [
+    "notify_off", "mcp_notify_enabled", "mcp_notify_hint",
+    "notify_matrix_title", "notify_matrix_item", "notify_matrix_scope", "notify_matrix_scope_head",
+    "notify_matrix_type", "notify_matrix_type_head", "notify_channel_unset", "notify_channel_off",
+    "notify_scope_account", "notify_scope_total",
+    "notify_type_notice", "notify_type_notice_at", "notify_type_low", "notify_type_low_at",
+    "notify_type_critical", "notify_type_critical_at", "notify_type_exhausted", "notify_type_recovery",
+    "notify_type_reminder", "notify_type_reset_scheduled", "notify_type_reset_completed",
+    "notify_matrix_hint", "notify_other_hint",
+  ];
+  for (const key of keys) {
+    assert.ok(typeof zh[key] === "string" && zh[key].length > 0, "zh." + key);
+    assert.ok(typeof en[key] === "string" && en[key].length > 0, "en." + key);
+  }
+  assert.match(zh.mcp_notify_hint, /Magpie 工具.*独立 MCP 接口.*高级/);
+  assert.match(en.mcp_notify_hint, /Magpie tools.*standalone MCP endpoint.*Advanced/);
+  assert.match(zh.refresh_all_asked, /立即刷新全部.*跳过 Antigravity.*额度卡片上单独刷新/);
+  assert.doesNotMatch(zh.refresh_all_asked, /只能/);
+  assert.match(en.refresh_all_asked, /Refresh all.*skips Antigravity.*quota card/);
+  assert.doesNotMatch(en.refresh_all_asked, /\bonly\b/i);
+  assert.match(zh.notify_other_hint, /凭证异常.*自动点火.*套餐变化.*MCP 不接收/);
+  assert.match(en.notify_other_hint, /credential, ignition and plan-change.*MCP does not/);
+  assert.match(zh.notify_matrix_hint, /不受范围限制.*站点重置排期/);
+  assert.match(en.notify_matrix_hint, /ignore scope.*Site reset schedule/);
+});
+
+test("effectiveNotificationChannels applies defaults, inherits missing fields and honors explicit empty arrays", () => {
+  const ctx = context(["effectiveNotificationChannels"]);
+  for (const name of ["NOTIFY_CHANNELS", "NOTIFY_SCOPES", "NOTIFY_TYPES", "DEFAULT_NOTIFY_CHANNELS"]) {
+    vm.runInContext(pageVar(name), ctx);
+  }
+  const allTypes = ["notice", "low", "critical", "exhausted", "recovery", "reminder", "reset_scheduled", "reset_completed"];
+  assert.deepEqual(plain(ctx.effectiveNotificationChannels(null, null)), {
+    bark: { scopes: ["account"], types: allTypes },
+    webhook: { scopes: ["account"], types: allTypes },
+    mcp: { enabled: false, scopes: ["total"], types: ["critical", "exhausted", "recovery", "reset_completed"] },
+  });
+  // Explicit empty arrays turn scopes/types off instead of inheriting defaults;
+  // missing keys inherit from status then defaults.
+  const raw = { bark: { scopes: [] }, mcp: { enabled: true, types: [] } };
+  const st = { bark: { scopes: ["account", "total"], types: ["critical"] }, webhook: { scopes: ["total"] } };
+  assert.deepEqual(plain(ctx.effectiveNotificationChannels(st, raw)), {
+    bark: { scopes: [], types: ["critical"] },
+    webhook: { scopes: ["total"], types: allTypes },
+    mcp: { enabled: true, scopes: ["total"], types: [] },
+  });
+});
+
+function channelSettingsContext(initialRaw, initialStatus) {
+  const heading = saveNode("H2");
+  const section = { tagName: "SECTION", querySelector: (sel) => sel === ".card-title" ? heading : null };
+  const makeBox = (channel, field, value) => {
+    const attrs = { "data-channel": channel, "data-channel-field": field };
+    if (value !== undefined) attrs["data-channel-value"] = value;
+    const box = saveNode("INPUT", attrs);
+    box.type = "checkbox";
+    box.checked = false;
+    box.checkValidity = () => true;
+    box.closest = (sel) => sel === ".settings-section" ? section : null;
+    return box;
+  };
+  const boxes = [makeBox("mcp", "enabled")];
+  const channels = ["bark", "webhook", "mcp"];
+  const scopes = ["account", "total"];
+  const types = ["notice", "low", "critical", "exhausted", "recovery", "reminder", "reset_scheduled", "reset_completed"];
+  for (const ch of channels) {
+    for (const s of scopes) boxes.push(makeBox(ch, "scopes", s));
+    for (const t of types) boxes.push(makeBox(ch, "types", t));
+  }
+  const byKey = (ch, field, value) => boxes.find((b) => b.getAttribute("data-channel") === ch &&
+    b.getAttribute("data-channel-field") === field && (value === undefined || b.getAttribute("data-channel-value") === value));
+  const writes = [], applied = [];
+  const ctx = stateContext(["effectiveNotificationChannels", "channelInputs", "fillNotificationChannels", "effectiveConfig",
+    "saveField", "captureIntent", "buildPatch", "refillSaved", "noteEdit", "inputTop", "topKey", "setPath", "getPath",
+    "rereadConfig", "saveItemLabel"], {
+    $: (id) => id === "settings" ? { elements: boxes } : null,
+    THRESHOLDS: [], saveQueue: Promise.resolve(), settingsFilled: false,
+    rawConfig: JSON.parse(JSON.stringify(initialRaw || {})),
+    status: { config: JSON.parse(JSON.stringify(initialStatus || {})) },
+    patchConfig: async (patch) => {
+      if (ctx.failNext) { const err = ctx.failNext; ctx.failNext = null; throw new Error(err); }
+      writes.push(plain(patch));
+      Object.assign(ctx.rawConfig, JSON.parse(JSON.stringify(patch)));
+      return "tok-" + writes.length;
+    },
+    loadConfig: async () => {},
+    showApplied: (say) => new Promise((resolve) => applied.push((ok) => {
+      say(ok ? "saved" : "unverified", ok ? "save_applied" : "save_unconfirmed");
+      resolve(ok);
+    })),
+    fillSettings: (keys) => ctx.fillNotificationChannels(ctx.effectiveConfig(), keys),
+    renderIgnitionOff: () => {}, renderIgnitionSlots: () => {},
+    translate: (key, ...args) => {
+      const map = {
+        mcp_notify_enabled: "Enable MCP notifications", notify_matrix_scope: "Scope", notify_matrix_type: "Types",
+        save_field_failed: "✕ " + args[0] + " save failed", save_failure_reason: ": " + args[0],
+        save_failed_compact: "✕ Save failed", save_more_failed: " (" + args[0] + " more failed)",
+      };
+      return map[key] || key;
+    },
+    MCP_LISTEN: "127.0.0.1:8318",
+  });
+  for (const name of ["NOTIFY_CHANNELS", "NOTIFY_SCOPES", "NOTIFY_TYPES", "CHANNEL_TITLES", "DEFAULT_NOTIFY_CHANNELS"]) {
+    vm.runInContext(pageVar(name), ctx);
+  }
+  ctx.fillNotificationChannels(ctx.effectiveConfig());
+  return { ctx, heading, boxes, byKey, writes, applied };
+}
+
+test("saving notification channels preserves other keys, writes explicit empty lists and keeps concurrent edits", async () => {
+  const { ctx, byKey, writes, applied } = channelSettingsContext({
+    notification_channels: {
+      bark: { scopes: ["account"], types: ["critical"], custom_flag: true },
+      other_channel: { scopes: ["total"] },
+    },
+  }, {});
+  assert.equal(byKey("bark", "scopes", "account").checked, true);
+  assert.equal(byKey("bark", "scopes", "total").checked, false);
+  assert.equal(byKey("bark", "types", "critical").checked, true);
+  assert.equal(byKey("bark", "types", "notice").checked, false);
+  assert.equal(byKey("mcp", "enabled").checked, false);
+  assert.equal(byKey("mcp", "scopes", "total").checked, true);
+  assert.equal(byKey("mcp", "scopes", "account").checked, false);
+
+  // Turning MCP notifications on neither touches mcp_enabled nor drops other keys.
+  const mcpOn = byKey("mcp", "enabled");
+  mcpOn.checked = true; mcpOn.settingsDirty = true; ctx.noteEdit(mcpOn);
+  ctx.saveField({ target: mcpOn });
+
+  // Unchecking bark's only scope while the first save is queued writes [].
+  const barkAcc = byKey("bark", "scopes", "account");
+  barkAcc.checked = false; barkAcc.settingsDirty = true; ctx.noteEdit(barkAcc);
+  ctx.saveField({ target: barkAcc });
+
+  await ctx.saveQueue;
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0], {
+    notification_channels: {
+      bark: { scopes: ["account"], types: ["critical"], custom_flag: true },
+      other_channel: { scopes: ["total"] },
+      mcp: { enabled: true },
+    },
+  });
+  assert.equal(writes[0].mcp_enabled, undefined);
+  assert.equal(writes[0].mcp_key, undefined);
+  assert.deepEqual(writes[1], {
+    notification_channels: {
+      bark: { scopes: [], types: ["critical"], custom_flag: true },
+      other_channel: { scopes: ["total"] },
+      mcp: { enabled: true },
+    },
+  });
+  applied[0](true); applied[1](true);
+  await Promise.resolve(); await Promise.resolve();
+  // After confirmation and refill, explicit [] stays unchecked rather than reverting to default.
+  assert.equal(byKey("bark", "scopes", "account").checked, false);
+  assert.equal(byKey("bark", "scopes", "total").checked, false);
+  assert.equal(byKey("mcp", "enabled").checked, true);
+
+  // Two rapid edits inside the same (channel, field): the first confirmation
+  // must not overwrite the second unconfirmed edit.
+  const mcpRec = byKey("mcp", "types", "recovery");
+  const mcpRes = byKey("mcp", "types", "reset_completed");
+  mcpRec.checked = false; mcpRec.settingsDirty = true; ctx.noteEdit(mcpRec);
+  ctx.saveField({ target: mcpRec });
+  mcpRes.checked = false; mcpRes.settingsDirty = true; ctx.noteEdit(mcpRes);
+  ctx.saveField({ target: mcpRes });
+  await ctx.saveQueue;
+  applied[2](true);
+  await Promise.resolve();
+  assert.equal(mcpRes.checked, false);
+  assert.equal(mcpRes.settingsDirty, true);
+  applied[3](true);
+  await Promise.resolve();
+  assert.equal(mcpRes.checked, false);
+  assert.equal(mcpRes.settingsDirty, false);
+  assert.deepEqual(writes[3].notification_channels.mcp.types, ["critical", "exhausted"]);
+});
+
+test("a failed notification channel field keeps its error while another field saves", async () => {
+  const { ctx, heading, byKey, writes, applied } = channelSettingsContext({}, {});
+  ctx.failNext = "unknown scope";
+  const barkTotal = byKey("bark", "scopes", "total");
+  barkTotal.checked = true; barkTotal.settingsDirty = true; ctx.noteEdit(barkTotal);
+  ctx.saveField({ target: barkTotal });
+  await ctx.saveQueue;
+  assert.match(heading.textContent, /Bark · Scope save failed: unknown scope/);
+  assert.equal(barkTotal.getAttribute("aria-invalid"), "true");
+  assert.equal(byKey("bark", "scopes", "account").getAttribute("aria-invalid"), "true");
+
+  // Saving MCP enabled succeeds without committing the failed bark.scopes change
+  // and without clearing bark.scopes's failure.
+  const mcpOn = byKey("mcp", "enabled");
+  mcpOn.checked = true; mcpOn.settingsDirty = true; ctx.noteEdit(mcpOn);
+  ctx.saveField({ target: mcpOn });
+  await ctx.saveQueue;
+  applied[0](true);
+  await Promise.resolve();
+  assert.deepEqual(writes[0], { notification_channels: { mcp: { enabled: true } } });
+  assert.match(heading.textContent, /Bark · Scope save failed: unknown scope/);
+  assert.equal(barkTotal.getAttribute("aria-invalid"), "true");
+  assert.equal(mcpOn.getAttribute("aria-invalid"), null);
+
+  // Retrying bark.scopes clears the failure.
+  ctx.saveField({ target: barkTotal });
+  await ctx.saveQueue;
+  applied[1](true);
+  await Promise.resolve();
+  assert.equal(barkTotal.getAttribute("aria-invalid"), null);
+  assert.doesNotMatch(heading.textContent, /save failed/);
+});
+
+test("notification channel labels use actual threshold settings and reflect active state and notify-off", () => {
+  const classListOf = (node) => ({
+    set: new Set(),
+    toggle(name, on) { if (on) this.set.add(name); else this.set.delete(name); },
+    contains(name) { return this.set.has(name); },
+  });
+  const makeCell = (attrs = {}) => { const n = saveNode("TD", attrs); n.classList = classListOf(n); return n; };
+  const labelCells = { notice: makeCell(), low: makeCell(), critical: makeCell() };
+  const stateNodes = { bark: saveNode("SPAN"), webhook: saveNode("SPAN"), mcp: saveNode("SPAN") };
+  const colCells = { bark: [makeCell()], webhook: [makeCell()], mcp: [makeCell()] };
+  const notifyOff = saveNode("P");
+  const formInputs = {
+    notice_threshold: { name: "notice_threshold", value: "" },
+    low_threshold: { name: "low_threshold", value: "" },
+    critical_threshold: { name: "critical_threshold", value: "" },
+    bark_url: { name: "bark_url", value: "" },
+    "webhook.url": { name: "webhook.url", value: "" },
+  };
+  const mcpToggle = saveNode("INPUT", { "data-channel": "mcp", "data-channel-field": "enabled" });
+  mcpToggle.checked = false;
+  const barkNoticeBox = saveNode("INPUT", { "data-channel": "bark", "data-channel-field": "types", "data-channel-value": "notice" });
+  const mcpCriticalBox = saveNode("INPUT", { "data-channel": "mcp", "data-channel-field": "types", "data-channel-value": "critical" });
+  const mcpTotalBox = saveNode("INPUT", { "data-channel": "mcp", "data-channel-field": "scopes", "data-channel-value": "total" });
+  const elements = Object.assign([mcpToggle, barkNoticeBox, mcpCriticalBox, mcpTotalBox], formInputs);
+  const table = {
+    querySelector: (sel) => {
+      const m = sel.match(/^\[data-matrix-label='(\w+)'\]$/);
+      return m ? labelCells[m[1]] : null;
+    },
+    querySelectorAll: (sel) => {
+      const m = sel.match(/^\[data-channel-col='(\w+)'\]$/);
+      return m ? colCells[m[1]] : [];
+    },
+  };
+  const ctx = context(["effectiveNotificationChannels", "channelInputs", "thresholdNumber", "currentThresholds",
+    "notifyTypeLabel", "channelActive", "renderNotificationChannels", "renderNotifyOff", "translate"], {
+    lang: "zh", settingsFilled: false, rawConfig: {}, status: { config: { notice_threshold: 65, low_threshold: 30, critical_threshold: 8.5 } },
+    $: (id) => ({
+      settings: { elements }, "channel-matrix": table, "notify-off": notifyOff, "mcp-notify-enabled": mcpToggle,
+      "channel-state-bark": stateNodes.bark, "channel-state-webhook": stateNodes.webhook, "channel-state-mcp": stateNodes.mcp,
+    })[id] || null,
+  });
+  for (const name of ["I18N", "NOTIFY_CHANNELS", "NOTIFY_SCOPES", "NOTIFY_TYPES", "CHANNEL_TITLES", "DEFAULT_NOTIFY_CHANNELS"]) {
+    vm.runInContext(pageVar(name), ctx);
+  }
+
+  ctx.renderNotificationChannels();
+  ctx.renderNotifyOff();
+  assert.equal(labelCells.notice.textContent, "提醒（≤ 65%）");
+  assert.equal(labelCells.low.textContent, "偏低（≤ 30%）");
+  assert.equal(labelCells.critical.textContent, "告急（≤ 8.5%）");
+  assert.equal(barkNoticeBox.getAttribute("aria-label"), "Bark · 提醒（≤ 65%）");
+  assert.equal(mcpCriticalBox.getAttribute("aria-label"), "MCP · 告急（≤ 8.5%）");
+  assert.equal(mcpTotalBox.getAttribute("aria-label"), "MCP · 合计");
+  // All three channels inactive -> notify-off shown, state captions visible.
+  assert.equal(notifyOff.hidden, false);
+  assert.equal(stateNodes.bark.hidden, false);
+  assert.equal(stateNodes.bark.textContent, "未配置");
+  assert.equal(stateNodes.mcp.hidden, false);
+  assert.equal(stateNodes.mcp.textContent, "未启用");
+  assert.equal(colCells.mcp[0].classList.contains("channel-inactive"), true);
+
+  // Typing new thresholds updates labels live; invalid values fall back to config.
+  ctx.settingsFilled = true;
+  formInputs.notice_threshold.value = "45";
+  formInputs.low_threshold.value = "999";
+  formInputs.critical_threshold.value = "5";
+  mcpToggle.checked = true;
+  ctx.lang = "en";
+  ctx.renderNotificationChannels();
+  ctx.renderNotifyOff();
+  assert.equal(labelCells.notice.textContent, "Notice (≤ 45%)");
+  assert.equal(labelCells.low.textContent, "Low (≤ 30%)");
+  assert.equal(labelCells.critical.textContent, "Critical (≤ 5%)");
+  assert.equal(barkNoticeBox.getAttribute("aria-label"), "Bark · Notice (≤ 45%)");
+  assert.equal(mcpTotalBox.getAttribute("aria-label"), "MCP · Total");
+  // Enabling MCP notifications hides notify-off and activates the MCP column alone.
+  assert.equal(notifyOff.hidden, true);
+  assert.equal(stateNodes.mcp.hidden, true);
+  assert.equal(colCells.mcp[0].classList.contains("channel-inactive"), false);
+  assert.equal(stateNodes.bark.hidden, false);
+  assert.equal(stateNodes.bark.textContent, "Not set");
+
+  // Without any configured or typed thresholds, labels omit percentages instead of hardcoding defaults.
+  formInputs.notice_threshold.value = "";
+  formInputs.low_threshold.value = "";
+  formInputs.critical_threshold.value = "";
+  ctx.status = null;
+  ctx.renderNotificationChannels();
+  assert.equal(labelCells.notice.textContent, "Notice");
+  assert.equal(labelCells.low.textContent, "Low");
+  assert.equal(labelCells.critical.textContent, "Critical");
+});

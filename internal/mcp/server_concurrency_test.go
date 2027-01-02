@@ -123,6 +123,7 @@ func TestToolTimeoutBudgets(t *testing.T) {
 		{"list_quotas", 10 * time.Second},
 		{"get_quota_history", 10 * time.Second},
 		{"get_quota_events", 10 * time.Second},
+		{"get_notifications", 10 * time.Second},
 		{"refresh_quotas", 180 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -146,7 +147,7 @@ func TestToolTimeoutBudgets(t *testing.T) {
 }
 
 func TestToolCallsTimeOut(t *testing.T) {
-	for _, name := range []string{"list_quotas", "get_quota_history", "get_quota_events", "refresh_quotas"} {
+	for _, name := range []string{"list_quotas", "get_quota_history", "get_quota_events", "get_notifications", "refresh_quotas"} {
 		t.Run(name, func(t *testing.T) {
 			var canceled error
 			s := New(backendFunc(func(ctx context.Context, _ string, _ map[string]string) (any, error) {
@@ -177,7 +178,7 @@ func TestToolCallsTimeOut(t *testing.T) {
 
 func TestLifecycleCancelsQueriesAndBatch(t *testing.T) {
 	for _, action := range []string{"close", "disable", "reconfigure"} {
-		for _, name := range []string{"list_quotas", "get_quota_history", "get_quota_events", "refresh_quotas"} {
+		for _, name := range []string{"list_quotas", "get_quota_history", "get_quota_events", "get_notifications", "refresh_quotas"} {
 			t.Run(action+"/"+name, func(t *testing.T) {
 				started := make(chan struct{})
 				finished := make(chan struct{})

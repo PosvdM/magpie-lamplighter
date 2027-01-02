@@ -19,9 +19,9 @@ Lamplighter 是一个 Go 程序。Magpie 的插件 `magpie-lamplighter`（npm �
 | `internal/models` | 缓存网关的模型列表，提供按新旧排列候选模型的工具 |
 | `internal/ignite` | 点火时间计算、滑动重置判断、失败分类和失败保护 |
 | `internal/failure` | 把点火和额度查询的上游错误分成凭证失效、账号停用、限流，并提炼一句话摘要 |
-| `internal/notify` | Bark 和 webhook 发送、额度提醒、第三方重置信号的读取和转发 |
+| `internal/notify` | 额度提醒和多账号合计的提醒、按渠道过滤、Bark 和 webhook 发送、第三方重置信号的读取和转发 |
 | `internal/release` | 读取 GitHub 上的最新 Release，比较版本号 |
-| `internal/store` | `state.json`、额度历史和实例锁 |
+| `internal/store` | `state.json`、MCP 通知收件箱、额度历史和实例锁 |
 | `internal/redact` | 错误文本离开进程或写入磁盘前的脱敏，见“错误文本的脱敏” |
 | `internal/web` | 管理页面，HTML、CSS、JS 分文件编辑，运行时合成一个文档 |
 | `npm/` | Magpie 插件外壳（npm 包 `magpie-lamplighter`）：Bun 入口启动程序并提供 tools，页面启动文件，见“插件外壳” |
@@ -31,7 +31,7 @@ Lamplighter 是一个 Go 程序。Magpie 的插件 `magpie-lamplighter`（npm �
 `lamplighter -listen <地址>` 在 `-listen` 上开内部监听（默认 `127.0.0.1:8317`）。内部监听不要求密钥（接口要求进程的接口令牌，见“HTTP 接口”的“内部监听”），`-listen` 的主机部分必须是回环地址（`127.0.0.0/8`、`::1` 或 `localhost`），否则程序报错退出（`main.go` 的 `checkListen`）；需要从其他机器访问时使用对外监听。数据目录依次取 `-data-dir`、`LAMPLIGHTER_DATA_DIR`、`$XDG_STATE_HOME/lamplighter`（Magpie 的 Docker 镜像中为 `/config/state/lamplighter`，升级后保留）、Windows 的 `%LOCALAPPDATA%\lamplighter`、`~/.local/state/lamplighter`（`config.DataDir`）。Windows 上 `LAMPLIGHTER_DATA_DIR` 或 `XDG_STATE_HOME` 是 `D:`、`D:state` 这类只有盘符、没有根目录的路径时，程序报错退出：这类路径相对于该盘的当前目录，每个进程各有一个，插件外壳可能在另一个目录中找 `api-token`（外壳的 `dataDir` 拒绝同样的路径，见“插件外壳”）。目录中有：
 
 - `config.json`：配置，权限 600。文件不存在时使用默认值；开头的 UTF-8 BOM 读取时去掉，保存时不写；存在但无法解析时程序退出并报告文件路径，不覆盖它。手工写入、`PATCH /api/config` 会拒绝的设置在启动时照常加载：`timezone` 无效（包括 `Local`）时记一条警告日志，按 `timezone` 为空处理，即使用 `timezone_offset_hours`，没有时使用进程的时区；`admin_key` 与 `mcp_key` 相同时见“HTTP 接口”的“对外监听”。
-- `state.json`、`history/`、`instance.lock`、`api-token`：见下文“数据”。
+- `state.json`、`notifications.json`、`history/`、`instance.lock`、`api-token`：见下文“数据”。
 
 启动顺序（`main.go` 的 `run`）：检查 `-listen`，创建数据目录，取得 `instance.lock`，然后读取 `config.json`，生成接口令牌并写入 `api-token`，开内部监听，按配置开对外监听，最后启动后台循环（它读取 `state.json`）。`instance.lock` 是独占文件锁（Unix 上用 `flock`，Windows 上以不共享的方式打开文件），保证同一时间只有一个进程使用数据目录。Magpie 的 `plugin update` 等命令会另起一个插件宿主，它启动的程序使用另一个端口和同一个数据目录；这个程序拿不到锁时每秒重试一次（`lockRetry`），不读取数据目录中的文件，也不监听任何端口，收到 SIGINT 或 SIGTERM 时直接退出。每次重试前和拿到锁后都检查是否已收到退出信号，已收到时释放锁直接退出，不读配置、不写 `api-token`、不绑定端口。拿到锁时前一个进程已经退出，所以从磁盘读到的是它最后写入的配置和状态。等待期间插件宿主调用 tool 连不上内部监听，约 10 秒后报错。
 
@@ -51,7 +51,7 @@ npm 包 `magpie-lamplighter` 是 Go 程序在 Magpie 中的外壳，源码在 `n
 
 **生命周期**：`Supervisor` 让程序保持运行。程序自行退出时，先等 1 秒再重新启动；每次快速退出后等待时间加倍，最长 30 秒；程序连续运行 60 秒以上再退出时，等待时间回到 1 秒。快速退出通常是因为端口被占用：Magpie 换下内存占用过高的宿主时，新宿主开始接收调用，旧宿主及其程序要等调用结束才退出。宿主退出时（`process` 的 `exit` 事件），外壳向程序发送 SIGTERM（Windows 上直接结束进程），程序收到后正常关闭。此外，Magpie 停止宿主时会结束整个进程树（Unix 上是宿主所在的会话，Windows 上是作业对象），程序不会残留。程序的标准输入为空，标准输出和标准错误输出交给宿主，Magpie 把宿主的标准错误输出写入日志。
 
-**tools**：`npm/tools.js` 定义的工具与 `internal/mcp` 的 `toolDefinitions` 一一对应，名称、参数和说明相同（`npm/test/tools.test.mjs` 对照 `internal/mcp/server.go` 检查名称、参数和说明全文）。参数以 JSON Schema 声明，Magpie 照原样列出、不做校验，所以 `toolArguments` 按 MCP 服务的规则检查：拒绝工具不接受的参数（`Unknown argument: …`），`limit` 必须是整数，其余参数必须是字符串。`execute` 把参数转成字符串对象（`limit` 写成十进制数字），发到内部监听的 `POST /api/tools/{name}`，在 `X-Lamplighter-Page` 请求头中带上接口令牌。令牌每次调用都从数据目录的 `api-token` 读取（`callTool`）：程序每次启动都生成新令牌，端口上的程序也可能是另一个宿主启动的（如 Magpie 换下宿主时，旧宿主的程序仍在运行），同一端口上先后启动的宿主都从这个文件读到当前程序的令牌。外壳不传 `-data-dir`，数据目录按 `config.DataDir` 的规则从交给程序的环境（`childEnv` 的结果）求出（`dataDir`、`tokenPath`）；`config.DataDir` 拒绝的只有盘符的路径，`dataDir` 同样拒绝，这时外壳不启动程序，tool 调用报告这个原因。返回 `{"result": …}` 时把结果写成 JSON 文本作为工具的回答，返回 `{"error": "…"}` 时抛出该错误，Magpie 将其作为调用失败返回。读不到 `api-token`、内部监听拒绝连接（程序正在启动或重新启动），或内部监听以 403 拒绝令牌（程序重新启动后令牌已更换）时，每 250 毫秒重新读取令牌并重试，最多等 10 秒，仍失败时报告最后一次的原因：令牌文件的路径和读取错误，或内部监听拒绝了哪个文件中的令牌。403 的正文最多读 1 秒（`refusalWait`），超时时放弃这次请求，照常重读令牌重试。端口上可能是另一个会回显请求的程序，所以报告的错误中出现的令牌都替换为 `[API token]`。Magpie 的 tool 超时为 55 秒，外壳在 54 秒时放弃请求，内部监听给工具 50 秒。单独提供这些工具的 MCP 地址是 `/mcp/magpie/tools/magpie-lamplighter`，其中的工具名不带前缀（如 `list_quotas`）；Magpie 的汇总入口 `/mcp/magpie/tools` 以插件的短名称加工具名命名它们（如 `magpie-lamplighter_list_quotas`）。两处的命名按 Magpie v0.1.5773 实测。
+**tools**：`npm/tools.js` 定义的工具与 `internal/mcp` 的 `toolDefinitions` 一一对应，名称、参数和说明相同（`npm/test/tools.test.mjs` 对照 `internal/mcp/server.go` 检查名称、参数和说明全文）。参数以 JSON Schema 声明，Magpie 照原样列出、不做校验，所以 `toolArguments` 按 MCP 服务的规则检查：拒绝工具不接受的参数（`Unknown argument: …`），`limit` 必须是整数，其余参数必须是字符串。`execute` 把参数转成字符串对象（`limit` 写成十进制数字），发到内部监听的 `POST /api/tools/{name}`，在 `X-Lamplighter-Page` 请求头中带上接口令牌。令牌每次调用都从数据目录的 `api-token` 读取（`callTool`）：程序每次启动都生成新令牌，端口上的程序也可能是另一个宿主启动的（如 Magpie 换下宿主时，旧宿主的程序仍在运行），同一端口上先后启动的宿主都从这个文件读到当前程序的令牌。外壳不传 `-data-dir`，数据目录按 `config.DataDir` 的规则从交给程序的环境（`childEnv` 的结果）求出（`dataDir`、`tokenPath`）；`config.DataDir` 拒绝的只有盘符的路径，`dataDir` 同样拒绝，这时外壳不启动程序，tool 调用报告这个原因。返回 `{"result": …}` 时把结果写成 JSON 文本作为工具的回答，返回 `{"error": "…"}` 时抛出该错误，Magpie 将其作为调用失败返回。读不到 `api-token`、内部监听拒绝连接（程序正在启动或重新启动），或内部监听以 403 拒绝令牌（程序重新启动后令牌已更换）时，每 250 毫秒重新读取令牌并重试，最多等 10 秒，仍失败时报告最后一次的原因：令牌文件的路径和读取错误，或内部监听拒绝了哪个文件中的令牌。403 的正文最多读 1 秒（`refusalWait`），超时时放弃这次请求，照常重读令牌重试。端口上可能是另一个会回显请求的程序，所以报告的错误中出现的令牌都替换为 `[API token]`。外壳在 54 秒时放弃请求，内部监听给工具 50 秒，这样调用总在 Magpie 的时限之前以 Lamplighter 自己的错误结束。Magpie 给插件 tool 10 分钟（`ToolTimeout`，按 v0.1.8235 核对），它的 MCP 路由对没有单独设置超时的插件服务最多等 610 秒（`pluginCallWait`）；Magpie 提交 a4932b01 之前的版本只给 55 秒，客户端自己的时限也可能更短，所以外壳不放宽自己的时限。单独提供这些工具的 MCP 地址是 `/mcp/magpie/tools/magpie-lamplighter`，其中的工具名不带前缀（如 `list_quotas`）；Magpie 的汇总入口 `/mcp/magpie/tools` 以插件的短名称加工具名命名它们（如 `magpie-lamplighter_list_quotas`）。两处的命名按 Magpie v0.1.5773 实测。
 
 **页面**：`magpie.page.file` 指向 `npm/page/index.html`，它先加载 Magpie 的 `_magpie/bridge.js`，再由 `open.js` 跳转到 Lamplighter 自己的页面：经 `magpie web` 打开时，桥接脚本提供经 Magpie 反向代理的内部监听地址 `magpie.service`（来自 `magpie.page.service` 的 `{port: 8317, option: "port"}`），页面跳转到这个地址；在 Magpie 桌面窗口中没有这个地址，页面读取插件的 `port` 选项，跳转到 `http://127.0.0.1:<端口>/`。桥接脚本 3 秒内没有响应时使用默认端口。页面的沙箱策略不允许内联脚本，所以脚本放在单独的文件中。`magpie.options` 中的 `{"port": 8317}` 是 Magpie 插件页面“Options”编辑框中显示的示例。
 
@@ -163,7 +163,7 @@ Magpie 从 v0.1.5042 起不读取已撤下的 `antigravity` 插件账号的额�
 
 **过期的凭证**：Codex 账号的 `Credential` 返回 `Expired` 时，引擎不向厂商查询，改用该账号在额度记录中的读数（`keptFallback`）：比已应用的读数新时应用，没有读数时报告错误。
 
-**刷新**：手动刷新（页面的刷新按钮、`POST /api/refresh` 和 MCP 的 `refresh_quotas`，包括只刷新一个账号）时，凭证已过期的 Codex 账号和所有 Claude 账号由引擎先调用 `RefreshQuota` 让 Magpie 重新读取这个账号的额度，再应用刷新返回的这个账号的卡（`refreshKept`，宿主实现 `host.KeptRefresher` 时）；回答中没有这张卡，或刷新失败时，再读一次额度记录，最多等 5 秒（`keptRereadWait`）；`RefreshQuota` 失败时照样应用已有的读数，并在账号的错误中写明刷新失败的原因。宿主实现 `host.KeptRefresher` 时，只有刷新返回了这张卡才算成功：这张卡比刷新前 Magpie 的读数新，再读的额度记录只比引擎已应用的读数新，可能是刷新前就有的读数；刷新返回成功却没有卡时按包装 `host.ErrFormat` 的错误处理。没有实现时，再读的读数比刷新前已应用的新才算成功。`RefreshQuota` 返回 `Code` 为 `refresh_stale` 的 `host.Error`（Magpie 这次没有读到新额度），或（宿主没有实现 `host.KeptRefresher` 时）返回成功但额度记录中的读数不比刷新前已应用的新时，同样应用已有的读数用于显示，但这次刷新算失败，原因为“Magpie 这次没有读到新额度”，`refresh_stale` 的 `Message` 跟在冒号后（最长 120 个字符，`staleRefresh`）。定时查询找到旧读数不算错误。`RefreshQuota` 返回 `Code` 为 `account_off`、`account_not_found` 或 `gateway_unavailable` 的 `host.Error` 时，原因写成固定的短句（“账号在 Magpie 中已关闭”“Magpie 中找不到这个账号”“Magpie 网关不可用”，`refreshReasons`），不带 Magpie 的原文。只刷新一个账号时，`engine.manualPoll` 把这个账号的错误交回调用方：`POST /api/refresh` 返回 `ok: false` 和错误文字；MCP 的 `refresh_quotas` 返回 `ok: false` 和 `error`，只在错误是 `refreshFailure`（上述三种原因、没有读到新额度，以及账号已不在凭证列表中）时写明原因：没有读到新额度时 `error` 就是上面的原因，其余在原因前加“Magpie 刷新额度失败：”；其他错误的文字可能带上游响应或账号名，只提示查看 `list_quotas`。账号在刷新时已不在凭证列表中（在 Magpie 中关闭、删除，或服务未开启监控）时返回 `errRefreshAccountGone`。刷新全部账号时只报告凭证列表读取失败，各账号的错误在状态中。经 Magpie 调用的 tool 最多等约 50 秒（插件宿主给 55 秒，内部监听的工具路由给 50 秒），所以手动刷新按整次调用分配时间：从 `manualPoll` 开始计时，读取账号列表也算在内，最长 48 秒（`manualRefreshBudget`）；发来命令的请求有期限时（`command.deadline`，如工具路由的 50 秒），最晚在它之前 1 秒（`replyMargin`）结束（`manualRefreshEnd`）。整轮手动刷新（读取账号列表、主动查询、`RefreshQuota` 和再读额度记录）共用一个在结束时间到期的 context，所以刷新全部账号时，无论有多少账号等待 Magpie，都在结束时间之前结束：到期时还没有查询的账号本轮不再查询，错误为“超过手动刷新的时限，未完成”（`errManualTimeUp`），本轮的凭证通知也留给下一轮发送；Magpie 不读取额度的账号没有可刷新的额度，这一轮不请 Magpie 读取的 Antigravity 账号也只读额度记录，到期时同样跳过，但不写这个错误。所有 `RefreshQuota` 共用从它派生的 context，在结束时间之前 5 秒（`keptRereadWait`）到期，留给之后再读一次额度记录。每轮查询（定时查询、重置前后的查询和手动刷新）按 Magpie 账号列表的顺序查询账号（`pollWith`）。手动刷新的 Claude 账号例外：它的刷新可能要等 Claude Code 的 `/usage`，所以等其他账号都查完之后才刷新，不会用掉 Codex 的查询和续期的时间。这一轮先查了其他账号时，待发送的凭证通知（`flushCredentialNotices`）也在 Claude 刷新之前发，不会因到期而留到下一轮；只刷新一个 Claude 账号，或只有 Claude 账号时，先刷新再发凭证通知，通知不占用刷新的时间。一次 `RefreshQuota` 最多用 40 秒（见“网关请求”）。刷新因这些期限失败时，原因同样为“超过手动刷新的时限，未完成”；插件停止造成的取消不写这个原因。定时查询和重置前后的查询遇到刷新后会续期的过期凭证（`host.Credential.RenewedByRefresh`：Codex 的登录）时调用 `RefreshQuota`，每个账号每 30 分钟最多一次（`scheduledRenewGap`），失败的调用也计入；每轮最多刷新一个账号（`renewDue`），一次刷新最多 45 秒（`scheduledRenewTimeout`，覆盖 `RefreshQuota` 自身的 40 秒），以限制一轮占用后台循环的时间。其余时候只读额度记录。Magpie 不为空闲的账号读取额度，不刷新时这些账号的读数不会更新，图表会缺一段数据。刷新失败时照样应用已有的读数，错误写进账号的状态和日志。Codex 和 Claude 点火后的确认查询不刷新；Antigravity 账号只在页面上单独刷新它时才请 Magpie 读取，见下文“Antigravity 的读取”。页面保存账号备注后用 `view: true` 调用 `POST /api/refresh`（`Engine.RefreshView`，`queryView`），只为更新显示：Claude 账号只读额度记录，不请 Magpie 刷新，也不占用 10 分钟的手动刷新间隔；其他账号与普通手动刷新相同，凭证已过期的 Codex 账号照样请 Magpie 刷新。
+**刷新**：手动刷新（页面的刷新按钮、`POST /api/refresh` 和 MCP 的 `refresh_quotas`，包括只刷新一个账号）时，凭证已过期的 Codex 账号和所有 Claude 账号由引擎先调用 `RefreshQuota` 让 Magpie 重新读取这个账号的额度，再应用刷新返回的这个账号的卡（`refreshKept`，宿主实现 `host.KeptRefresher` 时）；回答中没有这张卡，或刷新失败时，再读一次额度记录，最多等 5 秒（`keptRereadWait`）；`RefreshQuota` 失败时照样应用已有的读数，并在账号的错误中写明刷新失败的原因。宿主实现 `host.KeptRefresher` 时，只有刷新返回了这张卡才算成功：这张卡比刷新前 Magpie 的读数新，再读的额度记录只比引擎已应用的读数新，可能是刷新前就有的读数；刷新返回成功却没有卡时按包装 `host.ErrFormat` 的错误处理。没有实现时，再读的读数比刷新前已应用的新才算成功。`RefreshQuota` 返回 `Code` 为 `refresh_stale` 的 `host.Error`（Magpie 这次没有读到新额度），或（宿主没有实现 `host.KeptRefresher` 时）返回成功但额度记录中的读数不比刷新前已应用的新时，同样应用已有的读数用于显示，但这次刷新算失败，原因为“Magpie 这次没有读到新额度”，`refresh_stale` 的 `Message` 跟在冒号后（最长 120 个字符，`staleRefresh`）。定时查询找到旧读数不算错误。`RefreshQuota` 返回 `Code` 为 `account_off`、`account_not_found` 或 `gateway_unavailable` 的 `host.Error` 时，原因写成固定的短句（“账号在 Magpie 中已关闭”“Magpie 中找不到这个账号”“Magpie 网关不可用”，`refreshReasons`），不带 Magpie 的原文。只刷新一个账号时，`engine.manualPoll` 把这个账号的错误交回调用方：`POST /api/refresh` 返回 `ok: false` 和错误文字；MCP 的 `refresh_quotas` 返回 `ok: false` 和 `error`，只在错误是 `refreshFailure`（上述三种原因、没有读到新额度、冷却中，以及账号已不在凭证列表中）时写明原因：没有读到新额度时 `error` 就是上面的原因，冷却中时给出账号冷却原因并附 `cooldown: "account"`（引擎持久限频触发时同时给 `retry_after_seconds` 和 `retry_at`），其余在原因前加“Magpie 刷新额度失败：”；其他错误的文字可能带上游响应或账号名，只提示查看 `list_quotas`。账号在刷新时已不在凭证列表中（在 Magpie 中关闭、删除，或服务未开启监控）时返回 `errRefreshAccountGone`。刷新全部账号时只报告凭证列表读取失败，各账号的错误在状态中。经 Magpie 调用的 tool 最多等 50 秒（内部监听的工具路由的时限，见“插件外壳”），所以手动刷新按整次调用分配时间：从 `manualPoll` 开始计时，读取账号列表也算在内，最长 48 秒（`manualRefreshBudget`）；发来命令的请求有期限时（`command.deadline`，如工具路由的 50 秒），最晚在它之前 1 秒（`replyMargin`）结束（`manualRefreshEnd`）。整轮手动刷新（读取账号列表、主动查询、`RefreshQuota` 和再读额度记录）共用一个在结束时间到期的 context，所以刷新全部账号时，无论有多少账号等待 Magpie，都在结束时间之前结束：到期时还没有查询的账号本轮不再查询，错误为“超过手动刷新的时限，未完成”（`errManualTimeUp`），本轮的凭证通知也留给下一轮发送；Magpie 不读取额度的账号没有可刷新的额度，这一轮不请 Magpie 读取的 Antigravity 账号也只读额度记录，到期时同样跳过，但不写这个错误。所有 `RefreshQuota` 共用从它派生的 context，在结束时间之前 5 秒（`keptRereadWait`）到期，留给之后再读一次额度记录。每轮查询（定时查询、重置前后的查询和手动刷新）按 Magpie 账号列表的顺序查询账号（`pollWith`）。手动刷新的 Claude 账号例外：它的刷新可能要等 Claude Code 的 `/usage`，所以等其他账号都查完之后才刷新，不会用掉 Codex 的查询和续期的时间。这一轮先查了其他账号时，待发送的凭证通知（`flushCredentialNotices`）也在 Claude 刷新之前发，不会因到期而留到下一轮；只刷新一个 Claude 账号，或只有 Claude 账号时，先刷新再发凭证通知，通知不占用刷新的时间。一次 `RefreshQuota` 最多用 40 秒（见“网关请求”）。刷新因这些期限失败时，原因同样为“超过手动刷新的时限，未完成”；插件停止造成的取消不写这个原因。定时查询和重置前后的查询遇到刷新后会续期的过期凭证（`host.Credential.RenewedByRefresh`：Codex 的登录）时调用 `RefreshQuota`，每个账号每 30 分钟最多一次（`scheduledRenewGap`），失败的调用也计入；每轮最多刷新一个账号（`renewDue`），一次刷新最多 45 秒（`scheduledRenewTimeout`，覆盖 `RefreshQuota` 自身的 40 秒），以限制一轮占用后台循环的时间。其余时候只读额度记录。Magpie 不为空闲的账号读取额度，不刷新时这些账号的读数不会更新，图表会缺一段数据。刷新失败时照样应用已有的读数，错误写进账号的状态和日志。Codex 和 Claude 点火后的确认查询不刷新；Antigravity 账号只在页面上或经 MCP 的 `refresh_quotas` 单独刷新它时才请 Magpie 读取，见下文“Antigravity 的读取”。页面保存账号备注后用 `view: true` 调用 `POST /api/refresh`（`Engine.RefreshView`，`queryView`），只为更新显示：Claude 账号只读额度记录，不请 Magpie 刷新，也不占用 10 分钟的手动刷新间隔；其他账号与普通手动刷新相同，凭证已过期的 Codex 账号照样请 Magpie 刷新。
 
 **Claude 的读取**：Claude 账号（服务定义的 `Kept` 为真，`Cred.keptOnly`）的额度只来自 Magpie，Lamplighter 不读它的凭证，也不向厂商发请求（`queryKept`）：
 
@@ -203,9 +203,9 @@ Magpie 从 v0.1.5042 起不读取已撤下的 `antigravity` 插件账号的额�
 
 **Antigravity 的读取**：agy-cli 账号（服务定义的 `Kept` 和 `ReadWhenAsked` 为真，`Cred.askedOnly`）的额度同样只来自 Magpie（`queryKept`），但 Magpie 每读一次都通过官方 agy 客户端向 Google 发请求，所以 Lamplighter 只在用户要求时请 Magpie 读取：
 
-- **读取**：定时查询、重置前后的查询和 `pollKept` 只读 `KeptQuotas`，应用比已应用的新的读数，写历史样本，处理提醒，与 Claude 相同。Magpie 只在用户刷新这个账号时读取（在 Magpie 中，或在 Lamplighter 页面上），也可能自己定时读取 agy 当前登录的账号，所以读数可能已经很旧。状态接口的窗口带 `read_at`（Magpie 的读取时间），来源为 `active`（见“被动数据”的“显示来源”），页面和 `list_quotas` 按 `read_at` 显示读数的时间。`renewElapsed` 换上的回满窗口（见上文“过了重置的窗口”）不是 Magpie 的读数：`read_at` 仍是被换掉的那次读数的时间（`WindowView.MagpieReadAt`），过了的重置时间记在 `quota.Window.Elapsed`，与 Magpie 给出的带 `notReadSince` 的窗口相同，供历史使用，点火不用。这两项在应用窗口时就写好（`applyGroupsFrom` 的 `readBy`），写历史、处理提醒时状态接口给出的已是 Magpie 的读取时间。
+- **读取**：定时查询、重置前后的查询和 `pollKept` 只读 `KeptQuotas`，应用比已应用的新的读数，写历史样本，处理提醒，与 Claude 相同。Magpie 只在用户刷新这个账号时读取（在 Magpie 中、在 Lamplighter 页面上，或经 MCP 的 `refresh_quotas` 指定单个账号），也可能自己定时读取 agy 当前登录的账号，所以读数可能已经很旧。状态接口的窗口带 `read_at`（Magpie 的读取时间），来源为 `active`（见“被动数据”的“显示来源”），页面和 `list_quotas` 按 `read_at` 显示读数的时间。`renewElapsed` 换上的回满窗口（见上文“过了重置的窗口”）不是 Magpie 的读数：`read_at` 仍是被换掉的那次读数的时间（`WindowView.MagpieReadAt`），过了的重置时间记在 `quota.Window.Elapsed`，与 Magpie 给出的带 `notReadSince` 的窗口相同，供历史使用，点火不用。这两项在应用窗口时就写好（`applyGroupsFrom` 的 `readBy`），写历史、处理提醒时状态接口给出的已是 Magpie 的读取时间。
 - **历史**：样本的时间是 Magpie 的读取时间，过了重置的回满窗口（`Elapsed`）是那个重置时间（`askedSampleTime`），按历史文件的精度只存到秒。一个窗口的样本只在这个时间晚于本进程上次为它取的样本时才写（`recordAskedSamples`、内存中的 `askedLast`），所以同一进程里 Magpie 的同一张卡、在 Magpie 中关闭再开启账号后再次应用时都不再写。这一判断不持久化：重启后再次应用同一张卡可能再写一次，写出的是时间和数值都相同的样本，历史接口读取时合并（见“数据”）。样本排在 `askedUnwritten` 中逐条写入（`writeAsked`），写成一条就移出一条；写入失败的样本和它之后的留下，下一次写样本或 `flushSamples` 时从它开始再写，已写的不会重写。每条写入前检查历史保留截止日（`historyCutoff`，与 `Prune` 相同），早于它的样本（包括排队期间过了截止日的）直接丢弃，不会重新建出已删的日文件。Claude 和 Codex 的样本仍按应用的时间写，不受影响。历史中这些账号的窗口 ID（`gemini-5h`、`3p-5h`、`gemini-weekly`、`3p-weekly`）由 `providers.WindowKind` 认出 5 小时和 7 天（它也认出 Claude 的 `seven-day-opus`、`seven-day-sonnet`、`seven-day-fable`），当前没有对应窗口（没读过、窗口已移除）时，按窗口种类查询的图表和 `get_quota_history` 照样返回它们；账号不再加载时只有 `get_quota_history` 返回，管理历史不返回引擎不认识的额度组（见“数据”）。
-- **刷新**：只有页面上单独刷新这个账号（`POST /api/refresh` 带这个账号的 `auth_index`，`queryManual`）时请 Magpie 读取（`refreshAsked`）。刷新全部账号、页面保存备注后的刷新（`view`）、MCP 的 `refresh_quotas`（`queryTool`）、定时查询、探测和后台刷新（`keptRefreshPick` 不选这些账号）都只读额度记录。手动刷新同一个账号的间隔与 Claude 相同，按上次发出刷新的时间至少 10 分钟（`keptSendGap`），记在 `state.json` 的 `kept_refresh` 中，重启后仍有效；`internal/magpie` 在内存中再守一次（`agyRefreshGap`）。
+- **刷新**：只有页面上单独刷新这个账号（`POST /api/refresh` 带这个账号的 `auth_index`，`queryManual`）或 MCP 的 `refresh_quotas` 指定唯一单个账号（`queryTool`）时请 Magpie 读取（`refreshAsked`）。刷新全部账号（包括无参数的 `refresh_quotas`）、页面保存备注后的刷新（`view`）、定时查询、探测和后台刷新（`keptRefreshPick` 不选这些账号）都只读额度记录。页面和 `refresh_quotas` 共用同一个账号的 10 分钟手动刷新间隔，按上次发出刷新的时间至少 10 分钟（`keptSendGap`），记在 `state.json` 的 `kept_refresh` 中，重启后仍有效；`internal/magpie` 在内存中再守一次（`agyRefreshGap`）。宿主实现 `host.KeptRefresher` 时，`settleRefresh` 对 agy-cli 账号也要求返回卡不标明 `Unreadable`、`NotRead` 且读取时间晚于刷新前已应用的读数，避免失败或旧读数报为新读数。
 - **没有读过**：卡标明 Magpie 还没读过这个账号（`KeptQuota.NotRead`）时，账号的窗口全部移除，忘记上次应用的读取时间（`takeKept`），状态接口的账号带 `usage_not_read`，不写错误。页面在卡片上说明 Magpie 还没读过这个账号、可以点“刷新”读一次；`list_quotas` 把它列在 `accounts_without_windows`，带 `usage_not_read` 和 `usage_note`（`notReadNote`）。单独刷新这个账号之后 Magpie 仍没有读数时，错误写明“Magpie 还没有这个账号的读数”。
 - **读取失败**：卡标明 Magpie 最近一次读取失败（如 agy 的登录需要续期）时，与 Claude 不同，卡上的窗口照常应用：它们是用户上次要求时的读数，Magpie 的定时读取失败不影响它们。失败原因写进账号的错误；点火不因此等待（`keptHeldLocked` 不管这些账号）。`kept=1` 中没有这个账号的卡（如卡的格式不对被跳过）时，账号保留原来的窗口，错误为“Magpie 没有这个账号的额度记录”，不当作没有读过。
 - **凭证问题**：点火发现凭证失效后，Magpie 的新读数不结束问题（`noteKeptReading` 不管这些账号）：Magpie 可能仍用 agy 当前的登录读取，点火却一直用它失败。只有 agy 的登录指纹变化才恢复自动点火，见“凭证问题”。
@@ -483,10 +483,57 @@ MCP 在对外监听的 `/mcp` 上提供，`mcp_enabled` 为真且 `mcp_key` 非�
 
 - `list_quotas` 仅返回当前窗口，按服务及额度组汇总；Magpie 读不到额度、额度组被保留的账号（见“额度记录”的“Claude 的读取”）仍列在原来的服务和额度组下，`windows` 为空数组，带 `quota_unreadable: true` 和 Magpie 给的原因 `unreadable_reason`，不计入合计，只有这样的账号的额度组 `totals` 为空数组；一个账号的几个额度组同属一个服务和 `source_label` 时（如 Claude 的主额度组和 Opus、Sonnet 额度组），在这个额度组下只列一条：窗口合在一起，`next_ignition` 取最早的，其中有读不到的额度组时带 `quota_unreadable`；Magpie 不读取额度的账号没有窗口，列在 `accounts_without_windows` 中，带 `usage_withheld: true`、说明原因的 `usage_note`（`withheldNote`：剩余额度未知，既不是 0% 也不是 100%，仍会点火）和最早的下次点火时间 `next_ignition`；Magpie 还没读过的 agy-cli 账号同样列在这里，带 `usage_not_read: true`、`usage_note`（`notReadNote`）和 `next_ignition`；读数来自 Magpie 的窗口（agy-cli 和 Claude 账号的窗口，以及 Codex 账号从额度记录应用的窗口）带 `read_at`（Magpie 的读取时间），`updated`、`age_seconds` 和是否过旧按它计算；窗口的 `source` 和 `get_quota_history` 中样本的 `source` 都是显示来源（见“被动数据”的“显示来源”）；每个账号带 `credential_invalid`（已确认的凭证失效，或最近一次查询为认证失败）和 `account_suspended`（已确认的账号停用），取自状态接口账号的 `credential_problem`；每个窗口的合计只计入拥有该窗口的账号，权重依次取 `account_weights`、套餐默认权重、1。给出每个窗口最先预计耗尽的账号。5 小时速度采用当前周期累计最低读数的分段最小二乘拟合，最大偏差 2 个百分点，最多 256 个输入点；7 天速度采用与[页面延长线](#页面功能)相同的加权日均，换算为每小时消耗的百分点数（`consumption_percent_per_hour`），用该速度估算耗尽时间。缺失周期或样本时预测为空；超过 15 分钟或 3 个查询间隔（取较长者）未更新时标记过旧并停止预测。7 天匀速剩余为距重置占整个周期的比例，每日匀速预算为 `100/7`，同时给出实剩、差值和剩余每天可用量。滑动占位观测通过受锁保护的副本提供；不能确认窗口是否开始时返回空值。窗口、下次点火和窗口是否开始在同一次加锁中取（`Status` 带上 `startStatesLocked` 的结果），之后再读历史，所以读历史期间应用的新读数不会让一次返回里出现旧的窗口（如 40%、带重置）配上新的 `started: false`。
 - `get_quota_history` 与 `list_quotas` 使用可取消的流式历史查询，扫描时先去掉 Magpie 不读取额度的账号的样本（与管理历史相同，见“页面功能”的“Magpie 不读取额度的账号”），按所选账号、服务和窗口筛选，再按时间桶只保留最后一个样本（`store.History.QuerySampled`）。`window=5h` 或 `7d` 也在分桶前筛选，其他种类的样本不占桶数。`get_quota_history` 只为范围内有样本的窗口返回系列，并带上范围之前 24 小时内最近的一个样本（前驱）。此过程不全量保留原始记录。`get_quota_history` 的桶长度至少为管理历史的分段长度和所选范围的 1/2000（按秒取整，最少 1 秒）中的较大者；聚合中间结果最多 20000 个桶，超限返回工具错误。`list_quotas` 只读取要拟合速度的窗口的样本，分桶前排除晚于各窗口状态快照中 `observed_at` 的样本（历史时间精确到秒）：7 天窗口只用当前读数和重置时间计算速度，不读历史；其余已开始、读数不过旧、不是未开始占位的窗口从它们最早的周期开始时间读起，不读范围前的样本，桶长度按窗口数取，使这些系列合计不超过 18000 个桶（`listSeriesBuckets`）。历史读取失败（调用被取消除外）时照常返回当前额度，只把需要历史的速度和耗尽预测留空，并带 `history_unavailable: true`，`forecast_note` 中说明原因。结果排序和预测计算只处理有界集合。`get_quota_history` 保留消失的窗口，按服务、账号、窗口筛选后每个系列最多 200 点、单次最多 2000 点，采样保留首尾，返回格式不含管理历史的 `resets`。Magpie 读不到额度、额度组被保留的账号仍按它的标识和额度组名称输出；不再有这个额度组的现有账号的历史，额度组为 `retired quota pool`；已删除账号的历史使用匿名的 `retired account` 标识。管理历史不返回引擎不认识的额度组的系列，这些历史只能经 MCP 查询，见“数据”。
-- `refresh_quotas` 与 `POST /api/refresh` 一样交给引擎命令队列执行手动刷新（Claude 账号和凭证已过期的 Codex 账号请 Magpie 刷新额度，同一个 Claude 账号 10 分钟内只刷新一次，见“额度记录”的“刷新”），全局每 60 秒一次（引擎运行期间已接受的刷新失败也计入，未运行时不占用限流），超限给出等待秒数和时间。刷新失败时返回 `ok: false` 和 `error`（不设工具错误），原因的写法见“额度记录”。`/mcp` 上等待上限 180 秒，经 Magpie 的 tool 调用最长 50 秒（插件宿主给 55 秒，npm 入口 54 秒，内部监听的工具路由 50 秒）；引擎接下命令后手动刷新最长 48 秒。Magpie 不读取额度的账号和 agy-cli 账号不刷新：agy-cli 账号的原因为“Antigravity 的额度只能在 Lamplighter 页面上手动刷新”（`askedSkipNote`）。只刷新这样一个账号时立即返回 `ok: true` 和 `skipped`（账号和原因），不进入命令队列，也不占用限流；刷新全部账号时发给引擎的命令是 `refresh_tool`，引擎按 `queryTool` 查询，不请 Magpie 读取 agy-cli 账号（见“额度记录”的“Antigravity 的读取”）；引擎按本轮实际加载的账号列表生成 `skipped`，与刷新完成时间一起放入命令回复。下一轮重新加载的账号或备注不影响这份结果。引擎忙、没有在期限内接下命令时，调用以超时错误结束；连接关闭或超时结束等待，已进入引擎的查询可能继续完成。
+- `refresh_quotas` 与 `POST /api/refresh` 一样交给引擎命令队列执行手动刷新（Claude 账号、凭证已过期的 Codex 账号，以及指定唯一单个账号时的 Antigravity agy-cli 账号请 Magpie 刷新额度，同一个 Claude 或 agy-cli 账号与页面共用 10 分钟持久限频，见“额度记录”的“刷新”和“Antigravity 的读取”），全局每 60 秒一次（引擎运行期间已接受的刷新失败也计入，未运行时不占用限流）。命中全局 60 秒冷却或每账号 10 分钟持久冷却时，返回 `ok: false`、`error`（明确说明全局或账号冷却原因）、`cooldown`（`"global"` 或 `"account"`）、`retry_after_seconds` 和 `retry_at`（宿主直接返回限频且引擎无发送记录时不含等待秒数和时间）。刷新失败或 Magpie 未带回新读数时返回 `ok: false` 和 `error`（不设工具错误），保留原有读数、不报新读数，原因的写法见“额度记录”。`/mcp` 上等待上限 180 秒，经 Magpie 的 tool 调用最长 50 秒（内部监听的工具路由 50 秒，npm 入口 54 秒，与 Magpie 时限的关系见“插件外壳”）；引擎接下命令后手动刷新最长 48 秒。只指定一个 Magpie 不读取额度的账号（`UsageWithheld`）时立即返回 `ok: true` 和 `skipped`（账号和原因），不进入命令队列，也不占用限流；刷新全部账号（不传 `account`）时发给引擎的命令是 `refresh_tool`，引擎按 `queryTool` 查询，跳过 Magpie 不读取额度的账号和 agy-cli 账号（agy-cli 账号的原因见 `askedSkipNote`），不请 Magpie 读取 agy-cli 账号；引擎按本轮实际加载的账号列表生成 `skipped`，与刷新完成时间一起放入命令回复。下一轮重新加载的账号或备注不影响这份结果。引擎忙、没有在期限内接下命令时，调用以超时错误结束；连接关闭或超时结束等待，已进入引擎的查询可能继续完成。
 - `get_quota_events` 从最近保留的最多 200 条引擎事件中筛选重置、耗尽、点火成功/失败和凭证问题（`credential_invalid`、`credential_restored`），支持 `since` 和最多 100 条的 `limit`。事件带 `reason`（`auth`、`suspended`、`rate_limited`，只输出这三个取值），凭证事件还带 `source`（`ignite`、`query`）；账号还没有额度组时，凭证事件的 `group` 为空。重置和耗尽事件独立于通知渠道记录，窗口消失或首次返回不产生事件。
+- `get_notifications` 读取通知收件箱，见下文“通知收件箱”。
 
 Magpie 在转发请求时按自己的规则选择账号。Lamplighter 读不到完整的模型到账号的路由，因此 `model` 查询保守地保留候选额度组并标记 `certain: false`；不根据模型名称猜测唯一账号。
+
+### 通知收件箱
+
+`get_notifications` 让 MCP 客户端拉取通知。通知存在数据目录的 `notifications.json` 中（`store.Inbox`），`/mcp` 和 Magpie 的插件 tool 读同一份，不需要配置 Bark 或 webhook。通知渠道配置 `notification_channels` 的 `mcp.enabled`（默认关闭）决定是否接收，与对外监听的 `mcp_enabled` 无关：只用插件 tool 时不必开启对外监听。服务端不主动推送，客户端定时拉取。
+
+**参数**：`get_notifications({after?, since?, limit?})`，`after` 和 `since` 不能同时使用，`limit` 为 1～100，默认 50。
+
+| 调用 | 返回 |
+| --- | --- |
+| 没有 `after` 和 `since` | 最近一页 |
+| `after: "latest"` | 没有通知，只有当前末尾的游标，供订阅开始时使用 |
+| `after: <游标>` | 游标之后的通知，从最旧的开始 |
+| `since: <RFC 3339 时间>` | 从这一秒起（含）的通知，从最旧的开始；后面的页用返回的游标和 `after` 读取 |
+
+**响应**：`{enabled, notifications, cursor, has_more, gap}`，各页都按从旧到新排列。
+
+- `cursor` 是这一页最后一条之后的位置，没有通知时也有值。内容不透明，客户端原样保存。
+- `has_more` 表示游标之后还有通知，可以立即读下一页。
+- `gap` 表示要读的通知有一部分已不在收件箱中，或游标属于已重建的收件箱，这时从现存最旧的一条开始返回。
+- `enabled` 为 `false` 表示用户关闭了这个渠道，`notifications` 为空。
+- 引擎未运行时返回“工具数据”中的启动状态，没有 `cursor`。收件箱不依赖额度数据，所以不等第一轮查询完成。收件箱文件读不出时返回工具错误。这两种情况下客户端保留原来的游标，稍后重试。
+
+读取不消费通知，服务端不保存客户端的进度，多个客户端各用自己的游标。客户端断线或插件重启后，用保存的游标继续读，并按 `id` 去掉重复的通知。
+
+**通知字段**：每条通知只涉及一个窗口或一个站点信号，没有值的可选字段不输出。
+
+| 字段 | 内容 |
+| --- | --- |
+| `id`、`time` | 放入收件箱时生成的标识和 UTC 时间（精确到秒），之后不变 |
+| `type` | `notice`、`low`、`critical`、`exhausted`、`recovery`、`reminder`、`reset_scheduled`、`reset_completed` |
+| `scope` | `account`（单个账号）、`total`（同一服务和额度组的加权合计）、`global`（重置站点的信号） |
+| `provider` | 服务 ID |
+| `group`、`window`、`remaining_percent` | 额度组名称、窗口 ID、剩余百分比，只有 `account` 和 `total` 有 |
+| `account` | 当时的账号标识，与其他工具相同，只有 `account` 有 |
+| `reset_at` | 已知的重置时间或预告时间，不代表额度已经可用 |
+| `source`、`models`、`confidence` | `codex_reset` 或 `agy_reset`、涉及的模型、可信度（0～100），只有 `global` 有 |
+
+通知由模型读取，所以 `engine.inboxItem` 只接受上述取值和已支持的服务，丢弃其他通知；邮箱打码，文字去掉控制字符并截到 120 个字符，不像模型 ID 的模型名和不属于该范围的字段不保留。推送的标题和正文、站点帖子、错误文字和内部 key 不进入收件箱。新增字段时沿用这一规则，不加入任意文字。
+
+**写入**：`engine.enqueueNotifications` 接收按 MCP 渠道的范围和类型选出的通知，写入文件后才返回。写入失败时这一批都不保留，调用方可以重试。调用方不能持有 `engine.mu`。
+
+- 交来的每条通知都单独放入，不与已有的通知比较。同一窗口几分钟内两次恢复或两次提醒可能内容相同，收件箱无法判断它们是重试还是新通知。推送失败后的重试由调用方负责：已放入收件箱的通知不再交来。
+- 站点信号按窗口分成几条交来，而收件箱不保存站点信号的窗口，所以同一次交来的相同站点信号只放入一条。
+- 收件箱和 `state.json` 是两个文件，不能同时写入。程序在写入收件箱之后、把投递进度存入 `state.json` 之前崩溃时，重启后可能再放入一次。两条的 `id` 不同，客户端不能按 `id` 去重。
+
+**保留和关闭**：最多保留 1000 条，每条最多 30 天，超出的从最旧的开始删除。`engine.Configure` 应用关闭该渠道的配置时，立即清空收件箱；重新开启后只有新的通知，读完旧通知的游标照常有效，没读完的游标得到 `gap`。文件存在但读不出时保留原文件，引擎照常运行，下次写入或每轮保存状态时再读；无法解析时与 `state.json` 一样改名保留，收件箱重建，旧游标得到 `gap`。
 
 ## 服务
 
@@ -498,7 +545,7 @@ Magpie 在转发请求时按自己的规则选择账号。Lamplighter 读不到�
 | `Monitor`、`Ignite` | 默认是否监控、点火 |
 | `Fetch` | 主动查询，返回额度组；为空表示不主动查询（目前是 Claude 和 Antigravity，`providers.Fetch` 不发请求，直接返回错误） |
 | `Kept` | 额度只来自 Magpie：额度记录（`GET /v1/magpie/quotas?kept=1`）和 Magpie 的刷新（`POST /v1/magpie/quotas/refresh`），不读账号的凭证，不向厂商发请求。目前是 Claude（Magpie 只通过 Claude Code 读取 Claude 的额度）和 Antigravity。见“与 Magpie 的接口”的“额度记录” |
-| `ReadWhenAsked` | 与 `Kept` 一起使用：Magpie 每次读取都会向厂商发请求，只在用户于页面上单独刷新账号时请 Magpie 读取。目前是 Antigravity，见“额度记录”的“Antigravity 的读取” |
+| `ReadWhenAsked` | 与 `Kept` 一起使用：Magpie 每次读取都会向厂商发请求，只在页面上单独刷新账号或 `refresh_quotas` 指定唯一单个账号时请 Magpie 读取。目前是 Antigravity，见“额度记录”的“Antigravity 的读取” |
 | `Headers` | 解析模型请求的响应头；为空表示不读响应头里的额度，被动跳过对该服务不生效。只有 Codex 有；Claude 的额度只来自 Magpie，响应头不读，见“被动数据” |
 | `Ignition` | 点火协议、请求体、候选模型、额度组归属检查、模型提示、可勾选的额度组；为空表示不点火，设置页显示“不支持点火” |
 | `Groups` | Magpie 不读取额度或只在要求时读取的服务的额度组，只有 key 和来源标签：没有读数时也要有额度组，点火要用它们作为目标。Antigravity 为 `antigravity:gemini-models`（Gemini）和 `antigravity:claude-and-gpt-models`（Claude / GPT），历史记录、`hidden_groups` 和点火的额度组设置都用这些 key |
@@ -514,7 +561,7 @@ Magpie 在转发请求时按自己的规则选择账号。Lamplighter 读不到�
 `engine.Engine` 用一个后台循环串行处理查询、点火和通知状态；HTTP 取消、模型流 watchdog 和 Claude 后台刷新中等 Magpie 的请求（见“额度记录”的“后台刷新”）在独立 goroutine 中执行，不修改额度状态：
 
 1. 程序启动后先等 5 秒（`startupDelay`），让同时启动的 Magpie 网关就绪。
-2. 读取 `state.json` 和最近的历史事件（`openStores`）。实例锁在进程启动时已由 `main.go` 取得，见“进程和数据目录”。
+2. 读取 `state.json`、通知收件箱和最近的历史事件（`openStores`）。实例锁在进程启动时已由 `main.go` 取得，见“进程和数据目录”。
 3. 依次处理排队的被动数据、重置信号、到点的主动查询、Magpie 的额度记录（`pollKept`）、重置前后的查询、到期的点火、历史清理、新版本检查，在需要时开始 Claude 的后台刷新，并保存状态。
 4. 计算下一次需要醒来的时间，在这之前等待新的被动数据、管理操作、配置变更，或后台刷新的保存请求和结果。
 
@@ -830,14 +877,78 @@ Magpie 对带 `X-Magpie-Account` 的请求，在账号不能接受时自己回�
 - `state.json` 中旧的 `reset_notice_1h_for`、`reset_notice_1d_for` 在读取时分别迁移为 `reset_notices` 的键 `"1"` 和 `"24"`，与旧版固定的提前时间对应，升级后已发的提醒不会重发。
 - 除上述三处判断外，两个重置时间相差不超过 10 秒视为同一周期。
 - 第一次看到某个窗口只记录基线，不推送。
-- `hidden_groups` 中的额度组（`config.Config.GroupHidden`，按服务和 `SourceLabel` 匹配）由 `applyGroups` 以 `notify.Group.Hidden` 交给 `ProcessGroup`。比较和基线照常进行，额度下降和恢复在发送处（`deliver`）直接算作已送达，与通知关闭（`ErrNotConfigured`）相同：已通知等级和 `pending_recovery` 照常推进。重置前提醒不发送，隐藏期间到期的记入 `reset_notices`，重新显示后不补发。重置前提醒按时间到期，隐藏期间没有读数时不会被记下，所以 `engine.Configure` 在收到配置时，按标识记下额度组每次被隐藏和重新显示的时刻（`hidden`、`noteHiddenLocked`，只在内存中，重新显示超过 8 天的记录在下次隐藏时删去），`applyGroups` 处理每个额度组 key 的读数时记下读数时刻（`hiddenRead`），并用 `hiddenStretch` 取出这个 key 上一次读数之后的隐藏记录：最早的隐藏时刻和最后的重新显示时刻（仍隐藏时为空），以 `notify.Group.HiddenSince`、`Shown` 传入。这样在提醒被下一次读数处理之前，多次隐藏只保留最早的隐藏时刻，后来的隐藏不会覆盖它；同一服务的多个账号各按自己的读数计算。`ProcessGroup` 只把在这两个时刻之间到期的提前时间（隐藏中时为最早的隐藏时刻到现在，`hiddenReminders`）记为本周期已提醒，不发送。两次隐藏之间短暂显示、没有读数时，这段时间到期的提醒也不发送：插件不知道显示期间有没有读数，只能把整段当作隐藏，这是已接受的代价。隐藏之前已到期、还没发出的提醒在隐藏期间不发送也不记下，重新显示后的第一次读数还在这个周期的重置时间之前时照常发出；这次读数已到或超过重置时间时，这个周期已经结束，不再发出。时刻在收到配置时记下，不等后台循环应用，因为被动读数用最新收到的配置。插件启动时读到的配置中已隐藏的额度组，隐藏时刻未知，按一直隐藏处理，此前到期、没有发出的提醒不再发送。这些时刻在插件重启后丢失：重新显示之后、隐藏期间到期的提醒记入 `reset_notices` 之前重启，这条提醒可能补发一次。例如 `has_remaining` 模式下，重新显示后的读数不高于 `critical_threshold` 时不处理提醒，也不记入去重；之后重启，重置前读数回到临界值以上时仍会发出。额度下降和恢复按读数判断：隐藏期间的读数推进基线，重新显示后第一次读数才看到的变化照常推送。不推送就没有 `notify` 事件；`reset`、`exhausted` 事件和历史样本照常记录。套餐变化、凭证问题和点火暂停的通知不经过 `ProcessGroup`，不受影响。
-- 推送失败（所有渠道都失败）时不更新已通知等级，下一次检查会重试。
+- `hidden_groups` 中的额度组（`config.Config.GroupHidden`，按服务和 `SourceLabel` 匹配）由 `applyGroups` 以 `notify.Group.Hidden` 交给 `ProcessGroup`。比较和基线照常进行，额度下降和恢复在发送处（`deliver`）直接算作已送达，与没有渠道接收（`ErrNotConfigured`）相同：已通知等级和 `pending_recovery` 照常推进。重置前提醒不发送，隐藏期间到期的记入 `reset_notices`，重新显示后不补发。重置前提醒按时间到期，隐藏期间没有读数时不会被记下，所以 `engine.Configure` 在收到配置时，按标识记下额度组每次被隐藏和重新显示的时刻（`hidden`、`noteHiddenLocked`，只在内存中，重新显示超过 8 天的记录在下次隐藏时删去），`applyGroups` 处理每个额度组 key 的读数时记下读数时刻（`hiddenRead`），并用 `hiddenStretch` 取出这个 key 上一次读数之后的隐藏记录：最早的隐藏时刻和最后的重新显示时刻（仍隐藏时为空），以 `notify.Group.HiddenSince`、`Shown` 传入。这样在提醒被下一次读数处理之前，多次隐藏只保留最早的隐藏时刻，后来的隐藏不会覆盖它；同一服务的多个账号各按自己的读数计算。`ProcessGroup` 只把在这两个时刻之间到期的提前时间（隐藏中时为最早的隐藏时刻到现在，`hiddenReminders`）记为本周期已提醒，不发送。两次隐藏之间短暂显示、没有读数时，这段时间到期的提醒也不发送：插件不知道显示期间有没有读数，只能把整段当作隐藏，这是已接受的代价。隐藏之前已到期、还没发出的提醒在隐藏期间不发送也不记下，重新显示后的第一次读数还在这个周期的重置时间之前时照常发出；这次读数已到或超过重置时间时，这个周期已经结束，不再发出。时刻在收到配置时记下，不等后台循环应用，因为被动读数用最新收到的配置。插件启动时读到的配置中已隐藏的额度组，隐藏时刻未知，按一直隐藏处理，此前到期、没有发出的提醒不再发送。这些时刻在插件重启后丢失：重新显示之后、隐藏期间到期的提醒记入 `reset_notices` 之前重启，这条提醒可能补发一次。例如 `has_remaining` 模式下，重新显示后的读数不高于 `critical_threshold` 时不处理提醒，也不记入去重；之后重启，重置前读数回到临界值以上时仍会发出。额度下降和恢复按读数判断：隐藏期间的读数推进基线，重新显示后第一次读数才看到的变化照常推送。不推送就没有 `notify` 事件；`reset`、`exhausted` 事件和历史样本照常记录。套餐变化、凭证问题和点火暂停的通知不经过 `ProcessGroup`，不受影响。
+- 一条通知涉及多个窗口时，每个窗口各有一项 `notify.Item`，分别判断是否投递完成。没有完成的窗口不更新已通知等级、待发送的恢复和 `reset_notices`，下一次检查重试，见下文“渠道”。
 
 Bark 请求为 `GET {bark_url}/{标题}/{正文}?group&level&icon&url`，标题和正文除 RFC 3986 非保留字符外全部百分号编码，返回 JSON 中 `code` 不为 200 视为失败。`icon` 默认使用仓库中的 `assets/logo.png`（`bark_icon`）。
 
+### 合计
+
+同一服务有多个账号时，`engine.processTotals` 另外对各账号的合计处理提醒。它在主循环每一轮的主动查询、额度记录和重置前后的查询之后、点火之前运行一次；被动读数、手动刷新和后台刷新在等待期间应用，随后的下一轮即处理。合计的基线与各账号的基线互相独立，`ProcessGroup` 不参与。
+
+**范围和权重**：一个合计由服务、额度组的 `SourceLabel` 和窗口 ID 确定，与图表和 `list_quotas` 相同。剩余为各账号剩余百分比的加权平均，权重依次取 `account_weights`、套餐的默认权重和 1（见“管理页面”的“多账号合计”）。例如两个权重相同的账号剩余 0% 和 80% 时，合计为 40%。等级使用与单账号相同的阈值，但只有全部账号都用完时才是 exhausted；权重很小的账号还有额度时，合计可能四舍五入到 0%，通知写作 `<1%`，等级最多为 critical。
+
+**读数齐全才比较**：只有每个账号都有仍然有效的读数时才计算合计（`readingHoldsLocked`、`windowMissingLocked`），否则基线保持原样，读数恢复后再与它比较。缺一个账号就计算，会把其余账号的额度当成合计。以下情况算作不齐全：
+
+- 账号应有这个窗口，但目前没有读数：重启后还没读到、Magpie 读不到账号，或账号从未被读到过。是否应有这个窗口按 `state.json` 中该账号的记录判断，成功的读数确认账号没有这个窗口时不计入。
+- 窗口的重置时间已过，还没有新读数；读数属于已结束的周期（`notify.Bounced`）；或窗口的基线标为 `rebase`。
+- Codex 读数超过三个查询间隔（至少 15 分钟）；最近一次查询失败时，只接受半个查询间隔内的读数。Claude 和 agy-cli 账号空闲时 Magpie 不重新读取，所以没有时限，但账号有读取问题（`keptTrouble`）时不算有效。
+
+账号长期读不到时，它的合计一直暂停，直到账号恢复，或在 Magpie 中关闭、删除。在 Magpie 中关闭的账号仍在列表中，读到列表后立即移除。
+
+**账号从列表中消失**：重新加载 Magpie 插件时它的账号会短暂消失，与删除无法区分，所以消失后 30 分钟（`totalAbsentGrace`，从 `absent_since` 算起）内仍按暂时缺失处理，合计暂停。这段时间即使只剩一个账号，`singleQuotaWindow` 也返回 `false`：它的额度下降和恢复只以 `account` 范围发送，只选 `total` 的渠道（如默认设置的 MCP）收不到。30 分钟后账号算作移除：还剩多个账号时，因成员变化重新建立基线；只剩一个账号时删除合计的基线，此后它的通知同时代表合计。两种情况都不补发期间的变化。这是有意的取舍：宁可漏发，也不在成员还不确定时把剩余账号的额度当作合计，或在事后按新成员补发旧变化。
+
+**重新建立基线**：第一次计算合计，成员、权重或套餐变化，以及额度组从隐藏变为显示时，只记录基线，不推送，已到期的重置前提醒记为已提醒。两次比较的成员和权重因此总是相同，合计的变化只来自额度。阈值变化时，按新阈值重新判断上次恢复以来已通知的最低合计（`notified_remaining`），作为已通知等级，所以修改阈值本身不触发提醒。`notified_remaining` 不含提醒尚未送达的更低合计；有提醒待发送时，已通知等级只降不升，否则调高阈值会丢掉这条提醒。隐藏期间照常比较，推送直接算作已送达。
+
+**推送**（`notify.Alerts.ProcessTotal`，文字在 `internal/notify/totals.go`）：每个窗口、每种类型各发一条，`Message.Items` 中有一项，`scope` 为 `total`。标题和正文不写账号名，`Items` 不带 `reset_at`，因为合计没有统一的重置时间。
+
+- 额度下降：等级比已通知等级差时推送。正文附上已使用的账号中最早的重置时间，并写明是“下一个账号重置”。
+- 恢复：合计比上次恢复以来的最低值（`rise_from`）高出 `RecoveryJump` 及以上才算恢复，并重新计算已通知等级，较小的回升不算。`all` 模式下每次恢复都推送，各账号错开重置时可能推送多次。`after_critical` 模式下，合计曾降到临界值（`lowest`），并且回升到临界值以上、比最低值高出 `RecoveryJump` 及以上时推送一次，此后其他账号重置不再推送。
+- 恢复只依据实际读数。Claude 和 agy-cli 的窗口过了重置时间、还没有重新读取时（`quota.Window.Elapsed`），计算等级按 100% 计入，与图表相同；判断恢复仍用重置前的读数，等 Magpie 读到新读数后再推送。因此合计的恢复可能晚于单账号的恢复通知。
+- 重置前提醒：按 `reset_reminder` 和 `reset_reminder_hours`，以各账号自己的重置时间判断，写明几个账号中有几个即将重置，并列出它们的时间。剩余四舍五入为 100% 的账号不提醒；`has_remaining` 模式按该账号自己的剩余判断。每个账号的每个提前时间在一个周期内只提醒一次。
+- 投递失败时，5 分钟后（`totalRetryGap`）重试，恢复通知 1 小时后放弃。
+
+**投递进度**：推送和 MCP 收件箱只有一边成功时，合计的基线用 `store.Delivery` 记下已完成的一边，重试只投递另一边，与间隔多久、是否重启无关。`ProcessTotal` 尝试投递后，`processTotals` 立即保存 `state.json`，不等这一轮结束，因为随后的点火可能持续几分钟，其间程序崩溃会丢失进度。进度只用于同一条通知：
+
+- 额度下降的进度记在 `undelivered` 中，推送和收件箱各记已完成的提醒所对应的最低合计，等级按当前阈值判断，所以阈值变化后仍然有效。降到更低的等级是新通知；更低等级已完成的一边不再补发较高的等级。合计恢复后清空，只保留恢复后所处等级仍待发送的进度。
+- 恢复的进度记在 `pending_recovery` 中。待发送期间再次恢复时，`all` 模式按新通知处理；`after_critical` 模式下只有再次降到临界值后的恢复才是新通知，否则沿用进度。
+- 重置前提醒按账号、提前时间和重置时间记录，按重置时间沿用和删除的规则与单账号相同（`reminderDelivery`、`noteReminder`、`dropPassedReminders`，见“渠道”的“送达”）。同时到期的提醒进度不同时分开发送，已完成的一边不会因为另一个账号到期而重复。
+- 成员、权重或套餐变化，以及额度组重新显示时，随基线重建清空全部进度。
+
+**只有一个账号**：只有一个账号有这个窗口时不计算合计，并删除已有的基线。`engine.singleQuotaWindow` 判断这种情况，这时单账号的通知同时代表合计。其他账号只是暂时缺少读数，或从未被读到过时，它返回 `false`。
+
+基线存在 `state.json` 的 `totals` 中，键为 `<服务>|<SourceLabel>|<窗口 ID>`，包括各账号的权重、套餐、最近的实际读数、已发的重置前提醒和投递进度。没有 `totals` 的旧文件照常加载，第一次计算时建立基线。
+
 ### 渠道
 
-`engine.applyRuntimeConfig` 在配置变化时按 `bark_url` 和 `webhook.url` 建立渠道，交给 `notify.Fanout`。`Fanout` 同时向所有渠道发送，等全部返回后：至少一个渠道成功就算送达，失败的渠道各记一条 `notify_failed` 事件，`error` 以渠道名开头，事件不带额度组 key，只带标签；所有渠道都失败才算推送失败，由调用方按上文的规则重试。只要有渠道成功就不重试，因为重试会让已经收到的渠道重复收到同一条通知。没有任何渠道时返回 `notify.ErrNotConfigured`，表示通知已关闭：额度提醒照常更新已通知等级、待发送的恢复和重置提醒，就像已经送达，这样之后再配置渠道时不会补发旧提醒；点火暂停和冷却提醒不记 `notify_failed`；重置信号的记录不标为已见，配置渠道后仍可推送的照常推送。只配了 webhook 但设置无效时，`Fanout.Invalid` 让发送返回设置错误，按推送失败处理，并按上文的规则重试。
+`engine.applyRuntimeConfig` 在配置变化时按 `bark_url` 和 `webhook.url` 建立推送渠道，按 `notification_channels.mcp.enabled` 接入 MCP 通知收件箱，交给 `notify.Fanout`。各渠道接收的范围和类型取自 `notification_channels`（`config.NotificationChannels`），取值和默认值见[通知渠道](./configuration.md#通知渠道)。
+
+**过滤**：额度提醒和重置信号带有 `Message.Items`，每个窗口一项，写明类型、范围和服务。`notify.route` 按渠道的选择逐项判断：
+
+- 类型不在 `types` 中的项不发给这个渠道。范围为 `account` 或 `total` 的项还要在 `scopes` 中；重置信号的范围为 `global`，不看 `scopes`。
+- 只有一个账号有某个窗口时（`engine.singleQuotaWindow`），这一项的范围为 `both`，选择 `account` 或 `total` 的渠道都接收。渠道拿到的是它选择的范围，两种都选时为 `account`，所以只收到一次。`both` 只在引擎和 `notify` 内部使用。
+- 渠道只选中一部分窗口时，`Message.subset` 用选中的窗口重新生成标题和正文，其他窗口不出现在文字中。一条消息含有多个可能被分开选择的项时必须提供 `subset`，否则只选中一部分的渠道收不到这条消息。
+- 凭证、套餐和点火暂停等没有 `Items` 的通知发给全部推送渠道，不进入收件箱。
+
+新增通知类型时，同步修改 `config` 的类型列表、`inboxItem` 接受的取值、设置页和 `get_notifications` 的说明。
+
+**送达**：`Fanout` 先写收件箱，再同时向选中这条通知的推送渠道发送，等全部返回。推送和收件箱是互相独立的两边（`store.Delivery` 的 `pushed` 和 `queued`）：
+
+- 推送这一边，每一项只要有一个推送渠道成功就算完成。重试会让已经收到的渠道重复收到同一条通知，所以其他渠道的失败只各记一条 `notify_failed` 事件，`error` 以渠道名开头，事件不带额度组 key，只带标签。选中这一项的推送渠道都失败时才重试。
+- 收件箱这一边，写入文件后算完成，不代替推送，推送成功也不代替写入。
+- 只有一边失败时，只重试失败的一边。完成的一边记在 `state.json` 中，正常重启后不重复（保存进度之前崩溃的情况见“通知收件箱”的“写入”）：单账号的额度下降记在窗口基线的 `undelivered` 中，键为等级；重置前提醒记在 `undelivered_reminders` 中，键为提前小时数，值还包括第一次投递时的重置时间；待发送的恢复记在 `pending_recovery.delivery` 中；重置信号记在各站点的 `undelivered` 中，键由排期和通知内容组成，没有排期的记录用记录键。两边都完成后删除。合计的进度见上文“合计”。
+- 单账号重置前提醒的进度只用于同一次重置：与当前重置时间相差不超过 2 分钟（`alertResetTolerance`）时沿用，否则按新提醒发给两边。套餐变化、窗口重新出现等重建基线时保留进度，由重置时间决定是否沿用。重试时不更新记下的重置时间，避免每次读数的小幅偏移累计后，把进度带到另一个周期。记下的重置时间过去 2 分钟后，下一次读数时删除进度；隐藏期间到期的提醒记为已提醒，进度同时删除。
+- 更低等级已完成的一边，不再补发较高等级的通知。进入新周期时清空额度下降的进度，已恢复的窗口再次下降时按新通知处理。
+
+没有渠道接收的通知算作已处理，不重试，也不记 `notify_failed`；额度提醒照常更新基线，之后再配置渠道或选择类型时不补发旧提醒。`Fanout` 用三个错误区分这些情况，后两个包装第一个：
+
+| 错误 | 含义 | 重置信号的记录 |
+| --- | --- | --- |
+| `notify.ErrNotConfigured` | 没有配置推送渠道，也没有开启 MCP 通知 | 不标为已见，配置渠道后仍有意义的照常发送 |
+| `notify.ErrFiltered` | 没有渠道选择这条通知 | 标为已见 |
+| `notify.ErrInboxOnly` | 只存入收件箱，没有推送 | 标为已见，不记“已推送”事件 |
+
+webhook 设置无效时，`Fanout.Invalid` 代替它参与判断：webhook 选中、又没有其他推送渠道接收的项按推送失败处理，改正设置后按上述规则重试。
 
 `notify.NewWebhook` 检查 webhook 设置：地址必须是 http 或 https，方法只能是 `GET`、`POST`、`PUT`，`GET` 不能带请求体，请求头名称必须合法且不区分大小写地不重复，请求头的值去掉首尾空白后不能含换行或控制字符（YAML 块标量末尾的换行会被去掉），占位符必须在 `notify.Placeholders` 中。检查不通过时 webhook 不启用，原因写进状态接口的 `notify_error`，页面显示为提示，测试推送也把它作为失败结果返回；配置的其他部分照常生效。
 
@@ -903,7 +1014,8 @@ Bark 错误只显示 HTTP 状态或返回的 `code` 和可识别的固定原因�
 
 | 文件 | 内容 |
 | --- | --- |
-| `state.json` | `groups`：每个窗口的通知基线和最近一次成功主动查询确认的窗口集合；`scheduler`：每个额度组的点火状态，包括上次成功、失败和熔断、滑动占位的观测、这个时刻计划的发送时间（`plan_slot_epoch`、`plan_due_epoch`）和对这个目标关闭的时刻（`closed_slot_epoch`，见“点火”的“时间”）；旧文件没有后三项时照常加载（没有 `closed_slot_epoch` 时按上次失败补记当前时刻，见“点火”的“时间”），0.1.17 发布前写入的 `known_reset_epoch` 读取时忽略。账号不在 Magpie 的账号列表中（删除、在 Magpie 中关闭或服务不监控）时清掉这三项（`clearUnloadedPlans`），其余状态的保留期见下文。清除计划时只按最近一次成功读到的账号列表判断，账号在列表中、只是没有读数（如重启后第一次查询失败）时保留，列表为空时全部清掉，还没读到列表时不清；`codex_reset_updates`、`agy_reset_updates`：两个网站各自的已见记录和已推送的排期；`language`：通知语言；`plans`：各账号的原始套餐值、上次主动查询的窗口和待发送的套餐变化通知，0.1.12 及更早版本写入的 `checked`、`recheck_until` 读取时忽略；`credentials`：各账号的凭证问题、指纹和通知状态（见“凭证问题”）；`kept_refresh`：各 Claude 账号请 Magpie 刷新的记录，用于刷新间隔和退避（见“额度记录”的“Claude 的读取”）。写入临时文件、落盘（`Sync`）后改名替换（`store.StateFile.Save`）。读取时（`store.StateFile.Load`）文件不存在给出空状态；读取出错（不是文件不存在）时不给出状态，错误包装 `store.ErrStateUnreadable`，调用方不能写回；无法解析时先把原文件改名为 `state.json.corrupt-<YYYYMMDD-HHMMSS>`，再给出空状态，错误包装 `store.ErrStateCorrupt` 并写明改名后的路径，改名失败时按读取出错处理，原文件不动 |
+| `state.json` | `groups`：每个窗口的通知基线（包括只完成一边的投递进度 `undelivered`、`undelivered_reminders` 和 `pending_recovery.delivery`，见“通知”的“渠道”）和最近一次成功主动查询确认的窗口集合；`totals`：多账号合计的基线（见“通知”的“合计”）；`scheduler`：每个额度组的点火状态，包括上次成功、失败和熔断、滑动占位的观测、这个时刻计划的发送时间（`plan_slot_epoch`、`plan_due_epoch`）和对这个目标关闭的时刻（`closed_slot_epoch`，见“点火”的“时间”）；旧文件没有后三项时照常加载（没有 `closed_slot_epoch` 时按上次失败补记当前时刻，见“点火”的“时间”），0.1.17 发布前写入的 `known_reset_epoch` 读取时忽略。账号不在 Magpie 的账号列表中（删除、在 Magpie 中关闭或服务不监控）时清掉这三项（`clearUnloadedPlans`），其余状态的保留期见下文。清除计划时只按最近一次成功读到的账号列表判断，账号在列表中、只是没有读数（如重启后第一次查询失败）时保留，列表为空时全部清掉，还没读到列表时不清；`codex_reset_updates`、`agy_reset_updates`：两个网站各自的已见记录、已发送的排期和只完成一边的投递进度（`undelivered`）；`language`：通知语言；`plans`：各账号的原始套餐值、上次主动查询的窗口和待发送的套餐变化通知，0.1.12 及更早版本写入的 `checked`、`recheck_until` 读取时忽略；`credentials`：各账号的凭证问题、指纹和通知状态（见“凭证问题”）；`kept_refresh`：各 Claude 账号请 Magpie 刷新的记录，用于刷新间隔和退避（见“额度记录”的“Claude 的读取”）。写入临时文件、落盘（`Sync`）后改名替换（`store.StateFile.Save`）。读取时（`store.StateFile.Load`）文件不存在给出空状态；读取出错（不是文件不存在）时不给出状态，错误包装 `store.ErrStateUnreadable`，调用方不能写回；无法解析时先把原文件改名为 `state.json.corrupt-<YYYYMMDD-HHMMSS>`，再给出空状态，错误包装 `store.ErrStateCorrupt` 并写明改名后的路径，改名失败时按读取出错处理，原文件不动 |
+| `notifications.json` | MCP 客户端拉取的通知，见“MCP”的“通知收件箱”。写入方式与 `state.json` 相同，MCP 通知渠道从未开启时不创建 |
 | `history/YYYY-MM-DD.jsonl` | 按 UTC 日期分文件的额度样本和事件 |
 | `instance.lock` | 实例锁 |
 | `api-token` | 持有实例锁的进程的接口令牌，每次启动时替换，见“HTTP 接口”的“内部监听” |
