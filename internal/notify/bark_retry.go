@@ -14,6 +14,7 @@ import (
 type barkRetry struct {
 	group   string
 	waiting bool
+	totals  []store.BarkRef
 }
 
 func (p *Pool) waits(ref store.BarkRef) bool {
@@ -110,7 +111,7 @@ func (a *Alerts) restoreBatches(st *store.State, p *Pool, filter *config.Notific
 			}
 		}
 		wait := time.Unix(saved.RetryAt, 0).Sub(now)
-		retry := &barkRetry{waiting: wait > 0 && wait <= totalRetryGap}
+		retry := &barkRetry{waiting: wait > 0 && wait <= totalRetryGap, totals: live.Totals}
 		var active []*heldItem
 		g := st.Groups[saved.Group]
 		if _, ok := route(filter, Item{Scope: config.ScopeAccount, Type: saved.Kind}); ok && g != nil {
@@ -312,11 +313,50 @@ func (a *Alerts) flushRecoveries(ctx context.Context, st *store.State, b *BarkBa
 			}
 			h.finishRecovery(st, saved.RetryAt)
 		}
+		for _, h := range group {
+			h.finishSharedReturn(st, &saved, err == nil)
+		}
 		key.pool.keepBatch(saved)
 		if err != nil && a.OnError != nil {
 			a.OnError(msg, err)
 		} else if err == nil && log && a.OnSent != nil {
 			a.OnSent(msg)
+		}
+	}
+}
+
+// A peer may be unread when the pool retries a return. Its weighted
+// windows then have no message this pass. The actual Bark result still
+// covers their share of the same return, never their inbox deliveries.
+func (h *heldBark) finishSharedReturn(st *store.State, saved *store.BarkBatch, sent bool) {
+	m := h.msg
+	if !m.back && m.ref.Window != AvailabilityWindow {
+		return
+	}
+	retry := m.pool.retries[m.ref]
+	if retry == nil {
+		return
+	}
+	for _, ref := range retry.totals {
+		if ref.Key == "" || ref.At != m.ref.At || slices.Contains(saved.Totals, ref) {
+			continue
+		}
+		t := st.Totals[ref.Key]
+		if t == nil || t.PendingRecovery == nil {
+			continue
+		}
+		r := t.PendingRecovery
+		if !r.Back || r.At != ref.At || r.Delivery.Pushed {
+			continue
+		}
+		if !sent {
+			t.RetryAt = saved.RetryAt
+			saved.Totals = append(saved.Totals, ref)
+			continue
+		}
+		r.Delivery.Pushed = true
+		if r.Delivery.Queued {
+			t.PendingRecovery = nil
 		}
 	}
 }

@@ -996,3 +996,144 @@ func TestDeliveryCarrierRetryAfterHandoff(t *testing.T) {
 	}
 	r.expect(pollGap, 0)
 }
+
+func TestDeliverySharedReturnHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		five, week           float64
+		totalOnly, failAgain bool
+	}{
+		{"both", 0, 0, false, false},
+		{"totals", 0, 0, true, false},
+		{"five carrier", 0, 90, true, false},
+		{"week carrier", 90, 0, false, false},
+		{"retry", 0, 0, false, true},
+		{"retry totals", 90, 0, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := strings.Replace(bothAvailability, `"timezone"`, `"recovery_notify":{"five_hour":"all","seven_day":"all"},"timezone"`, 1)
+			if tc.totalOnly {
+				settings = strings.Replace(settings, `["account","total"]`, `["total"]`, 1)
+			}
+			r := newFlowRig(t, settings, "e1", "e2")
+			a, b := r.accounts[0], r.accounts[1]
+			a.five, a.week, b.five, b.week = tc.five, tc.week, 0, 0
+			r.expect(0, 0)
+			b.five, b.week, b.reset = 100, 100, b.reset.Add(7*24*time.Hour)
+			r.barkDown = true
+			five, week := "50", "50"
+			if tc.five > 0 {
+				five = "95"
+			}
+			if tc.week > 0 {
+				week = "95"
+			}
+			r.expect(pollGap, 0, "recovery account ***e2 five-hour 100", "recovery account ***e2 seven-day 100", "recovery total five-hour "+five, "recovery total seven-day "+week)
+			if r.barkAttempts != 1 {
+				t.Fatal(r.barkAttempts)
+			}
+			a.failed = true
+			r.barkDown = tc.failAgain
+			if tc.failAgain {
+				r.expect(6*time.Minute, 0)
+				if r.barkAttempts != 2 {
+					t.Fatal(r.barkAttempts)
+				}
+				r.start(settings)
+				a.failed = false
+				r.barkDown = false
+				r.expect(time.Minute, 0)
+				r.expect(pollGap, 1)
+			} else {
+				got := r.expect(6*time.Minute, 1)
+				if !strings.Contains(got[0], "已确认可用账号 1/2") || strings.Contains(got[0], "#e2") == tc.totalOnly {
+					t.Fatal(got)
+				}
+			}
+			r.start(settings)
+			a.failed = false
+			r.expect(pollGap, 0)
+			r.expect(pollGap, 0)
+		})
+	}
+}
+
+func TestDeliverySharedReturnInbox(t *testing.T) {
+	settings := strings.ReplaceAll(bothAvailability, `["account","total"]`, `["total"]`)
+	r := newFlowRig(t, settings, "e1", "e2")
+	a, b := r.accounts[0], r.accounts[1]
+	a.five, a.week, b.five, b.week = 0, 0, 0, 0
+	r.expect(0, 0)
+	b.five, b.week, b.reset = 100, 100, b.reset.Add(7*24*time.Hour)
+	r.barkDown = true
+	inbox := r.e.alerts.Sender.(*notify.Fanout).Inbox
+	put := inbox.Put
+	inbox.Put = func(items []notify.Item) error {
+		if items[0].Window == quota.WindowSevenDay {
+			return errors.New("disk full")
+		}
+		return put(items)
+	}
+	r.expect(pollGap, 0, "recovery total five-hour 50")
+	a.failed = true
+	r.barkDown = false
+	r.expect(6*time.Minute, 1)
+	r.start(settings)
+	a.failed = false
+	r.expect(pollGap, 0, "recovery total seven-day 50")
+	r.expect(pollGap, 0)
+}
+
+func TestDeliveryIndependentRiseAtHandoff(t *testing.T) {
+	settings := strings.Replace(bothAvailability, `"timezone"`, `"recovery_notify":{"five_hour":"all","seven_day":"all"},"timezone"`, 1)
+	r := newFlowRig(t, settings, "e1", "e2")
+	a, b := r.accounts[0], r.accounts[1]
+	a.five, b.five, b.week = 0, 0, 20
+	r.expect(0, 0)
+	b.five, b.week, b.reset = 100, 100, b.reset.Add(7*24*time.Hour)
+	r.barkDown = true
+	r.expect(pollGap, 0, "recovery account ***e2 five-hour 100", "recovery account ***e2 seven-day 100", "recovery total five-hour 50", "recovery total seven-day 95")
+	a.failed = true
+	r.barkDown = false
+	r.expect(6*time.Minute, 1)
+	r.start(settings)
+	a.failed = false
+	got := r.expect(pollGap, 1)
+	if !strings.Contains(got[0], "7d 合计已恢复至 95%") {
+		t.Fatal(got)
+	}
+	r.expect(pollGap, 0)
+}
+
+func TestDeliverySharedReturnWebhook(t *testing.T) {
+	settings := strings.ReplaceAll(bothAvailability, `["account","total"]`, `["total"]`)
+	settings = strings.Replace(settings, `"bark_url"`, `"webhook":{"url":"BARK/hook {{label}}/{{title}}/{{body}}","method":"GET"},"bark_url"`, 1)
+	settings = strings.Replace(settings, `"mcp":`, `"webhook":{"scopes":["total"],"types":["recovery"]},"mcp":`, 1)
+	r := newFlowRig(t, settings, "e1", "e2")
+	a, b := r.accounts[0], r.accounts[1]
+	a.five, a.week, b.five, b.week = 0, 0, 0, 0
+	r.expect(0, 0)
+	b.five, b.week, b.reset = 100, 100, b.reset.Add(7*24*time.Hour)
+	r.barkDown, r.hookDown = true, true
+	r.expect(pollGap, 0, "recovery total five-hour 50", "recovery total seven-day 50")
+	if r.hookAttempts != 2 || r.barkAttempts != 1 {
+		t.Fatal(r.hookAttempts, r.barkAttempts)
+	}
+	// Webhook accepted only the pool record. The failed Bark request cannot
+	// complete the other window's push on the strength of that webhook.
+	a.failed = true
+	r.hookDown = false
+	got := r.expect(6*time.Minute, 1)
+	if !strings.HasPrefix(got[0], "hook ") || !strings.Contains(got[0], "已确认可用账号") {
+		t.Fatal(got)
+	}
+	r.start(settings)
+	a.failed = false
+	r.barkDown = false
+	r.expect(time.Minute, 0)
+	got = r.expect(pollGap, 2)
+	if !strings.Contains(strings.Join(got, "\n"), "7d 已恢复到 50%") || r.hookAttempts != 4 || r.barkAttempts != 3 {
+		t.Fatal(got, r.hookAttempts, r.barkAttempts)
+	}
+	r.expect(pollGap, 0)
+}
