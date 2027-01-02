@@ -376,19 +376,42 @@ func TestDeliveryHotReloadDisabledOrStale(t *testing.T) {
 }
 
 func TestDeliveryCrossWindowWebhook(t *testing.T) {
-	settings := strings.Replace(bothAvailability, `"bark_url"`, `"webhook":{"url":"BARK/hook {{label}}/{{title}}/{{body}}","method":"GET"},"bark_url"`, 1)
-	settings = strings.Replace(settings, `"mcp":`, `"webhook":{"scopes":["total"],"types":["recovery"]},"mcp":`, 1)
-	r := newFlowRig(t, settings, "e1", "e2")
-	a, b := r.accounts[0], r.accounts[1]
-	a.five, a.week, b.week = 77, 0, 58
-	r.expect(0, 0)
-	b.five = 0
-	r.expect(pollGap, 1, "exhausted account ***e2 five-hour 0", "exhausted total availability 0")
-	a.week, a.weekReset = 100, a.reset.Add(10*24*time.Hour)
-	got := r.expect(pollGap, 3, "recovery account ***e1 seven-day 100", "recovery total seven-day 79", "recovery total availability 50")
-	merged := strings.Join(got, "\n")
-	if strings.Count(merged, "hook ") != 2 || !strings.Contains(merged, "当前可用账号：1/2") || !strings.Contains(merged, "79%") || !strings.Contains(merged, "#e1") {
-		t.Fatal(got)
+	for _, scopes := range []string{`["total"]`, `["account","total"]`} {
+		settings := strings.Replace(bothAvailability, `"bark_url"`, `"webhook":{"url":"BARK/hook {{label}}/{{title}}/{{body}}","method":"GET"},"bark_url"`, 1)
+		settings = strings.Replace(settings, `"mcp":`, `"webhook":{"scopes":`+scopes+`,"types":["recovery"]},"mcp":`, 1)
+		r := newFlowRig(t, settings, "e1", "e2")
+		a, b := r.accounts[0], r.accounts[1]
+		a.five, a.week, b.week = 77, 0, 58
+		r.expect(0, 0)
+		b.five = 0
+		r.expect(pollGap, 1, "exhausted account ***e2 five-hour 0", "exhausted total availability 0")
+		a.week, a.weekReset = 100, a.reset.Add(10*24*time.Hour)
+		hooks := 2
+		if strings.Contains(scopes, "account") {
+			hooks++
+		}
+		got := r.expect(pollGap, hooks+1, "recovery account ***e1 seven-day 100", "recovery total seven-day 79", "recovery total availability 50")
+		merged := strings.Join(got, "\n")
+		if strings.Count(merged, "hook ") != hooks || !strings.Contains(merged, "当前可用账号：1/2") || !strings.Contains(merged, "79%") || !strings.Contains(merged, "#e1") {
+			t.Fatal(got)
+		}
+		var account, totals int
+		for _, ev := range eventsOf(r.e, "notify") {
+			if ev.Params["notify_kind"] != notify.KindRecovery {
+				continue
+			}
+			if ev.Group == "" {
+				totals++
+				continue
+			}
+			if !strings.Contains(ev.Group, "claude/1") || ev.Params["windows"] != quota.WindowSevenDay || !strings.Contains(ev.Params["title"], "#e1") {
+				t.Fatal(ev)
+			}
+			account++
+		}
+		if account != 1 || totals != 2 {
+			t.Fatalf("account %d, totals %d", account, totals)
+		}
 	}
 }
 
@@ -764,4 +787,212 @@ func TestDeliveryPartialTotalSelection(t *testing.T) {
 			t.Fatal(r.sender.sent)
 		}
 	}
+}
+
+func TestDeliveryResetDrift(t *testing.T) {
+	for _, kind := range []string{"exhausted", "recovery"} {
+		for _, offset := range []time.Duration{-time.Second, time.Second, 59 * time.Second} {
+			t.Run(kind+"/"+offset.String(), func(t *testing.T) {
+				r := newFlowRig(t, bothAvailability, "e1", "e2")
+				a, b := r.accounts[0], r.accounts[1]
+				a.five = 0
+				if kind == "recovery" {
+					b.five = 0
+				}
+				r.expect(0, 0)
+				if kind == "recovery" {
+					b.five, b.reset = 100, b.reset.Add(5*time.Hour)
+				} else {
+					b.five = 0
+				}
+				r.barkDown = true
+				r.round(pollGap)
+				if r.barkAttempts != 1 {
+					t.Fatal(r.barkAttempts)
+				}
+				r.start(bothAvailability)
+				r.barkDown = false
+				b.reset = b.reset.Add(offset)
+				r.expect(time.Minute, 0)
+				got := r.expect(pollGap, 1)
+				if !strings.Contains(got[0], "#e2") {
+					t.Fatal(got)
+				}
+				r.expect(pollGap, 0)
+			})
+		}
+	}
+}
+
+func TestDeliveryCarrierUnread(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		both, inbox bool
+	}{{"push", false, false}, {"inbox", false, true}, {"merged", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := bothAvailability
+			if !tc.both {
+				settings = strings.ReplaceAll(settings, `["account","total"]`, `["total"]`)
+			}
+			r := newFlowRig(t, settings, "e1", "e2")
+			a, b := r.accounts[0], r.accounts[1]
+			a.five, b.five = 0, 0
+			r.expect(0, 0)
+			b.five, b.reset = 100, b.reset.Add(5*time.Hour)
+			const total = "recovery total five-hour 50"
+			if tc.inbox {
+				r.e.alerts.Sender.(*notify.Fanout).Inbox.Put = func([]notify.Item) error { return errors.New("disk full") }
+				r.expect(pollGap, 1)
+			} else {
+				r.barkDown = true
+				want := []string{total}
+				if tc.both {
+					want = append(want, "recovery account ***e2 five-hour 100")
+				}
+				r.expect(pollGap, 0, want...)
+			}
+			if n := r.e.state.Availability["claude:main"].Pending; n == nil || n.Carrier == "" {
+				t.Fatal(n)
+			}
+			if tc.inbox {
+				r.e.applyRuntimeConfig(r.e.config())
+			}
+			r.barkDown = false
+			a.failed = true
+			if tc.inbox {
+				r.expect(6*time.Minute, 0, "recovery total availability 50")
+			} else {
+				got := r.expect(6*time.Minute, 1)
+				if strings.Contains(got[0], "#e2") != tc.both || !strings.Contains(got[0], "已确认可用账号 1/2") {
+					t.Fatal(got)
+				}
+			}
+			r.start(settings)
+			a.failed = false
+			r.expect(pollGap, 0)
+			r.expect(pollGap, 0)
+		})
+	}
+}
+
+func TestDeliveryRetryAcrossPoolTransition(t *testing.T) {
+	settings := strings.Replace(bothAvailability, `"timezone"`, `"recovery_notify":{"seven_day":"all"},"timezone"`, 1)
+	r := newFlowRig(t, settings, "e1", "e2")
+	a, b := r.accounts[0], r.accounts[1]
+	a.week = 0
+	r.expect(0, 0)
+	a.week, a.weekReset = 100, a.reset.Add(10*24*time.Hour)
+	r.barkDown = true
+	r.expect(pollGap, 0, "recovery account ***e1 seven-day 100", "recovery total seven-day 95")
+	r.barkDown = false
+	a.five, b.five = 0, 0
+	got := r.expect(time.Minute, 2, "exhausted account ***e1 five-hour 0", "exhausted account ***e2 five-hour 0", "exhausted total five-hour 0")
+	if strings.Contains(strings.Join(got, "\n"), "7d") {
+		t.Fatal(got)
+	}
+	r.start(settings)
+	got = r.expect(pollGap, 1)
+	if !strings.Contains(got[0], "#e1") || !strings.Contains(got[0], "仍无可用账号") {
+		t.Fatal(got)
+	}
+	r.expect(pollGap, 0)
+}
+
+func TestDeliveryCarrierHandoffBetweenPolls(t *testing.T) {
+	r := newFlowRig(t, bothAvailability, "e1", "e2", "e3")
+	for _, a := range r.accounts {
+		a.five = 0
+	}
+	r.expect(0, 0)
+	a := r.accounts[0]
+	a.five, a.reset = 100, a.reset.Add(5*time.Hour)
+	r.barkDown = true
+	r.expect(pollGap, 0, "recovery account ***e1 five-hour 100", "recovery total five-hour 33.33")
+	r.barkDown = false
+	a.five = 14
+	r.expect(4*time.Minute, 0)
+	r.c.add(2 * time.Minute)
+	r.e.processTotals(context.Background(), r.e.config(), r.c.t)
+	r.e.saveState()
+	if r.barkAttempts != 1 {
+		t.Fatal(r.pushed)
+	}
+	r.start(bothAvailability)
+	got := r.expect(4*time.Minute, 1)
+	if !strings.Contains(got[0], "#e1") || !strings.Contains(got[0], "14%") || !strings.Contains(got[0], "1/3") {
+		t.Fatal(got)
+	}
+	r.expect(pollGap, 0)
+}
+
+func TestDeliveryCarrierLongUnread(t *testing.T) {
+	settings := strings.ReplaceAll(bothAvailability, `["account","total"]`, `["total"]`)
+	r := newFlowRig(t, settings, "e1", "e2", "e3")
+	for _, a := range r.accounts {
+		a.five = 0
+	}
+	r.expect(0, 0)
+	a := r.accounts[0]
+	a.five, a.reset = 100, a.reset.Add(5*time.Hour)
+	r.barkDown = true
+	r.expect(pollGap, 0, "recovery total five-hour 33.33")
+	r.barkDown = false
+	r.accounts[1].failed = true
+	got := r.expect(6*time.Minute, 1)
+	if !strings.Contains(got[0], "已确认可用账号 1/3") {
+		t.Fatal(got)
+	}
+	for range 13 {
+		r.expect(6*time.Minute, 0)
+	}
+	r.accounts[1].failed = false
+	r.expect(pollGap, 0)
+}
+
+func TestDeliveryNewCycleDuringBackoff(t *testing.T) {
+	settings := strings.ReplaceAll(bothAvailability, `["exhausted","recovery"]`, `["exhausted"]`)
+	r := newFlowRig(t, settings, "e1", "e2")
+	a, b := r.accounts[0], r.accounts[1]
+	a.five = 0
+	b.reset = r.c.t.Add(pollGap + 30*time.Second)
+	b.weekReset = b.reset.Add(72 * time.Hour)
+	r.expect(0, 0)
+	r.barkDown = true
+	b.five = 0
+	r.expect(pollGap, 0, "exhausted account ***e2 five-hour 0", "exhausted total five-hour 0")
+	r.barkDown = false
+	b.reset = b.reset.Add(5 * time.Hour)
+	got := r.expect(time.Minute, 1, "exhausted account ***e2 five-hour 0")
+	if !strings.Contains(got[0], "#e2") || strings.Contains(got[0], "全部账号不可用") {
+		t.Fatal(got)
+	}
+	got = r.expect(pollGap, 1)
+	if !strings.Contains(got[0], "全部账号不可用") || strings.Contains(got[0], "#e2") {
+		t.Fatal(got)
+	}
+	r.expect(pollGap, 0)
+}
+
+func TestDeliveryCarrierRetryAfterHandoff(t *testing.T) {
+	r := newFlowRig(t, bothAvailability, "e1", "e2")
+	a, b := r.accounts[0], r.accounts[1]
+	a.five, b.five = 0, 0
+	r.expect(0, 0)
+	b.five, b.reset = 100, b.reset.Add(5*time.Hour)
+	r.barkDown = true
+	r.expect(pollGap, 0, "recovery account ***e2 five-hour 100", "recovery total five-hour 50")
+	a.failed = true
+	r.expect(6*time.Minute, 0)
+	if r.barkAttempts != 2 {
+		t.Fatal(r.barkAttempts)
+	}
+	r.start(bothAvailability)
+	r.barkDown = false
+	a.failed = false
+	r.expect(time.Minute, 0)
+	got := r.expect(pollGap, 1)
+	if !strings.Contains(got[0], "#e2") || !strings.Contains(got[0], "1/2") {
+		t.Fatal(got)
+	}
+	r.expect(pollGap, 0)
 }

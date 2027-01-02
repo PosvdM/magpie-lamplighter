@@ -20,10 +20,30 @@ func (p *Pool) waits(ref store.BarkRef) bool {
 	return p != nil && p.retries[ref] != nil && p.retries[ref].waiting
 }
 
+// A handoff changes the window, not the event. Retain both the current
+// retry group and any batch saved while waiting for a fresh account read.
+func (p *Pool) moveRetry(key string, at int64) {
+	next := store.BarkRef{Window: AvailabilityWindow, At: at}
+	for ref, retry := range p.retries {
+		if ref.Key == key && ref.At == at {
+			delete(p.retries, ref)
+			p.retries[next] = retry
+		}
+	}
+	for _, batch := range p.State.Batches {
+		for j, t := range batch.Totals {
+			if t.Key == key && t.At == at {
+				batch.Totals[j] = next
+			}
+		}
+	}
+}
+
 func pendingTotal(st *store.State, p *Pool, kind string, ref store.BarkRef) bool {
 	if ref.Key == "" {
 		n := p.State.Pending
-		return n != nil && n.At == ref.At && !n.Delivery.Pushed
+		recovery := p.State.Available > 0
+		return n != nil && n.At == ref.At && !n.Delivery.Pushed && recovery == (kind == KindRecovery)
 	}
 	t := st.Totals[ref.Key]
 	if kind == SeverityExhausted {
@@ -46,12 +66,18 @@ func (b *BarkBatch) findHeld(group, kind, window string) *heldItem {
 	return nil
 }
 
+// Match the tolerance used by cycleEnded, including providers that
+// round resets to minutes. Two absent reset times were equal already.
+func sameAlertCycle(left, right string) bool {
+	return left == right || resetsWithin(left, right, alertResetTolerance)
+}
+
 // A webhook that already delivered this item leaves nothing for Bark
 // on a later pass. On the pass of its success the held attempt is still
 // owed, so the two channels get their ordinary first try.
 func (a *Alerts) pendingAccount(g *store.GroupState, group, kind string, ref store.BarkRef) (*heldItem, bool) {
 	w := g.Windows[ref.Window]
-	if w == nil || w.Rebase || w.Reset != ref.Reset {
+	if w == nil || w.Rebase || !sameAlertCycle(w.Reset, ref.Reset) {
 		return nil, false
 	}
 	b := a.batch()
@@ -136,7 +162,10 @@ func (a *Alerts) restoreBatches(st *store.State, p *Pool, filter *config.Notific
 						i.matched = true
 					}
 				}
-				p.waitForAccount = true
+				// A prior partial-window batch cannot hold a new pool event.
+				if slices.ContainsFunc(live.Totals, func(ref store.BarkRef) bool { return ref.Key == "" }) {
+					p.waitForAccount = true
+				}
 			}
 			p.State.Batches = append(p.State.Batches, live)
 		}
@@ -271,8 +300,9 @@ func (a *Alerts) flushRecoveries(ctx context.Context, st *store.State, b *BarkBa
 		msg := b.recoveryMessage(ctx, key, group)
 		err := sendHeld(ctx, group[0].channel, msg)
 		saved := store.BarkBatch{Kind: KindRecovery, RetryAt: b.Now().Add(totalRetryGap).Unix()}
+		// A webhook may have accepted all totals but not the account.
+		log := msg.merged != nil && slices.ContainsFunc(msg.merged.items, func(i *heldItem) bool { return !i.pushed })
 		msg.merged.complete(&saved, err == nil)
-		log := false
 		for _, h := range group {
 			i := h.items[0]
 			log = log || !i.pushed

@@ -22,6 +22,7 @@ const AvailabilityWindow = "availability"
 type Pool struct {
 	initial         bool
 	handled         bool
+	returnTotal     *store.TotalState
 	Provider, Label string
 	State           store.AvailabilityState
 	// One exhausted window per blocked account, with its other limits.
@@ -75,6 +76,8 @@ func (p *Pool) Begin(old *store.AvailabilityState, now time.Time) {
 		}
 	}
 	p.initial = false
+	// A transition replaces the pool notice, not independent window events.
+	p.previous = old.Batches
 	if old.Available == 0 {
 		p.common = sharedBlockers(old)
 		if old.Cross || old.Owner == AvailabilityWindow || old.Owner != "" && !slices.Contains(p.common, old.Owner) {
@@ -88,7 +91,6 @@ func (p *Pool) Begin(old *store.AvailabilityState, now time.Time) {
 			current := sharedBlockers(s)
 			s.Cross = !slices.ContainsFunc(p.common, func(id string) bool { return slices.Contains(current, id) })
 		}
-		p.previous = old.Batches
 		if old.Pending != nil {
 			n := *old.Pending
 			s.Pending = &n
@@ -244,6 +246,21 @@ func (p *Pool) carryReturn(key string, delivery store.Delivery, done bool, retry
 	p.State.Pending.RetryAt = retry
 }
 
+// A dropped rise and a temporarily unread total can both leave the
+// pool as the only way to report a confirmed return. There must be one
+// owner even if this attempt fails or another member is read later.
+func (p *Pool) takeReturn(n *store.AvailabilityNotice) {
+	if n.Carrier == "" {
+		return
+	}
+	key := n.Carrier
+	n.Carrier = ""
+	if t := p.returnTotal; t != nil && t.PendingRecovery != nil && t.PendingRecovery.At == n.At {
+		t.PendingRecovery = nil
+	}
+	p.moveRetry(key, n.At)
+}
+
 func (a *Alerts) FinishPool(ctx context.Context, p *Pool, now time.Time) bool {
 	s := &p.State
 	n := s.Pending
@@ -261,7 +278,7 @@ func (a *Alerts) FinishPool(ctx context.Context, p *Pool, now time.Time) bool {
 	if p.handled || !p.due || p.waitForAccount {
 		return false
 	}
-	n.Carrier = ""
+	p.takeReturn(n)
 	msg := p.carrier
 	if msg == nil {
 		m := a.availabilityMessage(p, now)

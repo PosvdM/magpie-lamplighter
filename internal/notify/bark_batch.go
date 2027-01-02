@@ -140,7 +140,7 @@ func (a *Alerts) currentItem(h *heldBark, i Item, g *store.GroupState) bool {
 		return false
 	}
 	w := g.Windows[i.Window]
-	if w == nil || w.Rebase || w.Reset != i.ResetAt || i.RemainingPercent != nil && *i.RemainingPercent != w.Remaining {
+	if w == nil || w.Rebase || !sameAlertCycle(w.Reset, i.ResetAt) || i.RemainingPercent != nil && *i.RemainingPercent != w.Remaining {
 		return false
 	}
 	seven := sevenDayItem(i.Window, w)
@@ -162,6 +162,13 @@ func (a *Alerts) currentItem(h *heldBark, i Item, g *store.GroupState) bool {
 // PrepareBark runs before totals can claim a delayed item. A retry in
 // between readings waits for its account instead of splitting the batch.
 func (a *Alerts) PrepareBark(st *store.State, pools map[string]*Pool) {
+	// Capture the previous carrier before processing totals. A missing
+	// reading skips ProcessTotal entirely, including for inbox-only retries.
+	for _, p := range pools {
+		if n := p.State.Pending; n != nil && n.Carrier != "" {
+			p.returnTotal = st.Totals[n.Carrier]
+		}
+	}
 	b := a.batch()
 	if b == nil {
 		return
