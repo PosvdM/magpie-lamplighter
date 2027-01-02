@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/PosvdM/magpie-lamplighter/internal/egress"
+	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
 // Levels accepted by Bark.
@@ -64,6 +65,7 @@ type Message struct {
 	// Only for the filtered Bark summary. No account key is part of a
 	// total in the webhook or MCP.
 	merged     *barkMatch
+	ref        store.BarkRef
 	folded     bool
 	memberKeys []string
 	rising     []string

@@ -201,7 +201,8 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 	mode := a.Cfg.RecoveryNotify.For(sevenDay)
 	rose := measured-old.RiseFrom >= RecoveryJump
 	left := old.Lowest <= critical && measured > critical && measured-old.Lowest >= RecoveryJump
-	if rose || left {
+	newRecovery := rose || left
+	if newRecovery {
 		p := &store.TotalRecovery{At: now.Unix(), Previous: old.RiseFrom, Rose: rose, LeftCritical: left}
 		if left {
 			p.Previous = math.Min(p.Previous, old.Lowest)
@@ -212,6 +213,8 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 			if news := mode == config.RecoveryAll && rose || mode == config.RecoveryAfterCritical && left; !news {
 				// The same notification, such as of a total that left the
 				// critical threshold before this rise.
+				newRecovery = false
+				p.At = was.At
 				p.Delivery = was.Delivery
 				p.Back = was.Back
 			}
@@ -256,15 +259,10 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 
 	wait := time.Unix(old.RetryAt, 0).Sub(now)
 	waiting := wait > 0 && wait <= totalRetryGap && !t.Hidden
-	if t.Pool != nil && t.Pool.waitForAccount && t.Pool.State.Pair != nil {
-		if t.Pool.State.Pair.Total == t.WindowID || t.Pool.returns(t.WindowID) || old.PendingRecovery != nil && old.PendingRecovery.Back {
-			return false
-		}
-	}
 	if waiting {
 		// Earlier failures (including reminders) must not delay a new
 		// recovery until after the pool has already announced it.
-		if !t.Pool.returns(t.WindowID) || old.PendingRecovery == nil || old.PendingRecovery.At != now.Unix() {
+		if !newRecovery || !t.Pool.returns(t.WindowID) {
 			return false
 		}
 	} else {
@@ -280,8 +278,20 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 				msg.nextReset = w.Reset
 			}
 		}
-		if msg.Kind == KindRecovery && old.PendingRecovery.At == now.Unix() {
-			msg.rising = rising
+		if msg.Kind == KindRecovery {
+			msg.ref = store.BarkRef{Key: t.Key, Window: t.WindowID, At: old.PendingRecovery.At}
+			if newRecovery {
+				msg.rising = rising
+			} else if t.Pool.waits(msg.ref) {
+				t.Pool.carryReturn(t.Key, progress, false, old.RetryAt)
+				return progress, false
+			}
+		}
+		if msg.Items[0].Type == SeverityExhausted {
+			msg.ref = store.BarkRef{Key: t.Key, Window: t.WindowID}
+			if t.Pool.waits(msg.ref) {
+				return progress, false
+			}
 		}
 		if t.Pool != nil && !t.Pool.attach(&msg, t, progress, now) {
 			return progress, true
@@ -295,8 +305,11 @@ func (a *Alerts) ProcessTotal(ctx context.Context, st *store.State, t Total, now
 		}
 		tried = tried || !t.Hidden
 		out := a.deliver(ctx, Group{Hidden: t.Hidden}, msg, []store.Delivery{progress})
-		if !out.Done[0] {
+		if !out.Done[0] && !out.pendingBark {
 			old.RetryAt = now.Add(totalRetryGap).Unix()
+		}
+		if msg.Kind == KindRecovery {
+			t.Pool.carryReturn(t.Key, out.Progress[0], out.Done[0], old.RetryAt)
 		}
 		return out.Progress[0], out.Done[0]
 	}

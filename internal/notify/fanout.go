@@ -42,6 +42,8 @@ var ErrInboxOnly = fmt.Errorf("只存入 MCP 收件箱：%w", ErrNotConfigured)
 type Outcome struct {
 	// A covered threshold shares the log event of the actual outage push.
 	folded bool
+	// A recovery total gets its final delivery result in FlushBark.
+	pendingBark bool
 	// Done marks the items with nothing left to deliver, and Progress says
 	// what is done of each; it goes into the next try of the others.
 	Done     []bool
@@ -157,9 +159,7 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 				for i, item := range part.Items {
 					part.Items[i], _ = route(channel.Filter, item)
 				}
-				if part.Group != "" && (part.Kind == KindRecovery || slices.ContainsFunc(part.Items, func(i Item) bool {
-					return i.Type == SeverityExhausted || i.Type == KindReminder && i.RemainingPercent != nil && *i.RemainingPercent <= ExhaustedRemaining
-				})) {
+				if part.waitsForBarkBatch() {
 					deferred = &heldBark{msg: part, channel: channel}
 					waiting = keep
 					merge(tried, keep)
@@ -169,6 +169,7 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 			}
 			if channel.Name != "Bark" {
 				part.memberKeys, part.pool, part.rising, part.reminding = nil, nil, nil, nil
+				part.ref = store.BarkRef{}
 			}
 			pushes = append(pushes, &push{channel: channel, keep: keep, msg: part})
 			merge(tried, keep)
@@ -202,8 +203,8 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 		}
 	}
 	for _, p := range pushes {
-		if m := p.msg.merged; m != nil {
-			m.record(p.msg.pool, p.msg.Items[0].Window, p.err == nil, pushed[0], f.Batch.Now().Add(totalRetryGap))
+		if d, ok := p.channel.Sender.(*barkDispatch); ok && !pushed[0] && p.msg.Items[0].Type == SeverityExhausted {
+			d.failed = append(d.failed, p.msg.ref)
 		}
 	}
 	var errs []string
@@ -254,6 +255,7 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 				out.Done[i] = false
 			}
 		}
+		out.pendingBark = deferred.msg.pool != nil
 		f.Batch.hold(deferred)
 	}
 	// A message that cannot be split is reported whole.

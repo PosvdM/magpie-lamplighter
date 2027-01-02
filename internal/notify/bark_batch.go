@@ -13,9 +13,9 @@ import (
 	"github.com/PosvdM/magpie-lamplighter/internal/store"
 )
 
-// BarkBatch holds the account items that can share a Bark push with
-// a total in the same pass. Until FlushBark the account remains
-// undelivered, including when the loop saves state between readings.
+// BarkBatch holds account items and related recovery totals until all
+// selected items are known. Saving state between readings must not
+// count a held item as delivered.
 type BarkBatch struct {
 	Depletes func(context.Context, []string, string, time.Time) time.Time
 	Now      func() time.Time
@@ -23,24 +23,38 @@ type BarkBatch struct {
 	Location *time.Location
 	Valid    func(string, Item) bool
 	held     []*heldBark
+	totals   []*heldBark
+}
+
+func (m Message) waitsForBarkBatch() bool {
+	if m.Kind == KindRecovery {
+		return m.Group != "" || m.pool != nil
+	}
+	return m.Group != "" && slices.ContainsFunc(m.Items, func(i Item) bool {
+		return i.Type == SeverityExhausted || i.Type == KindReminder && i.RemainingPercent != nil && *i.RemainingPercent <= ExhaustedRemaining
+	})
 }
 
 type heldBark struct {
-	msg      Message
-	channel  Channel
-	items    []*heldItem
-	recovery *barkDispatch
+	msg     Message
+	channel Channel
+	items   []*heldItem
 }
 
 type heldItem struct {
 	Item
 	inboxFailed, pushed, matched bool
+	ref                          store.BarkRef
 }
 
 // Keep the latest item for each window. A second reading need not
 // offer a window already pushed by webhook to Bark again, but must
 // not displace its outstanding attempt.
 func (b *BarkBatch) hold(h *heldBark) {
+	if h.msg.pool != nil {
+		b.totals = append(b.totals, h)
+		return
+	}
 	for _, old := range b.held {
 		if old.msg.Group != h.msg.Group || old.msg.Kind != h.msg.Kind {
 			continue
@@ -107,6 +121,19 @@ func (a *Alerts) TakePendingBark(previous *Alerts) {
 	}
 }
 
+func sevenDayItem(id string, w *store.WindowState) bool {
+	kind := providers.WindowKind(id)
+	return kind == quota.KindSevenDay || kind == "" && SevenDayClass(quota.Window{ID: id}, w)
+}
+
+func (a *Alerts) recoveryCurrent(id string, w *store.WindowState) bool {
+	mode := a.Cfg.RecoveryNotify.For(sevenDayItem(id, w))
+	if w.PendingRecovery == nil || mode == config.RecoveryOff || mode == config.RecoveryAfterCritical && !a.criticalCycle(w.PendingRecovery) {
+		return false
+	}
+	return a.batch().Now().Sub(time.Unix(w.PendingRecovery.At, 0)) <= pendingRecoveryAge
+}
+
 func (a *Alerts) currentItem(h *heldBark, i Item, g *store.GroupState) bool {
 	b := a.batch()
 	if _, ok := route(h.channel.Filter, i); !ok || g == nil || b.Valid != nil && !b.Valid(h.msg.Group, i) {
@@ -116,15 +143,10 @@ func (a *Alerts) currentItem(h *heldBark, i Item, g *store.GroupState) bool {
 	if w == nil || w.Rebase || w.Reset != i.ResetAt || i.RemainingPercent != nil && *i.RemainingPercent != w.Remaining {
 		return false
 	}
-	kind := providers.WindowKind(i.Window)
-	seven := kind == quota.KindSevenDay || kind == "" && SevenDayClass(quota.Window{ID: i.Window}, w)
+	seven := sevenDayItem(i.Window, w)
 	switch i.Type {
 	case KindRecovery:
-		mode := a.Cfg.RecoveryNotify.For(seven)
-		if w.PendingRecovery == nil || mode == config.RecoveryOff || mode == config.RecoveryAfterCritical && !a.criticalCycle(w.PendingRecovery) {
-			return false
-		}
-		return b.Now().Sub(time.Unix(w.PendingRecovery.At, 0)) <= pendingRecoveryAge
+		return a.recoveryCurrent(i.Window, w)
 	case KindReminder:
 		mode := a.Cfg.ResetReminder.For(seven)
 		if i.due == nil || mode == config.ReminderOff || mode != config.ReminderAll && w.Remaining <= a.criticalRemaining() {
@@ -138,7 +160,7 @@ func (a *Alerts) currentItem(h *heldBark, i Item, g *store.GroupState) bool {
 }
 
 // PrepareBark runs before totals can claim a delayed item. A retry in
-// between readings waits for its account instead of splitting the pair.
+// between readings waits for its account instead of splitting the batch.
 func (a *Alerts) PrepareBark(st *store.State, pools map[string]*Pool) {
 	b := a.batch()
 	if b == nil {
@@ -147,58 +169,20 @@ func (a *Alerts) PrepareBark(st *store.State, pools map[string]*Pool) {
 	for _, h := range b.held {
 		g := st.Groups[h.msg.Group]
 		h.items = slices.DeleteFunc(h.items, func(i *heldItem) bool { return !a.currentItem(h, i.Item, g) })
+		for _, i := range h.items {
+			i.ref = store.BarkRef{Window: i.Window, Reset: i.ResetAt}
+			if i.Type == KindRecovery {
+				i.ref.At = g.Windows[i.Window].PendingRecovery.At
+			}
+		}
 	}
 	b.held = slices.DeleteFunc(b.held, func(h *heldBark) bool { return len(h.items) == 0 })
-	for _, p := range pools {
-		pair := p.State.Pair
-		if pair == nil {
-			continue
-		}
-		g := st.Groups[pair.Group]
-		if g == nil {
-			continue
-		}
-		w := g.Windows[pair.Window]
-		if w == nil || w.Rebase {
-			continue
-		}
-		kind := KindRecovery
-		if w.PendingRecovery == nil {
-			if w.Severity != SeverityExhausted || w.NotifiedSeverity == SeverityExhausted {
-				continue
+	for _, c := range a.Sender.(*Fanout).Channels {
+		if c.Name == "Bark" {
+			for _, p := range pools {
+				a.restoreBatches(st, p, c.Filter)
 			}
-			kind = SeverityExhausted
 		}
-		for _, c := range a.Sender.(*Fanout).Channels {
-			if c.Name != "Bark" {
-				continue
-			}
-			if _, ok := route(c.Filter, Item{Type: kind, Scope: config.ScopeAccount}); !ok {
-				continue
-			}
-			p.waitForAccount = !slices.ContainsFunc(b.held, func(h *heldBark) bool {
-				return h.msg.Group == pair.Group && slices.ContainsFunc(h.items, func(i *heldItem) bool { return i.Window == pair.Window && i.Type == kind })
-			})
-		}
-	}
-}
-
-type barkMatch struct {
-	group string
-	items []*heldItem
-}
-
-func (m *barkMatch) record(p *Pool, total string, sent, pushed bool, retry time.Time) {
-	var windows []string
-	for _, i := range m.items {
-		i.pushed = i.pushed || sent
-		if !i.pushed {
-			windows = append(windows, i.Window)
-		}
-	}
-	p.State.Pair = nil
-	if !pushed && len(windows) > 0 {
-		p.State.Pair = &store.BarkMatch{Group: m.group, Window: windows[0], Windows: windows[1:], Total: total, RetryAt: retry.Unix()}
 	}
 }
 
@@ -209,6 +193,7 @@ type barkDispatch struct {
 	msg    Message
 	causes map[string][]string
 	send   func() error
+	failed []store.BarkRef
 }
 
 func (d *barkDispatch) Send(context.Context, Message) error { return d.send() }
@@ -224,78 +209,44 @@ func (p *Pool) covers(msg Message) bool {
 	}
 	switch item.Type {
 	case SeverityExhausted:
-		return true
-	case KindReminder:
-		// An unrelated account's pending reminder is not about the outage.
-		return len(msg.reminding) > 0 && !slices.ContainsFunc(msg.reminding, func(key string) bool {
-			return !slices.Contains(n.Causes[key], item.Window) || !slices.Contains(p.State.Members[key].Blocked, item.Window)
-		})
+		if item.Window == AvailabilityWindow || item.Window == p.State.Owner {
+			return true
+		}
+		fallthrough
 	case SeverityNotice, SeverityLow, SeverityCritical:
 		for key, ids := range n.Causes {
 			if slices.Contains(ids, item.Window) && slices.Contains(p.State.Members[key].Blocked, item.Window) {
 				return true
 			}
 		}
+	case KindReminder:
+		// An unrelated account's pending reminder is not about the outage.
+		return len(msg.reminding) > 0 && !slices.ContainsFunc(msg.reminding, func(key string) bool {
+			return !slices.Contains(n.Causes[key], item.Window) || !slices.Contains(p.State.Members[key].Blocked, item.Window)
+		})
 	}
 	return false
 }
 
-// Windows restored together on one account already form one account
-// alert. Their weighted totals can share it even when another account
-// kept the pool usable throughout the pass.
-func (b *BarkBatch) recoveryFor(msg Message) *heldBark {
-	if msg.Kind != KindRecovery {
-		return nil
-	}
-	for _, h := range slices.Backward(b.held) {
-		if h.msg.Kind == KindRecovery && slices.Contains(msg.rising, h.msg.Group) && slices.ContainsFunc(h.items, func(i *heldItem) bool { return !i.elapsed && i.Window == msg.Items[0].Window }) {
-			return h
-		}
-	}
-	return nil
-}
-
 func (b *BarkBatch) prepare(ctx context.Context, c *Channel, msg Message) Message {
 	p := msg.pool
-	first := msg.Items[0]
 	if p == nil {
 		return b.format(ctx, msg, nil)
 	}
-	var shared **barkDispatch
-	var causes map[string][]string
-	switch {
-	case first.Type == KindRecovery && (msg.back || first.Window == AvailabilityWindow):
-		shared = &p.restored
-		causes = p.changed
-	case p.covers(msg):
-		if _, ok := route(c.Filter, Item{Scope: config.ScopeTotal, Type: SeverityExhausted}); !ok {
-			return b.format(ctx, msg, nil)
-		}
-		shared = &p.outage
-		causes = p.State.Pending.Causes
-	default:
-		h := b.recoveryFor(msg)
-		if h == nil {
-			return b.format(ctx, msg, nil)
-		}
-		shared = &h.recovery
+	if _, ok := route(c.Filter, Item{Scope: config.ScopeTotal, Type: SeverityExhausted}); !ok || !p.covers(msg) {
+		return b.format(ctx, msg, nil)
 	}
-	if *shared == nil {
-		primary := msg
-		if first.Type != KindRecovery {
-			primary = Message{Kind: KindQuota, Level: LevelTimeSensitive, Label: p.Label, pool: p, Items: []Item{{Scope: config.ScopeTotal, Type: SeverityExhausted, Provider: p.Provider, Group: p.Label, Window: AvailabilityWindow}}}
-		}
+	if p.outage == nil {
+		primary := Message{Kind: KindQuota, Level: LevelTimeSensitive, Label: p.Label, pool: p, Items: []Item{{Scope: config.ScopeTotal, Type: SeverityExhausted, Provider: p.Provider, Group: p.Label, Window: AvailabilityWindow}}}
 		primary = b.format(ctx, primary, nil)
 		channel := *c
-		*shared = &barkDispatch{msg: primary, causes: causes, send: sync.OnceValue(func() error { return sendHeld(ctx, channel, primary) })}
+		p.outage = &barkDispatch{msg: primary, causes: p.State.Pending.Causes, send: sync.OnceValue(func() error { return sendHeld(ctx, channel, primary) })}
 	} else {
 		msg.folded = true
 	}
-	d := *shared
+	d := p.outage
 	c.Sender = d
-	if first.Type == SeverityExhausted || first.Type == KindRecovery && !msg.folded {
-		msg.merged = d.msg.merged
-	}
+
 	msg.Title, msg.Body, msg.Level = d.msg.Title, d.msg.Body, d.msg.Level
 	return msg
 }
@@ -328,42 +279,19 @@ func (b *BarkBatch) format(ctx context.Context, msg Message, accountPool *Pool) 
 		if v.AllDown || v.Back {
 			s.Label = p.Label
 		}
-		if v.AllDown || v.Back || first.Type == KindRecovery && len(msg.rising) > 0 {
-			// Only the matching change is part of the pool message. Other
-			// items in that batch keep their own delivery and retry progress.
-			account := b.recoveryFor(msg)
+		if v.AllDown {
 			for _, h := range slices.Backward(b.held) {
-				var selected []Item
-				match := &barkMatch{group: h.msg.Group}
-				for _, i := range h.items {
-					if i.matched || barkWindow(i.Window) == "" || i.Type != first.Type || i.elapsed {
-						continue
-					}
-					related := h == account
-					if v.AllDown || v.Back {
-						related = slices.Contains(p.changed[h.msg.Group], i.Window)
-					}
-					if !related {
-						continue
-					}
-					match.items = append(match.items, i)
-					selected = append(selected, i.Item)
-					i.matched = true
-					if v.AllDown {
-						break
-					}
-				}
-				if len(selected) == 0 {
+				j := slices.IndexFunc(h.items, func(i *heldItem) bool {
+					return i.canMerge() && i.Type == SeverityExhausted && slices.Contains(p.changed[h.msg.Group], i.Window)
+				})
+				if j < 0 {
 					continue
 				}
-				msg.merged = match
-				if selected[0].Scope == config.ScopeAccount {
-					if first.Type == KindRecovery {
-						s.Label, s.Items = h.msg.Label, selected
-						v.Back = false
-					} else {
-						v.Account, v.Window = h.msg.Label, selected[0].Window
-					}
+				i := h.items[j]
+				i.matched = true
+				msg.merged = &barkMatch{group: h.msg.Group, items: []*heldItem{i}}
+				if i.Scope == config.ScopeAccount {
+					v.Account, v.Window = h.msg.Label, i.Window
 				}
 				break
 			}
@@ -384,15 +312,24 @@ func sendHeld(ctx context.Context, c Channel, m Message) (err error) {
 	return c.Sender.Send(ctx, m)
 }
 
-// FlushBark completes the delayed part of ProcessGroup. Only an actual
-// Bark delivery or a successful push of this same account item counts.
+// FlushBark completes the delayed account and total deliveries. Only an
+// actual Bark delivery or a successful push of the same item counts.
 // A successful webhook for the total alone cannot cover the account.
 func (a *Alerts) FlushBark(ctx context.Context, st *store.State, pools map[string]*Pool) bool {
 	f, ok := a.Sender.(*Fanout)
-	if !ok || f.Batch == nil || len(f.Batch.held) == 0 {
+	if !ok || f.Batch == nil {
 		return false
 	}
 	b := f.Batch
+	for _, p := range pools {
+		if p.outage != nil {
+			p.outage.finishOutage(p, b.Now().Add(totalRetryGap))
+		}
+	}
+	if len(b.held)+len(b.totals) == 0 {
+		return false
+	}
+	a.flushRecoveries(ctx, st, b)
 	held := b.held
 	b.held = nil
 	for _, h := range held {
@@ -405,16 +342,6 @@ func (a *Alerts) FlushBark(ctx context.Context, st *store.State, pools map[strin
 			if _, ok := p.State.Members[h.msg.Group]; ok {
 				pool = p
 				break
-			}
-		}
-		if pool != nil && pool.State.Pair != nil && pool.State.Pair.Group == h.msg.Group {
-			pair := pool.State.Pair
-			if wait := time.Unix(pair.RetryAt, 0).Sub(b.Now()); wait > 0 && wait <= totalRetryGap && (h.channel.Filter == nil || slices.Contains(h.channel.Filter.Scopes, config.ScopeTotal)) {
-				for _, i := range h.items {
-					if pair.Window == i.Window || slices.Contains(pair.Windows, i.Window) {
-						i.matched = true
-					}
-				}
 			}
 		}
 		part := h.msg

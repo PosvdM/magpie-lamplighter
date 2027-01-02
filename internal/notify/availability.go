@@ -21,20 +21,22 @@ const AvailabilityWindow = "availability"
 // can carry the transition; FinishPool sends only what it did not cover.
 type Pool struct {
 	initial         bool
+	handled         bool
 	Provider, Label string
 	State           store.AvailabilityState
 	// One exhausted window per blocked account, with its other limits.
-	Blockers         []TotalMember
-	changed          map[string][]string
-	down, back       bool
-	carrier          *Message
-	summary          BarkAvailability
-	outage, restored *barkDispatch
-	Unconfirmed      bool
-	returning        bool
-	common           []string
-	waitForAccount   bool
-	due              bool
+	Blockers       []TotalMember
+	changed        map[string][]string
+	down, back     bool
+	carrier        *Message
+	summary        BarkAvailability
+	outage         *barkDispatch
+	previous       []store.BarkBatch
+	retries        map[store.BarkRef]*barkRetry
+	Unconfirmed    bool
+	common         []string
+	waitForAccount bool
+	due            bool
 }
 
 func (p *Pool) Begin(old *store.AvailabilityState, now time.Time) {
@@ -86,19 +88,14 @@ func (p *Pool) Begin(old *store.AvailabilityState, now time.Time) {
 			current := sharedBlockers(s)
 			s.Cross = !slices.ContainsFunc(p.common, func(id string) bool { return slices.Contains(current, id) })
 		}
-		if pair := old.Pair; pair != nil && now.Sub(time.Unix(pair.RetryAt, 0)) <= pendingRecoveryAge {
-			s.Pair = pair
-			p.changed = map[string][]string{pair.Group: append([]string{pair.Window}, pair.Windows...)}
-		}
+		p.previous = old.Batches
 		if old.Pending != nil {
 			n := *old.Pending
 			s.Pending = &n
 			if len(n.Causes) > 0 {
 				p.changed = n.Causes
 			}
-			if s.Available > 0 {
-				p.returning = true
-			}
+
 			wait := time.Unix(n.RetryAt, 0).Sub(now)
 			p.due = wait <= 0 || wait > totalRetryGap
 		}
@@ -123,9 +120,7 @@ func (p *Pool) Begin(old *store.AvailabilityState, now time.Time) {
 		}
 	}
 	n.Causes = p.changed
-	if p.back {
-		p.returning = true
-	} else {
+	if !p.back {
 		s.Cross = len(sharedBlockers(s)) == 0
 	}
 	s.Pending = n
@@ -165,13 +160,12 @@ func (p *Pool) SuppressMirror(main *Pool, raw, base string, old, parent *store.A
 	}
 	if equal(&p.State, &main.State) && equal(old, parent) {
 		p.State.Pending = nil
-		p.returning = false
 		p.down, p.back = false, false
 	}
 }
 
 func (p *Pool) returns(id string) bool {
-	if p == nil || !p.returning {
+	if p == nil || !p.back {
 		return false
 	}
 	for _, ids := range p.changed {
@@ -188,7 +182,7 @@ func (p *Pool) attach(msg *Message, t Total, progress store.Delivery, now time.T
 	// A partial total is still about this pool but cannot carry the
 	// entire outage or its end.
 	if len(t.Members) != len(p.State.Members) {
-		if msg.Items[0].Type != SeverityExhausted {
+		if msg.Items[0].Type != SeverityExhausted || p.covers(*msg) {
 			msg.pool = p
 			if msg.Kind == KindRecovery && p.returns(t.WindowID) {
 				msg.back = true
@@ -222,19 +216,32 @@ func (p *Pool) attach(msg *Message, t Total, progress store.Delivery, now time.T
 			return false
 		}
 	case KindRecovery:
-		if pair := p.State.Pair; pair != nil && (pair.Window == t.WindowID || slices.Contains(pair.Windows, t.WindowID)) {
-			msg.rising = append(msg.rising, pair.Group)
-		}
 		if p.returns(t.WindowID) {
 			msg.back = true
 			// A weighted recovery cannot stand for the end of a cross-window
 			// outage. In that case both records go to webhook and MCP.
-			if p.back && slices.Contains(p.common, t.WindowID) {
-				p.State.Pending = nil
+			if n := p.State.Pending; n != nil && p.back && n.Carrier == "" && slices.Contains(p.common, t.WindowID) {
+				n.Carrier = t.Key
 			}
 		}
 	}
 	return true
+}
+
+// A weighted rise can be cancelled while the account is still usable.
+// Keep the transition's original age, settings and delivery halves until
+// the carrier is done. FinishPool takes over if the carrier falls away.
+func (p *Pool) carryReturn(key string, delivery store.Delivery, done bool, retry int64) {
+	if p == nil || key == "" || p.State.Pending == nil || p.State.Pending.Carrier != key {
+		return
+	}
+	p.handled = true
+	if done {
+		p.State.Pending = nil
+		return
+	}
+	p.State.Pending.Delivery = delivery
+	p.State.Pending.RetryAt = retry
 }
 
 func (a *Alerts) FinishPool(ctx context.Context, p *Pool, now time.Time) bool {
@@ -251,13 +258,18 @@ func (a *Alerts) FinishPool(ctx context.Context, p *Pool, now time.Time) bool {
 		s.Pending = nil
 		return false
 	}
-	if !p.due || p.waitForAccount {
+	if p.handled || !p.due || p.waitForAccount {
 		return false
 	}
+	n.Carrier = ""
 	msg := p.carrier
 	if msg == nil {
 		m := a.availabilityMessage(p, now)
 		msg = &m
+	}
+	msg.ref = store.BarkRef{Window: msg.Items[0].Window, At: n.At}
+	if p.waits(msg.ref) {
+		return false
 	}
 	out := a.deliver(ctx, Group{}, *msg, []store.Delivery{n.Delivery})
 	if out.Done[0] {

@@ -45,6 +45,8 @@ type flowRig struct {
 	mu           sync.Mutex
 	accounts     []*flowAccount
 	barkDown     bool
+	hookDown     bool
+	hookAttempts int
 	barkAttempts int
 	listDown     bool
 	pushed       []string // the titles and bodies Bark accepted
@@ -84,11 +86,14 @@ func (r *flowRig) serve(w http.ResponseWriter, req *http.Request) {
 	var data []any
 	switch {
 	case strings.HasPrefix(req.URL.Path, "/bark/"):
-		if !strings.HasPrefix(req.URL.Path, "/bark/hook ") {
+		hook := strings.HasPrefix(req.URL.Path, "/bark/hook ")
+		if hook {
+			r.hookAttempts++
+		} else {
 			r.barkAttempts++
 		}
-		if r.barkDown && !strings.HasPrefix(req.URL.Path, "/bark/hook ") {
-			http.Error(w, "down", http.StatusBadGateway)
+		if hook && r.hookDown || !hook && r.barkDown {
+			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
 		}
 		r.pushed = append(r.pushed, strings.TrimPrefix(req.URL.Path, "/bark/"))

@@ -125,13 +125,24 @@ func (t *TotalState) Clone() *TotalState {
 	return &out
 }
 
-// BarkMatch keeps a failed pair together until the next total retry.
-type BarkMatch struct {
-	Windows []string `json:"windows,omitempty"`
-	Group   string   `json:"group"`
-	Window  string   `json:"window"`
-	Total   string   `json:"total"`
-	RetryAt int64    `json:"retry_at"`
+// BarkBatch links the still pending items of one failed request. An
+// empty Group means only totals remain. No endpoint or rendered text
+// survives a configuration change.
+type BarkBatch struct {
+	Group   string    `json:"group,omitempty"`
+	Kind    string    `json:"kind"`
+	Account []BarkRef `json:"account,omitempty"`
+	Totals  []BarkRef `json:"totals"`
+	RetryAt int64     `json:"retry_at"`
+}
+
+// BarkRef identifies an event, not just a window. Key is the weighted
+// total's state key, empty for an account or pool transition.
+type BarkRef struct {
+	Key    string `json:"key,omitempty"`
+	Window string `json:"window"`
+	At     int64  `json:"at,omitempty"`
+	Reset  string `json:"reset,omitempty"`
 }
 
 // AvailabilityState counts accounts once across the windows of a pool.
@@ -140,7 +151,7 @@ type AvailabilityState struct {
 	// Cross stays set when another window takes over during an outage.
 	Cross bool `json:"cross,omitempty"`
 
-	Pair      *BarkMatch            `json:"bark_pair,omitempty"`
+	Batches   []BarkBatch           `json:"bark_batches,omitempty"`
 	Members   map[string]PoolMember `json:"members"`
 	Available int                   `json:"available"`
 	// Owner is the window carrying the exhaustion notice during an outage.
@@ -157,6 +168,8 @@ type PoolMember struct {
 }
 
 type AvailabilityNotice struct {
+	// Carrier is the weighted total currently delivering this return.
+	Carrier string `json:"carrier,omitempty"`
 	// Causes limits merging on a retry to windows involved in the outage.
 	Causes  map[string][]string `json:"causes,omitempty"`
 	At      int64               `json:"at"`
