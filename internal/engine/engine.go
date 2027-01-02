@@ -833,7 +833,7 @@ func (e *Engine) run() {
 		}
 		appliedCfg = cfg
 		e.drainUsage(ctx)
-		e.pollResetFeeds(ctx, cfg, feeds, now)
+		resets := e.pollResetFeeds(ctx, cfg, feeds, now)
 		e.maybeReadModels(ctx, !now.Before(nextPoll))
 		if !now.Before(nextPoll) {
 			e.poll(ctx, cfg, nextPoll, "", false)
@@ -849,6 +849,8 @@ func (e *Engine) run() {
 		// waited: a total compares all its accounts at once.
 		e.processTotals(ctx, cfg, e.now())
 		if cfg.Ignition.Enabled {
+			// The account list and kept readings of this pass are in place.
+			e.igniteAgyResets(ctx, cfg, resets)
 			e.performDue(ctx, cfg)
 		}
 		if !now.Before(nextPrune) {

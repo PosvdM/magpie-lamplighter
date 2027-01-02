@@ -21,7 +21,7 @@ func TestParseEmptyUsesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.PollIntervalSeconds != 300 || cfg.Ignition.Enabled || cfg.Ignition.StartHour != 7 {
+	if cfg.PollIntervalSeconds != 300 || cfg.Ignition.Enabled || cfg.Ignition.AgyReset || cfg.Ignition.StartHour != 7 {
 		t.Fatalf("unexpected defaults %+v", cfg)
 	}
 	if !cfg.Provider("codex").Ignite || cfg.Provider("antigravity").Ignite {
@@ -378,6 +378,59 @@ func TestIgnitionEnabledDefault(t *testing.T) {
 	_, cfg, err := Open(filepath.Join(t.TempDir(), FileName))
 	if err != nil || cfg.Ignition.Enabled {
 		t.Fatalf("missing file: enabled=%v err=%v", cfg.Ignition.Enabled, err)
+	}
+}
+
+// Antigravity global-reset ignition is off by default and when a file leaves
+// out ignition.agy_reset; saving through Store preserves sibling ignition keys.
+func TestIgnitionAgyResetDefaultAndStore(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"", false},
+		{"ignition:\n  enabled: true\n  start_hour: 8\n", false},
+		{"ignition:\n  agy_reset: true\n", true},
+		{`{"ignition":{"agy_reset":true,"start_hour":8}}`, true},
+		{`{"ignition":{"agy_reset":false}}`, false},
+	} {
+		cfg, err := Parse([]byte(tc.raw))
+		if err != nil || cfg.Ignition.AgyReset != tc.want {
+			t.Fatalf("%q: agy_reset=%v err=%v", tc.raw, cfg.Ignition.AgyReset, err)
+		}
+		encoded, err := json.Marshal(cfg.Ignition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantField := fmt.Sprintf(`"agy_reset":%v`, tc.want)
+		if !strings.Contains(string(encoded), wantField) {
+			t.Fatalf("%q: marshaled %s without %s", tc.raw, encoded, wantField)
+		}
+	}
+	path := filepath.Join(t.TempDir(), FileName)
+	store, cfg, err := Open(path)
+	if err != nil || cfg.Ignition.AgyReset {
+		t.Fatalf("missing file: agy_reset=%v err=%v", cfg.Ignition.AgyReset, err)
+	}
+	cfg, err = store.Patch(map[string]json.RawMessage{
+		"ignition": json.RawMessage(`{"enabled":true,"agy_reset":true,"start_hour":9,"end_hour":21}`),
+	})
+	if err != nil || !cfg.Ignition.Enabled || !cfg.Ignition.AgyReset || cfg.Ignition.StartHour != 9 || cfg.Ignition.EndHour != 21 {
+		t.Fatalf("patch on: %+v err=%v", cfg.Ignition, err)
+	}
+	_, cfg, err = Open(path)
+	if err != nil || !cfg.Ignition.AgyReset || cfg.Ignition.StartHour != 9 {
+		t.Fatalf("reopened on: %+v err=%v", cfg.Ignition, err)
+	}
+	cfg, err = store.Patch(map[string]json.RawMessage{
+		"ignition": json.RawMessage(`{"enabled":true,"agy_reset":false,"start_hour":9,"end_hour":21}`),
+	})
+	if err != nil || cfg.Ignition.AgyReset || !cfg.Ignition.Enabled {
+		t.Fatalf("patch off: %+v err=%v", cfg.Ignition, err)
+	}
+	cfg, err = store.Patch(map[string]json.RawMessage{"ignition": json.RawMessage(`null`)})
+	if err != nil || cfg.Ignition.AgyReset || cfg.Ignition.Enabled {
+		t.Fatalf("patch null: %+v err=%v", cfg.Ignition, err)
 	}
 }
 

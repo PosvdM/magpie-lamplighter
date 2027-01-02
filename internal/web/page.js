@@ -269,6 +269,11 @@
       passive_skip_hint: "整点前这段时间内已有被动数据的 Codex 账号跳过本轮主动查询；设为 0 则每轮都主动查询。Claude 的额度只从 Magpie 读取，读数超过 6 小时没有更新时请 Magpie 重新读取。",
       ignition_enabled: "启用自动点火",
       ignition_enable_hint: "开启前先设置时区，并在 Magpie 中关闭预热，以免重复点火。错过的点火时刻不补点，等下一个时刻。",
+      ignition_agy_reset: "Antigravity 全局重置后立即点火",
+      ignition_agy_reset_hint: "Agy Reset 公布全局重置后，解除已选组内符合条件的旧额度暂停，每个模型点火一次。指定了点火模型时只处理该模型。可能在时刻表外消耗额度，无需转发通知。",
+      ignition_agy_reset_need_monitor: "请先在“服务”中勾选“Antigravity”。",
+      ignition_agy_reset_need_provider: "尚未开启 Antigravity 自动点火，此项暂不生效。",
+      ignition_agy_reset_need_group: "尚未勾选 Antigravity 点火额度组，此项暂不生效。",
       timezone: "时区", timezone_name: "IANA 时区名称", timezone_save: "保存",
       timezone_unsaved: "时区尚未保存，确认输入框中的时区后点“保存”。",
       timezone_hint: "点火、通知和页面中的时间按这个时区计算，与服务器的时区（Magpie 的 Docker 镜像为 UTC）无关。尚未保存时预填浏览器的时区。",
@@ -282,6 +287,7 @@
       shown_groups: "显示的额度组",
       codex_reset_enabled: "转发 Did Codex Reset 发布的 Codex 重置信号",
       agy_reset_enabled: "转发 Agy Reset 发布的 Antigravity 重置信号",
+      agy_reset_updates_hint: "只控制通知转发，不影响自动点火中的全局重置点火。",
       reset_pending: "首次开启时推送当前待生效的排期",
       chart_prefs: "额度图表", remember_chart_filters: "记住额度窗口、时间范围和排序",
       remember_chart_filters_hint: "“额度变化”上次选择的额度窗口、时间范围和排序存在服务器上，各设备共用；关闭后每次打开页面都使用默认选择。",
@@ -358,6 +364,7 @@
       suspended: "账号停用", suspended_note: "解封后可手动点火，成功后清除停用标记。仅刷新额度不会清除。",
       unread_suffix_unreadable: "（读不到）", unread_suffix_sign_in: "（登录失效）",
       ignition_note: "每个时刻向每个目标发一次请求。5 小时窗口正在计时时，请求不改变重置时间。窗口重置后 {0} 秒仍在时刻后 9 分钟内时，等到那时再发。5 小时额度已用完时，跳过重置之前的时刻。时刻后 10 分钟内未成功就等下一个时刻，不补点。",
+      ignition_note_agy_reset: " Agy Reset 公布全局重置后，符合点火设置的 Antigravity 模型可提前解除旧额度暂停并点火一次。",
       no_targets: "没有启用点火的额度组。",
       ignite_now: "立即点火",
       ignite_confirm: "立即向 {0} 发送一次点火请求？5 小时窗口没在计时时，这会开始一个新窗口；已在计时时不改变它。",
@@ -367,6 +374,7 @@
       ev_ignite: "点火成功", ev_ignite_manual: "手动点火", ev_ignite_failed: "点火失败", ev_ignite_paused: "点火暂停", ev_model_refused: "模型被拒",
       ev_plan_change: "套餐变化", ev_notify: "已推送", ev_notify_failed: "推送失败", ev_codex_reset: "重置信号", ev_agy_reset: "重置信号", ev_error: "错误",
       ev_ignited: "{0} · 下次重置 {1}",
+      ev_agy_reset_trigger: "全局重置触发",
       ev_retry: "{0}后重试：{1}", ev_retry_cooldown: "冷却结束，{0}后重试：{1}", ev_retry_slot: "下一个点火时刻 {0} 重试：{1}", ev_retry_unknown: "重试时间未知：{1}",
       ev_seconds: "{0} 秒", ev_minutes: "{0} 分钟",
       ev_paused: "暂停到 {0}：{1}",
@@ -520,6 +528,11 @@
       passive_skip_hint: "Codex accounts with passive data within this time before a slot skip that active query; 0 queries every time. Claude quota is read only from Magpie, which is asked to read an account again when its reading is 6 hours old.",
       ignition_enabled: "Enable ignition",
       ignition_enable_hint: "Before turning it on, set the time zone and turn off warm-up in Magpie, so that windows are not ignited twice. A missed ignition time is not made up for; ignition waits for the next one.",
+      ignition_agy_reset: "Ignite Antigravity on global reset",
+      ignition_agy_reset_hint: "After a global reset on Agy Reset, lift matching quota pauses in selected groups and ignite each model once. If you set an ignition model, only that model qualifies. May use quota off schedule. No forwarding required.",
+      ignition_agy_reset_need_monitor: "Select “Antigravity” under Services first.",
+      ignition_agy_reset_need_provider: "Antigravity ignition is off, so this does not apply yet.",
+      ignition_agy_reset_need_group: "No Antigravity ignition group is selected, so this does not apply yet.",
       timezone: "Time zone", timezone_name: "IANA time zone name", timezone_save: "Save",
       timezone_unsaved: "The time zone is not saved yet. Check the time zone in the field and click Save.",
       timezone_hint: "Ignition, notifications and this page use this time zone, not the server's (UTC in Magpie's Docker image). Until one is saved, the field shows this browser's.",
@@ -533,6 +546,7 @@
       shown_groups: "Quota groups shown",
       codex_reset_enabled: "Forward Codex reset signals published by Did Codex Reset",
       agy_reset_enabled: "Forward Antigravity reset signals published by Agy Reset",
+      agy_reset_updates_hint: "Controls notification forwarding only; does not affect global-reset ignition.",
       reset_pending: "When first turned on, send the pending schedule",
       chart_prefs: "Quota chart", remember_chart_filters: "Remember the window, range and order",
       remember_chart_filters_hint: "The quota window, time range and order last chosen in the quota history are kept on the server and shared by every device. When off, the page opens with the default choices.",
@@ -609,6 +623,7 @@
       suspended: "Suspended", suspended_note: "Once the suspension is lifted, ignite manually; a successful ignition clears the suspended mark. Refreshing the quota alone does not.",
       unread_suffix_unreadable: " (unreadable)", unread_suffix_sign_in: " (signed out)",
       ignition_note: "Sends each target one request per slot. A request during a running 5-hour window leaves its reset time unchanged. If the reset plus {0} seconds falls within 9 minutes after the slot starts, the request waits until then. If the 5-hour quota is used up, slots before the reset are skipped. After 10 minutes without success, ignition waits for the next slot.",
+      ignition_note_agy_reset: " After a global reset on Agy Reset, eligible Antigravity models may have old quota pauses lifted and ignite once off schedule.",
       no_targets: "No quota group has ignition enabled.",
       ignite_now: "Ignite now",
       ignite_confirm: "Send an ignition request to {0} now? It starts a new 5-hour window when none is running, and leaves a running one as it is.",
@@ -618,6 +633,7 @@
       ev_ignite: "Ignited", ev_ignite_manual: "Manual ignition", ev_ignite_failed: "Ignition failed", ev_ignite_paused: "Ignition paused", ev_model_refused: "Model refused",
       ev_plan_change: "Plan changed", ev_notify: "Notified", ev_notify_failed: "Notification failed", ev_codex_reset: "Reset signal", ev_agy_reset: "Reset signal", ev_error: "Error",
       ev_ignited: "{0} · next reset {1}",
+      ev_agy_reset_trigger: "Global reset",
       ev_retry: "Retrying in {0}: {1}", ev_retry_cooldown: "Retrying when the cooldown ends, in {0}: {1}", ev_retry_slot: "Retrying at the next ignition time, {0}: {1}", ev_retry_unknown: "Retry time unknown: {1}",
       ev_seconds: "{0} s", ev_minutes: "{0} min",
       ev_paused: "Paused until {0}: {1}",
@@ -750,6 +766,7 @@
     if (status) {
       renderStatus();
       $("timezone-note").textContent = timezoneText();
+      renderIgnitionOff();
       renderIgnitionSlots();
       reportLanguage();
     }
@@ -1986,7 +2003,11 @@
     $("ignition-card").hidden = !ignition.enabled;
     if (!ignition.enabled) return;
     $("target-slots").textContent = ignitionSlotsText(ignition, status);
-    $("ignition-note").textContent = translate("ignition_note", ignition.grace_seconds);
+    var agy = status.config && status.config.providers && status.config.providers.antigravity;
+    var hasAgyTarget = (status.targets || []).some(function (t) { return String(t.key || "").indexOf("antigravity:") === 0; });
+    var agyResetOn = !!(ignition.agy_reset && agy && agy.monitor && agy.ignite && Array.isArray(agy.groups) && agy.groups.length && hasAgyTarget);
+    $("ignition-note").textContent = translate("ignition_note", ignition.grace_seconds) +
+      (agyResetOn ? translate("ignition_note_agy_reset") : "");
     if (!status.targets.length) {
       body.appendChild(el("tr", {}, [el("td", { colspan: "7", class: "empty", text: translate("no_targets") })]));
       return;
@@ -2643,13 +2664,26 @@
     }
     switch (ev.kind) {
       case "ignite": case "ignite_manual":
-        view.detail = p.reset ? translate("ev_ignited", p.model, time(p.reset)) : p.model || "";
+        var ignited = p.reset ? translate("ev_ignited", p.model, time(p.reset)) : p.model || "";
+        if (ev.kind === "ignite" && p.agy_reset === "1") {
+          view.detail = ignited ? translate("ev_agy_reset_trigger") + " · " + ignited : translate("ev_agy_reset_trigger");
+        } else {
+          view.detail = ignited;
+        }
         break;
       case "ignite_failed":
         // A manual ignition is not retried.
         if (p.manual === "1") {
           view.detail = error(p.summary, p.error);
           view.tip = p.error || view.detail;
+          break;
+        }
+        // A global-reset attempt is one-shot: no automatic retry, and not manual.
+        if (p.agy_reset === "1") {
+          var agyErr = error(p.summary, p.error);
+          var agyPrefix = p.model ? [translate("ev_agy_reset_trigger"), p.model] : [translate("ev_agy_reset_trigger")];
+          view.detail = agyPrefix.concat(agyErr ? [agyErr] : []).join(" · ");
+          view.tip = agyPrefix.concat((p.error || agyErr) ? [p.error || agyErr] : []).join(" · ");
           break;
         }
         // A retry after the tolerance of the slot waits for the next slot
@@ -2717,6 +2751,13 @@
         break;
       default:
         view.detail = ev.detail || ev.message || "";
+    }
+    // The pause carries the trigger even when it shares a credential row.
+    var pauseParams = ev.kind === "ignite_paused" ? p : paused && paused.params;
+    if (pauseParams && pauseParams.agy_reset === "1") {
+      var prefix = translate("ev_agy_reset_trigger") + " · " + (pauseParams.model ? pauseParams.model + " · " : "");
+      view.detail = prefix + view.detail;
+      view.tip = prefix + view.tip;
     }
     return view;
   }
@@ -5829,9 +5870,15 @@
     // plugin's value from the status, so the page assumes no default.
     effective.timezone = typeof rawConfig.timezone === "string" ? rawConfig.timezone : "";
     var ignition = rawConfig.ignition;
-    if (ignition && typeof ignition.enabled === "boolean") {
-      effective.ignition = effective.ignition || {};
-      effective.ignition.enabled = ignition.enabled;
+    if (ignition && typeof ignition === "object") {
+      if (typeof ignition.enabled === "boolean") {
+        effective.ignition = effective.ignition || {};
+        effective.ignition.enabled = ignition.enabled;
+      }
+      if (typeof ignition.agy_reset === "boolean") {
+        effective.ignition = effective.ignition || {};
+        effective.ignition.agy_reset = ignition.agy_reset;
+      }
     }
     return effective;
   }
@@ -6415,7 +6462,8 @@
       any = true;
     });
     if (any) fillSettings(keys);
-    if (keys.ignition) { renderIgnitionOff(); renderIgnitionSlots(); }
+    if (keys.ignition || keys.providers) renderIgnitionOff();
+    if (keys.ignition) renderIgnitionSlots();
   }
 
   function saveField(event) {
@@ -6486,7 +6534,10 @@
       setSaveState(host, "failed", translate("mcp_public_url_invalid"), input);
       return;
     }
-    if (input.name === "ignition.enabled") renderIgnitionOff();
+    if (input.name === "ignition.enabled" || input.name === "ignition.agy_reset" ||
+      input.name === "providers.antigravity.monitor" || input.name === "providers.antigravity.ignite" || (input.hasAttribute && input.hasAttribute("data-group"))) {
+      renderIgnitionOff();
+    }
     if (top === "notification_channels" && input.getAttribute("data-channel-field") === "enabled") {
       if (typeof renderNotificationChannels === "function") renderNotificationChannels();
       if (typeof renderNotifyOff === "function") renderNotifyOff();
@@ -6690,12 +6741,29 @@
   // ---- Ignition and MCP settings ----
 
   // With ignition off, its settings stay editable but are grayed out, with
-  // a note that they do not apply.
+  // a note that they do not apply. When global-reset ignition is on while
+  // ignition itself is on, warn if monitoring, ignition or all groups are off.
   function renderIgnitionOff() {
-    var input = $("settings").elements["ignition.enabled"];
+    var form = $("settings"), elements = form.elements;
+    var input = elements["ignition.enabled"];
     var off = !(input && input.checked);
     $("ignition-params").classList.toggle("off", off);
     $("ignition-off").hidden = !off;
+    var agyNote = $("ignition-agy-reset-off");
+    if (!agyNote) return;
+    var agyReset = elements["ignition.agy_reset"];
+    var reason = "";
+    if (!off && agyReset && agyReset.checked) {
+      var agyMonitor = elements["providers.antigravity.monitor"];
+      var agyIgnite = elements["providers.antigravity.ignite"];
+      var groupBox = form.querySelector ? form.querySelector("[data-groups='antigravity']") : null;
+      var groupChecks = groupBox ? Array.prototype.slice.call(groupBox.querySelectorAll("[data-group]")) : [];
+      if (agyMonitor && !agyMonitor.checked) reason = "ignition_agy_reset_need_monitor";
+      else if (agyIgnite && !agyIgnite.checked) reason = "ignition_agy_reset_need_provider";
+      else if (groupChecks.length && !groupChecks.some(function (box) { return box.checked; })) reason = "ignition_agy_reset_need_group";
+    }
+    agyNote.hidden = !reason;
+    agyNote.textContent = reason ? translate(reason) : "";
   }
 
   var MCP_LISTEN = "127.0.0.1:8318";

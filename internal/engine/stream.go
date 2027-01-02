@@ -199,7 +199,7 @@ func (e *Engine) executeStream(ctx context.Context, t target, req host.ModelRequ
 		}
 		if !ok {
 			reason = "withdrawn"
-			if !e.schedule(e.config()).InSlot(e.now()) {
+			if t.globalReset == nil && !e.schedule(e.config()).InSlot(e.now()) {
 				return resp, errSlotClosed
 			}
 			return resp, errIgnitionWithdrawn

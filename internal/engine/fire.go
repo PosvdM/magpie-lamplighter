@@ -159,6 +159,9 @@ type target struct {
 	// automatic marks the requests of an automatic ignition, which pass
 	// admit before they are sent.
 	automatic bool
+	// globalReset is set only for a one-shot Antigravity ignition following a
+	// completed global reset, which has its own admission outside slots.
+	globalReset *agyResetAttempt
 }
 
 // groupIgnitable reports whether ignition is enabled for the group: its
@@ -595,7 +598,8 @@ func (e *Engine) mayIgnite(t target) bool {
 // next request under the current settings. The caller holds mu. The
 // settings are read again for every request: a round runs for minutes with
 // candidate models and confirmations, and the user can turn ignition off
-// meanwhile. The target must still qualify: ignition.enabled, the
+// meanwhile. A global reset has its own admission (mayResetLocked).
+// A scheduled target must still qualify: ignition.enabled, the
 // tolerance of a slot (ignite.Schedule.InSlot: a request goes out from a
 // slot to 10 minutes after it, not before the slot nor after the
 // tolerance, however long the model list or a refused candidate took), a
@@ -605,6 +609,9 @@ func (e *Engine) mayIgnite(t target) bool {
 // one included (usedUpReset).
 func (e *Engine) mayIgniteLocked(t target) bool {
 	cfg := e.cfg
+	if t.globalReset != nil {
+		return e.mayResetLocked(t)
+	}
 	if !cfg.Ignition.Enabled || !e.schedule(cfg).InSlot(e.now()) {
 		return false
 	}
@@ -875,11 +882,21 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 			ignite.RecordCredentialFailure(ts, now, err, d.Summary)
 			e.dirty = true
 			wait := map[string]string{failure.ReasonAuth: "等待更新凭证", failure.ReasonSuspended: "账号已停用"}[d.Reason]
+			params := map[string]string{"error": err.Error(), "summary": d.Summary, "reason": d.Reason}
+			if t.globalReset != nil {
+				params["agy_reset"], params["model"] = "1", model
+			}
 			e.addEventDetail("error", "ignite_paused", t.group.Key, t.group.Label,
 				fmt.Sprintf("暂停，%s：%s", wait, d.Summary),
 				fmt.Sprintf("%s 点火失败，暂停，%s：%v", t.group.Label, wait, err),
-				map[string]string{"error": err.Error(), "summary": d.Summary, "reason": d.Reason})
+				params)
 			e.noteCredentialProblem(ctx, t.cred, t.group.Key, d, sourceIgnite, fingerprint)
+			return err
+		}
+		if t.globalReset != nil {
+			// This attempt has no retry. Leave the schedule's failure
+			// counts and holds alone; credential failures above still block it.
+			e.resetFailure(t, err, d.Summary)
 			return err
 		}
 		outcome := schedule.RecordFailure(ts, now, err)
@@ -950,6 +967,9 @@ func (e *Engine) finishIgnition(ctx context.Context, cfg config.Config, t target
 		kind = "ignite_manual"
 	}
 	params := map[string]string{"model": model}
+	if t.globalReset != nil {
+		params["agy_reset"] = "1"
+	}
 	if t.group.withheld || t.group.asked {
 		// No reading tells the reset of the window it started.
 		e.addEventDetail("info", kind, t.group.Key, t.group.Label, model,

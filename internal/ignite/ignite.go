@@ -370,21 +370,25 @@ func epoch(t time.Time) float64 {
 }
 
 // InSlot reports whether now lies within the tolerance of a slot: from the
-// slot to SlotTolerance after it, both included. An automatic ignition
-// sends a request only then, checked right before each request goes out
-// (the engine's admit), after the model list and a refused candidate too.
+// slot to SlotTolerance after it, both included.
 func (s Schedule) InSlot(now time.Time) bool {
+	return !s.CurrentSlot(now).IsZero()
+}
+
+// CurrentSlot returns the start of the slot containing now, or zero.
+// A one-shot ignition within the slot takes the scheduled one's place.
+func (s Schedule) CurrentSlot(now time.Time) time.Time {
 	local := now.In(s.Loc)
 	// A slot of the hours that started yesterday can fall today.
 	for offset := -1; offset <= 0; offset++ {
 		day := time.Date(local.Year(), local.Month(), local.Day()+offset, 12, 0, 0, 0, s.Loc)
 		for _, sl := range s.daySlots(day) {
 			if !now.Before(sl.at) && !now.After(sl.close) {
-				return true
+				return sl.at
 			}
 		}
 	}
-	return false
+	return time.Time{}
 }
 
 // HeldUntil returns the later end of the post-success hold and of the
