@@ -3128,12 +3128,17 @@ func resetFeeds(next time.Time) []*resetFeed {
 	}}
 }
 
-// nextFeed is when the first of the sites whose forwarding is on is read
-// next, zero when all are off.
+// Notification delivery and early ignition share the Agy Reset request,
+// but neither one's switch or delivery progress enables the other.
+func (f *resetFeed) enabled(cfg config.Config) bool {
+	return f.updates(cfg).Enabled || f.source.Kind == notify.KindAgyReset && agyResetEnabled(cfg)
+}
+
+// nextFeed is when the first enabled site is read next, zero for none.
 func nextFeed(cfg config.Config, feeds []*resetFeed) time.Time {
 	var next time.Time
 	for _, feed := range feeds {
-		if feed.updates(cfg).Enabled && (next.IsZero() || feed.next.Before(next)) {
+		if feed.enabled(cfg) && (next.IsZero() || feed.next.Before(next)) {
 			next = feed.next
 		}
 	}
@@ -3143,7 +3148,11 @@ func nextFeed(cfg config.Config, feeds []*resetFeed) time.Time {
 // pollResetFeeds reads the sites that are on and due at now, and forwards
 // their signals. The sites are read at the same time, so that the loop waits
 // for one request timeout at most when none of them answers.
-func (e *Engine) pollResetFeeds(ctx context.Context, cfg config.Config, feeds []*resetFeed, now time.Time) {
+func (e *Engine) pollResetFeeds(ctx context.Context, cfg config.Config, feeds []*resetFeed, now time.Time) []agyResetSignal {
+	if !agyResetEnabled(cfg) && e.state.AgyIgnition != nil {
+		e.state.AgyIgnition = nil // take a fresh baseline when enabled again
+		e.dirty = true
+	}
 	type reading struct {
 		feed    *resetFeed
 		records []notify.ResetRecord
@@ -3151,7 +3160,7 @@ func (e *Engine) pollResetFeeds(ctx context.Context, cfg config.Config, feeds []
 	}
 	var due []*reading
 	for _, feed := range feeds {
-		if feed.updates(cfg).Enabled && !now.Before(feed.next) {
+		if feed.enabled(cfg) && !now.Before(feed.next) {
 			due = append(due, &reading{feed: feed})
 		}
 	}
@@ -3166,14 +3175,25 @@ func (e *Engine) pollResetFeeds(ctx context.Context, cfg config.Config, feeds []
 					r.err = fmt.Errorf("panic: %v", p)
 				}
 			}()
-			r.records, r.err = notify.FetchResetRecords(ctx, r.feed.source, client, userAgent)
+			c := client
+			if r.feed.source.Kind == notify.KindAgyReset && agyResetEnabled(cfg) {
+				c = &http.Client{Timeout: cfg.RequestTimeout(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			}
+			r.records, r.err = notify.FetchResetRecords(ctx, r.feed.source, c, userAgent)
 		}()
 	}
 	wg.Wait()
+	var resets []agyResetSignal
 	for _, r := range due {
-		e.forwardResetRecords(ctx, cfg, r.feed, r.records, r.err)
+		if r.err == nil && r.feed.source.Kind == notify.KindAgyReset && agyResetEnabled(cfg) {
+			resets = e.newAgyResets(r.records, e.now())
+		}
+		if r.err != nil || r.feed.updates(cfg).Enabled {
+			e.forwardResetRecords(ctx, cfg, r.feed, r.records, r.err)
+		}
 		r.feed.next = alignedAfter(e.now(), time.Duration(r.feed.updates(cfg).PollSeconds)*time.Second)
 	}
+	return resets
 }
 
 // forwardResetRecords sends the news among the records read from feed, or

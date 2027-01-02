@@ -92,7 +92,7 @@ func (h *Host) AgyLimitNotices(accounts []host.Account, now time.Time) (map[stri
 	if len(owners) == 0 || strings.TrimSpace(h.ConfigDir) == "" {
 		return nil, nil
 	}
-	raw, err := readLimitNotices(filepath.Join(h.ConfigDir, limitNoticesFile))
+	raw, err := readEntries(filepath.Join(h.ConfigDir, limitNoticesFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -118,16 +118,17 @@ func (h *Host) AgyLimitNotices(accounts []host.Account, now time.Time) (map[stri
 	return out, nil
 }
 
-// readLimitNotices reads the entries of the file at path by their keys,
-// each still undecoded. A file that is not regular or is larger than
-// maxLimitNotices is not read.
-func readLimitNotices(path string) (map[string]json.RawMessage, error) {
+// readEntries reads the entries of the file at path, limit-notices.json or
+// rests.json, by their keys, each still undecoded. Only regular
+// files up to maxLimitNotices are read.
+func readEntries(path string) (map[string]json.RawMessage, error) {
+	name := filepath.Base(path)
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: %w: not a regular file", limitNoticesFile, host.ErrFormat)
+		return nil, fmt.Errorf("%s: %w: not a regular file", name, host.ErrFormat)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -139,11 +140,11 @@ func readLimitNotices(path string) (map[string]json.RawMessage, error) {
 		return nil, err
 	}
 	if len(b) > maxLimitNotices {
-		return nil, fmt.Errorf("%s: %w: larger than %d bytes", limitNoticesFile, host.ErrFormat, maxLimitNotices)
+		return nil, fmt.Errorf("%s: %w: larger than %d bytes", name, host.ErrFormat, maxLimitNotices)
 	}
 	var entries map[string]json.RawMessage
 	if json.Unmarshal([]byte(strings.TrimPrefix(string(b), "\ufeff")), &entries) != nil {
-		return nil, fmt.Errorf("%s: %w: not an object", limitNoticesFile, host.ErrFormat)
+		return nil, fmt.Errorf("%s: %w: not an object", name, host.ErrFormat)
 	}
 	return entries, nil
 }

@@ -38,9 +38,12 @@ type Provider struct {
 	Models  map[string]string `yaml:"models,omitempty" json:"models,omitempty"`
 }
 
-// Ignition holds the daily ignition window and failure protection settings.
+// Ignition holds the daily ignition window, failure protection and global-reset settings.
 type Ignition struct {
-	Enabled                  bool `yaml:"enabled" json:"enabled"`
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// AgyReset triggers a one-shot ignition on new Antigravity global resets
+	// announced by Agy Reset for selected groups paused due to exhausted quota.
+	AgyReset                 bool `yaml:"agy_reset" json:"agy_reset"`
 	StartHour                int  `yaml:"start_hour" json:"start_hour"`
 	EndHour                  int  `yaml:"end_hour" json:"end_hour"`
 	GraceSeconds             int  `yaml:"grace_seconds" json:"grace_seconds"`
@@ -304,6 +307,7 @@ func Default() Config {
 		// installation leaves it off until the user turns it on.
 		Ignition: Ignition{
 			Enabled:                  false,
+			AgyReset:                 false,
 			StartHour:                7,
 			EndHour:                  22,
 			GraceSeconds:             3,

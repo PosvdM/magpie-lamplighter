@@ -7061,3 +7061,246 @@ test("notification channel labels use actual threshold settings and reflect acti
   assert.equal(labelCells.low.textContent, "Low");
   assert.equal(labelCells.critical.textContent, "Critical");
 });
+
+test("ignition.agy_reset option sits in the ignition section with zh/en copy and clarifies forwarding independence", () => {
+  const html = pageHtml();
+  const ignition = html.slice(html.indexOf('id="ignition-params"'), html.indexOf('data-i18n="notify_channels"'));
+  assert.match(ignition, /<tbody id="ignition-rows"><\/tbody>[^]*name="ignition\.agy_reset" type="checkbox"[^]*id="ignition-agy-reset-off"[^]*data-i18n="ignition_agy_reset_hint"[^]*<details class="advanced">/);
+  const agyFieldset = html.slice(html.indexOf("<legend><span>Agy Reset</span></legend>"), html.indexOf('data-i18n="chart_prefs"'));
+  assert.match(agyFieldset, /data-i18n="agy_reset_updates_hint"/);
+  const ctx = context([]);
+  vm.runInContext(pageVar("I18N"), ctx);
+  for (const language of ["zh", "en"]) {
+    for (const key of [
+      "ignition_agy_reset", "ignition_agy_reset_hint",
+      "ignition_agy_reset_need_monitor", "ignition_agy_reset_need_provider", "ignition_agy_reset_need_group",
+      "agy_reset_updates_hint", "ignition_note_agy_reset", "ev_agy_reset_trigger",
+    ]) {
+      assert.ok(vm.runInContext("I18N." + language + "." + key, ctx), language + " " + key);
+    }
+  }
+});
+
+test("ignition.agy_reset overlays saved config, patches cleanly and warns when prerequisites are off", () => {
+  const effective = (raw, statusAgyReset) => {
+    const { ctx } = timezoneContext(raw, { ignition: { enabled: true, agy_reset: statusAgyReset, start_hour: 7 } });
+    return plain(ctx.effectiveConfig().ignition);
+  };
+  assert.deepEqual(effective({ ignition: { agy_reset: true } }, false), { enabled: true, agy_reset: true, start_hour: 7 });
+  assert.deepEqual(effective({ ignition: { agy_reset: false } }, true), { enabled: true, agy_reset: false, start_hour: 7 });
+  assert.equal(effective({}, true).agy_reset, true);
+  assert.equal(effective({ ignition: {} }, false).agy_reset, false);
+
+  // buildPatch("ignition") includes ignition.agy_reset while preserving sibling keys.
+  const makeInput = (name, type, extra = {}) => Object.assign(saveNode("INPUT", { name, type }), {
+    name, type, value: "", checked: false, checkValidity: () => true,
+  }, extra);
+  const enabledBox = makeInput("ignition.enabled", "checkbox", { checked: true });
+  const agyResetBox = makeInput("ignition.agy_reset", "checkbox", { checked: true });
+  const startInput = makeInput("ignition.start_hour", "number", { value: "8" });
+  const agyIgniteBox = makeInput("providers.antigravity.ignite", "checkbox", { checked: false });
+  const geminiGroup = makeInput("", "checkbox", { checked: true });
+  geminiGroup.attrs["data-group"] = "Gemini";
+  const claudeGroup = makeInput("", "checkbox", { checked: false });
+  claudeGroup.attrs["data-group"] = "Claude / GPT";
+  const elements = [enabledBox, agyResetBox, startInput, agyIgniteBox];
+  elements["ignition.enabled"] = enabledBox;
+  elements["ignition.agy_reset"] = agyResetBox;
+  elements["ignition.start_hour"] = startInput;
+  elements["providers.antigravity.ignite"] = agyIgniteBox;
+  elements["providers.antigravity.monitor"] = { checked: true };
+  const form = {
+    elements,
+    querySelector: (sel) => sel === "[data-groups='antigravity']" ? { querySelectorAll: () => [geminiGroup, claudeGroup] } : null,
+  };
+  const paramsClasses = new Set();
+  const params = Object.assign(saveNode("DIV"), {
+    classList: {
+      toggle: (name, on) => { if (on) paramsClasses.add(name); else paramsClasses.delete(name); },
+      contains: (name) => paramsClasses.has(name),
+    },
+  });
+  const ignitionOff = saveNode("P");
+  const agyOff = saveNode("P");
+  const ctx = context(["topKey", "inputTop", "getPath", "setPath", "captureIntent", "buildPatch", "renderIgnitionOff", "translate"], {
+    lang: "zh",
+    rawConfig: { ignition: { enabled: true, start_hour: 7, end_hour: 22 } },
+    status: { config: { ignition: { enabled: true, agy_reset: false, start_hour: 7, end_hour: 22 } } },
+    $: (id) => ({ settings: form, "ignition-params": params, "ignition-off": ignitionOff, "ignition-agy-reset-off": agyOff })[id] || null,
+  });
+  vm.runInContext(pageVar("I18N"), ctx);
+  const intent = ctx.captureIntent(["ignition"], agyResetBox);
+  assert.deepEqual(plain(ctx.buildPatch("ignition", intent)), {
+    ignition: { enabled: true, agy_reset: true, start_hour: 8, end_hour: 22 },
+  });
+
+  // Master on + agy_reset on + Antigravity ignite off -> provider warning.
+  ctx.renderIgnitionOff();
+  assert.equal(ignitionOff.hidden, true);
+  assert.equal(agyOff.hidden, false);
+  assert.equal(agyOff.textContent, vm.runInContext("I18N.zh.ignition_agy_reset_need_provider", ctx));
+
+  // Turn Antigravity ignite on, uncheck all groups -> group warning (and in English).
+  agyIgniteBox.checked = true;
+  geminiGroup.checked = false;
+  ctx.lang = "en";
+  ctx.renderIgnitionOff();
+  assert.equal(agyOff.hidden, false);
+  assert.equal(agyOff.textContent, vm.runInContext("I18N.en.ignition_agy_reset_need_group", ctx));
+
+  // Check one group -> warning clears.
+  claudeGroup.checked = true;
+  ctx.renderIgnitionOff();
+  assert.equal(agyOff.hidden, true);
+  assert.equal(agyOff.textContent, "");
+
+  elements["providers.antigravity.monitor"].checked = false;
+  ctx.renderIgnitionOff();
+  assert.equal(agyOff.hidden, false);
+  assert.equal(agyOff.textContent, vm.runInContext("I18N.en.ignition_agy_reset_need_monitor", ctx));
+
+  // Master ignition off -> master off-note shows and agy_reset sub-warning hides.
+  enabledBox.checked = false;
+  agyIgniteBox.checked = false;
+  ctx.renderIgnitionOff();
+  assert.equal(ignitionOff.hidden, false);
+  assert.equal(params.classList.contains("off"), true);
+  assert.equal(agyOff.hidden, true);
+});
+
+test("ignition rules mention Antigravity global-reset ignition only when Antigravity targets are active", () => {
+  const rows = saveNode("TBODY"), card = saveNode("SECTION"), note = saveNode("P"), slots = saveNode("P");
+  const element = (tag, attrs = {}, children = []) => {
+    const node = saveNode(tag.toUpperCase(), attrs);
+    if (attrs.text) node.textContent = attrs.text;
+    children.filter(Boolean).forEach((child) => node.appendChild(child));
+    return node;
+  };
+  const ctx = context(["targetStatus", "renderTargets", "ignitionSlots", "ignitionSlotsText", "targetTime", "translate"], {
+    actions: {}, lang: "zh",
+    status: {
+      config: {
+        ignition: { enabled: true, agy_reset: false, start_hour: 7, end_hour: 22, grace_seconds: 3 },
+        providers: { antigravity: { ignite: false, groups: ["Gemini"] } },
+      },
+      targets: [{ key: "codex:1:gpt", label: "GPT", consecutive_failures: 0 }],
+    },
+    $: (id) => ({ targets: rows, "ignition-card": card, "ignition-note": note, "target-slots": slots })[id],
+    clear: (node) => { node.textContent = ""; }, el: element, pad: String,
+    shifted: (d) => d, zoneSet: () => true, groupTitle: (key, label) => label, parseTime: () => null, badge: (kind, text) => element("span", { class: kind, text }),
+    maskedNodes: (text) => [element("span", { text })], fmtDateTime: String, fmtDateTimeDay: String,
+  });
+  vm.runInContext(pageVar("I18N"), ctx);
+  ctx.renderTargets();
+  assert.doesNotMatch(note.textContent, /Agy Reset/);
+  // Option on, but Antigravity ignition is still off -> must not claim it is active.
+  ctx.status.config.ignition.agy_reset = true;
+  ctx.renderTargets();
+  assert.doesNotMatch(note.textContent, /Agy Reset/);
+  // Antigravity ignition on, but no selected groups -> must not claim it is active.
+  ctx.status.config.providers.antigravity = { ignite: true, groups: [] };
+  ctx.renderTargets();
+  assert.doesNotMatch(note.textContent, /Agy Reset/);
+  // Antigravity ignition and group on, but no Antigravity target exists -> still not active.
+  ctx.status.config.providers.antigravity = { monitor: true, ignite: true, groups: ["Gemini"] };
+  ctx.renderTargets();
+  assert.doesNotMatch(note.textContent, /Agy Reset/);
+  // With an Antigravity target present -> shown in zh and en.
+  ctx.status.targets.push({ key: "antigravity:2:gemini", label: "Gemini", consecutive_failures: 0 });
+  ctx.renderTargets();
+  assert.match(note.textContent, /Agy Reset/);
+  ctx.lang = "en";
+  ctx.renderTargets();
+  assert.match(note.textContent, /Agy Reset/);
+  ctx.status.config.providers.antigravity.monitor = false;
+  ctx.renderTargets();
+  assert.doesNotMatch(note.textContent, /Agy Reset/);
+});
+
+test("agy_reset ignite and ignite_failed events show global-reset trigger without retry, manual badge or broken masking", () => {
+  const plainText = (list) => list.filter((n) => n.class !== "account-sensitive").map((n) => n.text || "").join("");
+  const maskedText = (list) => list.filter((n) => n.class === "account-sensitive").map((n) => n.text || "").join("");
+  const ctx = eventContext();
+  ctx.translate = (key, ...args) => {
+    const table = ctx.lang === "en" ? vm.runInContext("I18N.en", ctx) : vm.runInContext("I18N.zh", ctx);
+    let text = table[key] !== undefined ? table[key] : key;
+    args.forEach((v, i) => { text = text.split("{" + i + "}").join(String(v)); });
+    return text;
+  };
+  vm.runInContext(pageVar("I18N"), ctx);
+
+  // Success event with params.agy_reset="1" and model (zh & en).
+  ctx.lang = "zh";
+  const okEv = event("ignite", 0, { group: "antigravity:1:gemini", label: "Antigravity · Gemini", params: { agy_reset: "1", model: "gemini-2.5-flash" } });
+  let view = ctx.eventView(okEv);
+  assert.equal(view.badge, "点火成功");
+  assert.equal(view.style, "success");
+  assert.equal(view.detail, "全局重置触发 · gemini-2.5-flash");
+  assert.equal(view.whole, false);
+  ctx.lang = "en";
+  view = ctx.eventView(okEv);
+  assert.equal(view.badge, "Ignited");
+  assert.equal(view.detail, "Global reset · gemini-2.5-flash");
+  // Success with reset timestamp and without model.
+  assert.equal(ctx.eventView(event("ignite", 0, { label: "Gemini", params: { agy_reset: "1", model: "gemini-2.5-flash", reset: "2026-11-17T09:00:00Z" } })).detail,
+    "Global reset · gemini-2.5-flash · next reset 11-17T09:00");
+  assert.equal(ctx.eventView(event("ignite", 0, { label: "Gemini", params: { agy_reset: "1" } })).detail, "Global reset");
+
+  // Failure event with params.agy_reset="1": no automatic retry, not manual, masks error/summary.
+  ctx.lang = "zh";
+  const rawErr = '{"error":{"code":429,"message":"quota exhausted for alice@example.com"}}';
+  const failEv = event("ignite_failed", 0, {
+    group: "antigravity:1:gemini",
+    label: "alice@example.com · Gemini",
+    params: { agy_reset: "1", model: "gemini-2.5-flash", error: rawErr, summary: "额度已耗尽（alice@example.com）" },
+  });
+  view = ctx.eventView(failEv);
+  assert.equal(view.badge, "点火失败");
+  assert.equal(view.style, "warning");
+  assert.equal(view.whole, false);
+  assert.equal(view.detail, "全局重置触发 · gemini-2.5-flash · 额度已耗尽（alice@example.com）");
+  assert.equal(view.tip, "全局重置触发 · gemini-2.5-flash · " + rawErr);
+  assert.doesNotMatch(view.detail, /重试|手动/);
+  const nodes = ctx.eventMasked(failEv, view);
+  assert.equal(plainText(nodes.detail), "全局重置触发 · gemini-2.5-flash · ");
+  assert.equal(maskedText(nodes.detail), "额度已耗尽（alice@example.com）");
+  assert.equal(plainText(nodes.label), "");
+  assert.equal(maskedText(nodes.label), "alice@example.com · Gemini");
+
+  // Failure without summary falls back to errorSummary(error) and stays masked.
+  const noSummaryEv = event("ignite_failed", 0, {
+    label: "Gemini",
+    params: { agy_reset: "1", model: "gemini-2.5-flash", error: '{"error":{"code":401,"message":"token expired","status":"UNAUTHENTICATED"}}' },
+  });
+  view = ctx.eventView(noSummaryEv);
+  assert.equal(view.detail, "全局重置触发 · gemini-2.5-flash · HTTP 401 · UNAUTHENTICATED · token expired");
+  assert.equal(plainText(ctx.eventMasked(noSummaryEv, view).detail), "全局重置触发 · gemini-2.5-flash · ");
+
+  const paused = event("ignite_paused", 0, { label: "Gemini", params: {
+    agy_reset: "1", model: "agy-cli/gemini-4-neon", reason: "auth", summary: "身份不符", error: "无法确认账号身份",
+  } });
+  view = ctx.eventView(paused);
+  assert.equal(view.detail, "全局重置触发 · agy-cli/gemini-4-neon · 暂停，等待更新凭证：身份不符");
+  assert.equal(view.tip, "全局重置触发 · agy-cli/gemini-4-neon · 暂停，等待更新凭证：无法确认账号身份");
+  assert.equal(maskedText(ctx.eventMasked(paused, view).detail), "身份不符");
+
+  // The event list normally joins the pause to its credential problem.
+  const invalid = event("credential_invalid", 0, { label: "Gemini", params: {
+    source: "ignite", reason: "auth", summary: "身份不符",
+  } });
+  const { rows } = ctx.eventRows([invalid, paused], false);
+  assert.equal(rows.length, 1);
+  view = ctx.eventView(rows[0].event, rows[0].notifyKind, rows[0].paused);
+  assert.equal(view.detail, "全局重置触发 · agy-cli/gemini-4-neon · 身份不符 · 点火已暂停");
+  assert.equal(view.tip, "全局重置触发 · agy-cli/gemini-4-neon · 身份不符\n无法确认账号身份");
+  assert.equal(maskedText(ctx.eventMasked(invalid, view).detail), "身份不符");
+  ctx.lang = "en";
+  assert.match(ctx.eventView(invalid, undefined, rows[0].paused).detail, /^Global reset · agy-cli\/gemini-4-neon · /);
+  ctx.lang = "zh";
+
+  // Ordinary ignite, manual ignite, ordinary retry ignite_failed and manual ignite_failed are unaffected.
+  assert.equal(ctx.eventView(event("ignite", 0, { label: "GPT", params: { model: "gpt-5" } })).detail, "gpt-5");
+  assert.equal(ctx.eventView(event("ignite_manual", 0, { label: "GPT", params: { model: "gpt-5" } })).badge, "手动点火");
+  assert.match(ctx.eventView(event("ignite_failed", 0, { label: "GPT", params: { retry_seconds: "300", error: "x" } })).detail, /后重试/);
+  assert.equal(ctx.eventView(event("ignite_failed", 0, { label: "GPT", params: { manual: "1", error: "x", summary: "凭证已失效" } })).detail, "凭证已失效");
+});

@@ -261,6 +261,14 @@ type ResetFeedState struct {
 	LastCheckEpoch int64               `json:"last_check_epoch,omitempty"`
 }
 
+// AgyIgnitionState records completed global resets before any request to
+// lift a rest. After is the initial baseline or the last eviction time;
+// Seen also covers corrections to a signal that change its time.
+type AgyIgnitionState struct {
+	After time.Time `json:"after"`
+	Seen  []string  `json:"seen,omitempty"`
+}
+
 // State is the content of state.json.
 type State struct {
 	// AbsentSince 记录自哪次成功列出账号起不再包含该 pin（Unix 秒）。
@@ -272,8 +280,9 @@ type State struct {
 	// the total of that window over several accounts.
 	Totals map[string]*TotalState `json:"totals,omitempty"`
 	// CodexReset is of Did Codex Reset, AgyReset of Agy Reset.
-	CodexReset *ResetFeedState `json:"codex_reset_updates,omitempty"`
-	AgyReset   *ResetFeedState `json:"agy_reset_updates,omitempty"`
+	CodexReset  *ResetFeedState   `json:"codex_reset_updates,omitempty"`
+	AgyReset    *ResetFeedState   `json:"agy_reset_updates,omitempty"`
+	AgyIgnition *AgyIgnitionState `json:"agy_reset_ignition,omitempty"`
 	// Language is the notification language, the page language last
 	// reported by the management page.
 	Language string `json:"language,omitempty"`

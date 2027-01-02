@@ -1,6 +1,7 @@
 package magpie
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -144,10 +145,22 @@ func (h *Host) newGatewayRequest(ctx context.Context, method, path string, body 
 // shape wraps host.ErrFormat. A request that fails without an answer, or
 // whose answer cannot be read, names no URL (failedRequest).
 func (h *Host) gatewayJSON(ctx context.Context, method, path string, out any) error {
+	return h.gatewaySend(ctx, method, path, nil, out)
+}
+
+// gatewaySend is gatewayJSON with the JSON in as the body, nil for none.
+func (h *Host) gatewaySend(ctx context.Context, method, path string, in []byte, out any) error {
 	route := method + " " + routeOf(path)
-	req, err := h.newGatewayRequest(ctx, method, path, nil)
+	var content io.Reader
+	if in != nil {
+		content = bytes.NewReader(in)
+	}
+	req, err := h.newGatewayRequest(ctx, method, path, content)
 	if err != nil {
 		return fmt.Errorf("%s: %w", route, err)
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := gatewayClient.Do(req)

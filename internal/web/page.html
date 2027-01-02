@@ -214,6 +214,13 @@
               <tbody id="ignition-rows"></tbody>
             </table>
           </div>
+          <div class="field ignition-agy-reset">
+            <div class="checks">
+              <label class="inline"><input name="ignition.agy_reset" type="checkbox"><span data-i18n="ignition_agy_reset">Antigravity 全局重置后立即点火</span></label>
+            </div>
+            <p class="off-note" id="ignition-agy-reset-off" hidden></p>
+            <p class="hint" data-i18n="ignition_agy_reset_hint">Agy Reset 公布全局重置后，解除已选组内符合条件的旧额度暂停，每个模型点火一次。指定了点火模型时只处理该模型。可能在时刻表外消耗额度，无需转发通知。</p>
+          </div>
           <details class="advanced">
             <summary data-i18n="ignition_advanced">高级：重置后延迟、失败重试间隔和临时错误上限</summary>
             <div class="grid-3">
@@ -407,6 +414,7 @@
             <label class="inline"><input name="agy_reset_updates.enabled" type="checkbox"><span data-i18n="agy_reset_enabled">转发 Agy Reset 发布的 Antigravity 重置信号</span></label>
             <label class="inline"><input name="agy_reset_updates.notify_current_pending" type="checkbox"><span data-i18n="reset_pending">首次开启时推送当前待生效的排期</span></label>
           </div>
+          <p class="hint" data-i18n="agy_reset_updates_hint">只控制通知转发，不影响自动点火中的全局重置点火。</p>
         </fieldset>
         <fieldset>
           <legend><span data-i18n="chart_prefs">额度图表</span></legend>

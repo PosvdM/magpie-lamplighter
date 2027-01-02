@@ -270,6 +270,23 @@ type LimitNoticeReader interface {
 	AgyLimitNotices(accounts []Account, now time.Time) (map[string][]LimitNotice, error)
 }
 
+// AgyRestLifter is implemented by a Host that can have Magpie ask an
+// agy-cli account for one model again before the time its quota refusal
+// named, as after a global quota reset.
+type AgyRestLifter interface {
+	// LiftAgyRest lifts the rest of account for model, an id without a
+	// provider prefix, when it is for a quota used up and the vendor
+	// refused it earlier than before, the time of the reset. It checks the
+	// refusal and the rest again itself, and never lifts a rest of the
+	// whole account or one of another kind.
+	//
+	// Only true says the rest was lifted. false without an error means
+	// there was nothing it may lift. After an error the rest may have been
+	// lifted all the same, when only the answer was lost. The error names
+	// neither the account nor what Magpie or the vendor said.
+	LiftAgyRest(ctx context.Context, account Account, model string, before time.Time) (bool, error)
+}
+
 // KeptRefresher is implemented by a Host whose RefreshQuota answers the
 // account's quota card: RefreshKept is RefreshQuota that also returns
 // that card as a KeptQuota, so that the caller need not read KeptQuotas

@@ -14,6 +14,8 @@
 //     Magpie may run Claude Code's /usage, defer the read, or fail to read
 //     the account.
 //   - AgyLimitNotices: limit-notices.json in the configuration directory.
+//   - LiftAgyRest: limit-notices.json and rests.json there, the account
+//     list, GET /v1/magpie/told, and POST /v1/magpie/unrest for one model.
 //   - Models: GET /v1/models on the gateway.
 //   - OpenModelStream and the rest: POST to the gateway with
 //     X-Magpie-Account set to the account pin.
@@ -74,6 +76,7 @@ var (
 	_ host.IdentityChecker   = (*Host)(nil)
 	_ host.KeptRefresher     = (*Host)(nil)
 	_ host.LimitNoticeReader = (*Host)(nil)
+	_ host.AgyRestLifter     = (*Host)(nil)
 )
 
 // Log writes one line: the level and the message, without emails,
