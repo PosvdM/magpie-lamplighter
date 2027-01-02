@@ -125,6 +125,35 @@ func TestFlowOfMixedPlans(t *testing.T) {
 	r.wantEstimates(map[string]string{"account ***aa five-hour": steps + `,"other_windows":[{"window":"7d","remaining_percent":20}]}`})
 }
 
+// The same holds for every type: the webhook of totals never reads the name of
+// the account or its week, and Bark always does.
+func TestFlowOfMixedPlansByType(t *testing.T) {
+	settings := strings.NewReplacer(`"types":["exhausted"]`, `"types":["critical","recovery","reminder"]`,
+		`"timezone"`, `"recovery_notify":{"five_hour":"all"},"reset_reminder":{"five_hour":"all","seven_day":"off"},"timezone"`).Replace(flowScopes)
+	r := newFlowRig(t, settings, "aa", "cc")
+	a := r.accounts[0]
+	a.week, r.accounts[1].week, r.accounts[1].noFive = 20, 100, true
+	r.expect(0, 0)
+	check := func(d time.Duration, want, title string) {
+		t.Helper()
+		account, total := pushTo(t, r.expect(d, 2, want))
+		if !strings.Contains(account, "Claude#aa") || !strings.Contains(account, "7d：20%") {
+			t.Errorf("account %q", account)
+		}
+		if !strings.HasPrefix(total, "hook Claude 合计/"+title) || strings.Contains(total, "aa") || strings.Contains(total, "7d") {
+			t.Errorf("total %q", total)
+		}
+	}
+	a.five = 5
+	check(pollGap, "critical total five-hour 5", "🔴 Claude 合计 · 5h 5% | ")
+	check(a.reset.Add(-20*time.Minute).Sub(r.c.t), "reminder total five-hour 5", "⏰ Claude 合计 · 5h 重置提醒/")
+	d := a.reset.Add(time.Minute).Sub(r.c.t)
+	a.five, a.reset = 100, a.reset.Add(5*time.Hour)
+	check(d, "recovery total five-hour 100", "✅ Claude 合计 · 5h 已恢复/")
+	r.start(settings)
+	r.expect(pollGap, 0)
+}
+
 // Of a single account, both windows are those of the total.
 func TestFlowOfOneAccountWithBothWindows(t *testing.T) {
 	r := newFlowRig(t, flowScopes, "aa")

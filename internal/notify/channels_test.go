@@ -215,6 +215,154 @@ func TestSingleAccountServesBothScopes(t *testing.T) {
 	}
 }
 
+// singleRig feeds an account whose 5-hour window no other account has, and
+// whose week others share unless both is set, to a Bark of totals, a webhook
+// of accounts and one of both scopes, and an inbox of totals.
+type singleRig struct {
+	t                  *testing.T
+	a                  *Alerts
+	st                 *store.State
+	total, account, or *fakeSender
+	in                 *inbox
+	both               bool
+}
+
+func newSingleRig(t *testing.T, both bool) *singleRig {
+	r := &singleRig{t: t, st: store.NewState(), total: &fakeSender{}, account: &fakeSender{}, or: &fakeSender{}, in: &inbox{}, both: both}
+	const types = "notice low critical exhausted recovery reminder"
+	cfg := config.Default()
+	cfg.Timezone = "UTC"
+	cfg.RecoveryNotify.FiveHour, cfg.ResetReminder.FiveHour = config.RecoveryAll, config.ReminderAll
+	cfg.RecoveryNotify.SevenDay, cfg.ResetReminder.SevenDay = config.RecoveryAll, config.ReminderAll
+	r.a = alerts(cfg, &Fanout{Channels: []Channel{
+		{Name: "Bark", Sender: r.total, Filter: filter("total", types)},
+		{Name: "Webhook", Sender: r.account, Filter: filter("account", types)},
+		{Name: "Or", Sender: r.or, Filter: filter("account total", types)},
+	}, Inbox: r.in.with(filter("total", types))})
+	return r
+}
+
+// read processes a reading, after a restart, and returns what the channels
+// of totals, of accounts and of both got of it.
+func (r *singleRig) read(five, week float64, reset, now time.Time) (total, account, or []Message) {
+	r.t.Helper()
+	r.total.sent, r.account.sent, r.or.sent = nil, nil, nil
+	g := namedGroup(five, week, now)
+	g.Single = map[string]bool{quota.WindowFiveHour: true, quota.WindowSevenDay: r.both}
+	for i := range g.Windows {
+		g.Windows[i].Reset = reset
+		if quota.IsSevenDay(g.Windows[i]) {
+			g.Windows[i].Reset = reset.Add(87 * time.Hour)
+		}
+	}
+	r.st = reload(r.t, r.st)
+	r.a.ProcessGroup(context.Background(), r.st, g, now)
+	return r.total.sent, r.account.sent, r.or.sent
+}
+
+// Whatever the type, a channel of totals reads the alert of a window only one
+// account has under the name of the total, and of the other windows only the
+// ones that account has alone. The other channels read the account as ever.
+func TestTotalChannelReadsNoAccount(t *testing.T) {
+	first, next := batchStart.Add(3*time.Hour), batchStart.Add(8*time.Hour)
+	for _, both := range []bool{false, true} {
+		r := newSingleRig(t, both)
+		r.read(80, 73, first, batchStart)
+		for i, step := range []struct {
+			kind, title string // of the total
+			five        float64
+			reset, now  time.Time
+		}{
+			{"low", "🟠 GPT 合计 · 5h 15% | 03h", 15, first, batchStart.Add(time.Minute)},
+			{"critical", "🔴 GPT 合计 · 5h 5% | 03h", 5, first, batchStart.Add(2 * time.Minute)},
+			{"exhausted", "🔴 GPT 合计 · 5h 0% | 03h", 0, first, batchStart.Add(3 * time.Minute)},
+			{"reminder", "⏰ GPT 合计 · 5h 重置提醒", 0, first, first.Add(-30 * time.Minute)},
+			{"recovery", "✅ GPT 合计 · 5h 已恢复", 100, next, first.Add(time.Minute)},
+		} {
+			total, account, or := r.read(step.five, 73, step.reset, step.now)
+			if len(total) != 1 || len(account) != 1 || len(or) != 1 || len(r.in.items) != i+1 {
+				t.Fatalf("%s: total %d, account %d, both %d, inbox %s", step.kind, len(total), len(account), len(or), r.in.types())
+			}
+			if m := total[0]; m.Title != step.title || m.Label != "GPT 合计" || strings.Contains(m.Title+m.Body, "#eg") || strings.Contains(m.Body, "7d：73%") != both || !strings.Contains(m.Body, "5h：") {
+				t.Errorf("%s: total %q %q %q", step.kind, m.Title, m.Label, m.Body)
+			}
+			for _, m := range []Message{account[0], or[0]} {
+				if want := strings.Replace(step.title, "GPT 合计", "GPT#eg", 1); m.Title != want || m.Label != "GPT#eg" || !strings.Contains(m.Body, "7d：73%") {
+					t.Errorf("%s: account %q %q %q", step.kind, m.Title, m.Label, m.Body)
+				}
+			}
+			if item := r.in.items[i]; item.Type != step.kind || item.Scope != "total" || item.Account != "" {
+				t.Errorf("%s: item %+v", step.kind, item)
+			}
+		}
+		if total, account, or := r.read(100, 73, next, first.Add(2*time.Minute)); len(total)+len(account)+len(or) != 0 || len(r.in.items) != 5 {
+			t.Errorf("repeated: %d, inbox %s", len(total)+len(account)+len(or), r.in.types())
+		}
+	}
+}
+
+// Both windows change in one reading, and only the 5-hour one is the total
+// too. Neither the first try nor a retry after a restart, with the other part
+// done or not, tells the channel of totals more than that.
+func TestRetryToTotalChannelReadsNoAccount(t *testing.T) {
+	first := batchStart.Add(3 * time.Hour)
+	for _, tc := range []struct {
+		kind                    string
+		fromFive, fromWeek      float64
+		five, week              float64
+		accountFails, inboxFail bool
+	}{
+		{"low", 80, 80, 15, 15, true, false},
+		{"low", 80, 80, 15, 15, false, false},
+		{"low", 80, 80, 15, 15, true, true},
+		{"exhausted", 80, 80, 0, 0, true, false},
+		{"exhausted", 80, 80, 0, 0, false, true},
+		{"recovery", 0, 0, 60, 60, true, false},
+		{"recovery", 0, 0, 60, 60, false, true},
+	} {
+		r := newSingleRig(t, false)
+		var tried []Message
+		r.a.Sender.(*Fanout).Channels[0].Sender = senderFunc(func(m Message) error {
+			tried = append(tried, m)
+			if r.total.fail {
+				return errors.New("down")
+			}
+			return nil
+		})
+		r.read(tc.fromFive, tc.fromWeek, first, batchStart)
+		r.total.fail, r.account.fail, r.or.fail = true, tc.accountFails, true
+		if tc.inboxFail {
+			r.in.err = errors.New("disk full")
+		}
+		reset := first
+		if tc.kind == "recovery" {
+			reset = first.Add(5 * time.Hour)
+		}
+		r.read(tc.five, tc.week, reset, batchStart.Add(time.Minute))
+		r.total.fail, r.account.fail, r.or.fail, r.in.err = false, false, false, nil
+		r.read(tc.five, tc.week, reset, batchStart.Add(2*time.Minute))
+		r.read(tc.five, tc.week, reset, batchStart.Add(3*time.Minute))
+		// A push to one channel stands for all: the account's own ends it.
+		want := 2
+		if !tc.accountFails {
+			want = 1
+		}
+		if len(tried) != want || r.in.types() != "total:five-hour:"+tc.kind {
+			t.Fatalf("%+v: %d tries, inbox %s", tc, len(tried), r.in.types())
+		}
+		for _, m := range tried {
+			if m.Label != "GPT 合计" || !strings.Contains(m.Title, "GPT 合计 · 5h") || strings.Contains(m.Title+m.Body, "7d") || strings.Contains(m.Title+m.Body, "#eg") {
+				t.Errorf("%+v: %q %q", tc, m.Title, m.Body)
+			}
+		}
+	}
+}
+
+// senderFunc is a Sender that is a function.
+type senderFunc func(Message) error
+
+func (f senderFunc) Send(_ context.Context, msg Message) error { return f(msg) }
+
 // Other notifications go to the push channels whatever they select, and
 // never to the inbox.
 func TestOtherNotificationsIgnoreTheSelection(t *testing.T) {

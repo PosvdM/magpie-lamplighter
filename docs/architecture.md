@@ -966,7 +966,7 @@ agy-cli 账号占位窗口的重置时间不是真实的，按没有重置时间
 **过滤**：额度提醒和重置信号带有 `Message.Items`，每个窗口一项，写明类型、范围和服务。`notify.route` 按渠道的选择逐项判断：
 
 - 类型不在 `types` 中的项不发给这个渠道。范围为 `account` 或 `total` 的项还要在 `scopes` 中；重置信号的范围为 `global`，不看 `scopes`。
-- 只有一个账号有某个窗口时（`engine.singleQuotaWindow`），这一项的范围为 `both`，选择 `account` 或 `total` 的渠道都接收。渠道拿到的是它选择的范围，两种都选时为 `account`，所以只收到一次。`both` 只在引擎和 `notify` 内部使用。只选 `total` 的渠道收到耗尽通知时，标题、正文和 `{{label}}` 使用合计的名称（如“GPT 合计”），正文只列只有这个账号有的窗口（`Alerts.asTotal`），`recovery_estimate` 换成合计的那一份（`Item.totalRecovery`）。
+- 只有一个账号有某个窗口时（`engine.singleQuotaWindow`），这一项的范围为 `both`，选择 `account` 或 `total` 的渠道都接收。渠道拿到的是它选择的范围，两种都选时为 `account`，所以只收到一次。`both` 只在引擎和 `notify` 内部使用。只选 `total` 的渠道收到的额度下降、耗尽、恢复和重置前提醒，标题和 `{{label}}` 使用合计的名称（如“GPT 合计”），正文只列只有这个账号有的窗口（`Alerts.asTotal`，由 `itemMessage` 统一应用），耗尽通知的 `recovery_estimate` 换成合计的那一份（`Item.totalRecovery`）。重试和只发送一部分窗口时也一样。新增带窗口的通知类型时用 `itemMessage` 生成消息，不单独处理。
 - 渠道只选中一部分窗口时，`Message.subset` 用选中的窗口重新生成标题和正文，其他窗口不出现在文字中。一条消息含有多个可能被分开选择的项时必须提供 `subset`，否则只选中一部分的渠道收不到这条消息。
 - 凭证、套餐和点火暂停等没有 `Items` 的通知发给全部推送渠道，不进入收件箱。
 
