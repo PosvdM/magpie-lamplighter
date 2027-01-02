@@ -322,3 +322,22 @@ type doerFunc func(context.Context, string, quota.Request) (quota.Response, erro
 func (f doerFunc) Do(ctx context.Context, proxy string, req quota.Request) (quota.Response, error) {
 	return f(ctx, proxy, req)
 }
+
+// Only the windows of one Claude model are limited by another group, also if
+// another provider had groups of the same names.
+func TestLimitingGroup(t *testing.T) {
+	for _, tc := range [][3]string{
+		{"claude", "claude:seven-day-opus", "claude:main"},
+		{"claude", "claude:seven-day-sonnet", "claude:main"},
+		{"claude", FableGroupKey, "claude:main"},
+		{"claude", "claude:main", ""},
+		{"claude", "claude:other", ""},
+		{"codex", "codex:main", ""},
+		{"codex", FableGroupKey, ""},
+		{"antigravity", "antigravity:gemini-models", ""},
+	} {
+		if got := LimitingGroup(tc[0], tc[1]); got != tc[2] {
+			t.Errorf("%s %s: %q, want %q", tc[0], tc[1], got, tc[2])
+		}
+	}
+}

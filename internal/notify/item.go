@@ -41,6 +41,9 @@ type Item struct {
 	// TypeExhausted only. Unlike ResetAt, it counts the other windows that
 	// apply, and it is an estimate.
 	Recovery *store.RecoveryEstimate `json:"recovery_estimate,omitempty"`
+	// totalRecovery takes the place of Recovery when an item of ScopeBoth
+	// goes out as the total (groupEstimate).
+	totalRecovery *store.RecoveryEstimate
 	// Source is the kind of the site a reset signal comes from
 	// (ResetSource Kind).
 	Source string   `json:"source,omitempty"`
@@ -62,6 +65,8 @@ func route(filter *config.NotificationChannel, item Item) (Item, bool) {
 		item.Scope = config.ScopeTotal
 		if slices.Contains(filter.Scopes, config.ScopeAccount) {
 			item.Scope = config.ScopeAccount
+		} else {
+			item.Recovery = item.totalRecovery
 		}
 	}
 	if item.Scope != config.ScopeAccount {
@@ -70,17 +75,19 @@ func route(filter *config.NotificationChannel, item Item) (Item, bool) {
 	return item, item.Scope == ScopeGlobal || slices.Contains(filter.Scopes, item.Scope)
 }
 
-// only returns m with the items keep marks. ok is false when none is
-// marked, and when m cannot be split: it then must not go to a channel that
-// did not select all of it.
-func (m Message) only(keep []bool) (part Message, ok bool) {
+// only returns m with the items keep marks, for a channel that takes them as
+// the total when total is set. ok is false when none is marked, and when m
+// cannot be split: it then must not go to a channel that did not select all
+// of it.
+func (m Message) only(keep []bool, total bool) (part Message, ok bool) {
+	all := !slices.Contains(keep, false)
 	switch {
 	case !slices.Contains(keep, true):
 		return Message{}, false
-	case !slices.Contains(keep, false):
+	case all && (!total || m.subset == nil):
 		return m, true
 	case m.subset == nil:
 		return Message{}, false
 	}
-	return m.subset(keep), true
+	return m.subset(keep, total), true
 }

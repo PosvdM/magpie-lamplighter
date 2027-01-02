@@ -115,16 +115,19 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 	n := max(1, len(msg.Items))
 	out := Outcome{Done: make([]bool, n), Progress: make([]store.Delivery, n)}
 	copy(out.Progress, progress)
-	// wanted returns the items filter takes that are not pushed yet.
-	wanted := func(filter *config.NotificationChannel) []bool {
-		keep := make([]bool, n)
+	// wanted returns the items filter takes that are not pushed yet, and
+	// whether it takes items of ScopeBoth as the total.
+	wanted := func(filter *config.NotificationChannel) (keep []bool, total bool) {
+		keep = make([]bool, n)
 		for i := range keep {
 			keep[i] = !out.Progress[i].Pushed
 			if len(msg.Items) > 0 && keep[i] {
-				_, keep[i] = route(filter, msg.Items[i])
+				var item Item
+				item, keep[i] = route(filter, msg.Items[i])
+				total = total || keep[i] && msg.Items[i].Scope == ScopeBoth && item.Scope == config.ScopeTotal
 			}
 		}
-		return keep
+		return keep, total
 	}
 
 	failed := make([]bool, n)
@@ -139,8 +142,8 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 	var pushes []*push
 	tried := make([]bool, n)
 	for _, channel := range f.Channels {
-		keep := wanted(channel.Filter)
-		if part, ok := msg.only(keep); ok {
+		keep, total := wanted(channel.Filter)
+		if part, ok := msg.only(keep, total); ok {
 			pushes = append(pushes, &push{channel: channel, keep: keep, msg: part})
 			merge(tried, keep)
 		}
@@ -188,8 +191,9 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 	}
 	if f.Invalid != nil {
 		left := false
-		for i, keep := range wanted(f.InvalidFilter) {
-			if keep && !tried[i] {
+		keep, _ := wanted(f.InvalidFilter)
+		for i := range keep {
+			if keep[i] && !tried[i] {
 				left, failed[i] = true, true
 			}
 		}
@@ -210,7 +214,7 @@ func (f *Fanout) SendItems(ctx context.Context, msg Message, progress []store.De
 		if !slices.Contains(keep, true) {
 			return nil
 		}
-		if part, ok := msg.only(keep); ok {
+		if part, ok := msg.only(keep, false); ok {
 			return &part
 		}
 		return &msg

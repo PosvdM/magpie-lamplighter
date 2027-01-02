@@ -135,10 +135,22 @@ func TestWaitText(t *testing.T) {
 		24*time.Hour - time.Second:         {"1 天后", "in 1d"},
 		51*time.Hour + 10*time.Minute:      {"2 天 4 小时后", "in 2d 4h"},
 		6*24*time.Hour + 23*time.Hour + 30: {"7 天后", "in 7d"},
+		math.MaxInt64 - time.Hour:          {"106751 天 23 小时后", "in 106751d 23h"},
+		math.MaxInt64:                      {"106752 天后", "in 106752d"},
+		-time.Hour:                         {"1 分钟后", "in 1m"},
 	} {
 		if zh, en := waitText(d, LangZH), waitText(d, LangEN); zh != want[0] || en != want[1] {
 			t.Errorf("%v: %q, %q", d, zh, en)
 		}
+	}
+}
+
+// A reset too far away for a Duration, which Sub then cuts to the longest.
+func TestForecastOfDistantReset(t *testing.T) {
+	a := forecastAlerts("UTC")
+	lines := a.stepLines(&store.RecoveryEstimate{Steps: []store.RecoveryStep{{At: "2827-01-02T14:00:00Z", RemainingPercent: 100}}}, forecastNow)
+	if len(lines) != 1 || !strings.Contains(lines[0], "（106752 天后）") {
+		t.Fatalf("lines %q", lines)
 	}
 }
 
@@ -216,6 +228,56 @@ func TestForecastByChannel(t *testing.T) {
 	}
 	if len(in.items) != 2 || in.items[0].Recovery == nil || in.items[1].Recovery != nil {
 		t.Fatalf("inbox %+v", in.items)
+	}
+}
+
+// A window only one account has goes to a channel of totals under the name of
+// the total, with the other windows only that account has. The channels of
+// accounts read the same as ever, whoever is served first.
+func TestExhaustedWindowOfOneAccount(t *testing.T) {
+	const fiveLine, weekLine, forecast = "5h：0% | 03h | 01/02 周六 17:00", "\n7d：60% | 02d | 01/04 周一 16:00", "\n5h 预计恢复：01/02 周六 17:00（3 小时后）到 100%"
+	const others = `[{"window":"7d","remaining_percent":60}]`
+	for _, tc := range []struct {
+		name, totalBody, totalOthers string
+		single                       map[string]bool
+	}{
+		{"the week is shared", fiveLine + forecast, "null", map[string]bool{quota.WindowFiveHour: true}},
+		{"both windows are its own", fiveLine + weekLine + forecast, others, map[string]bool{quota.WindowFiveHour: true, quota.WindowSevenDay: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bark, hook, all := &fakeSender{}, &fakeSender{}, &fakeSender{fail: true}
+			a := forecastAlerts("UTC")
+			fanout := &Fanout{Channels: []Channel{
+				{Name: "Webhook", Sender: hook, Filter: filter("total", "exhausted")},
+				{Name: "Bark", Sender: bark, Filter: filter("account", "exhausted")},
+				{Name: "All", Sender: all, Filter: filter("account total", "exhausted")},
+			}}
+			a.Sender = fanout
+			g := forecastGroup(five(0, 3*time.Hour), week(60, 50*time.Hour))
+			g.Single = tc.single
+			for scopes, want := range map[string][3]string{
+				"total": {"total", "", tc.totalOthers}, "account": {"account", "***eg", others}, "total account": {"account", "***eg", others},
+			} {
+				in := &inbox{}
+				fanout.Inbox = in.with(filter(scopes, "exhausted"))
+				bark.sent, hook.sent = nil, nil
+				st := store.NewState()
+				exhaust(a, st, g)
+				a.ProcessGroup(context.Background(), st, g, forecastNow.Add(time.Minute))
+				if len(in.items) != 1 || len(bark.sent) != 1 || len(hook.sent) != 1 {
+					t.Fatalf("%s: inbox %d, Bark %d, webhook %d", scopes, len(in.items), len(bark.sent), len(hook.sent))
+				}
+				if i := in.items[0]; i.Scope != want[0] || i.Account != want[1] || asJSON(t, i.Recovery.OtherWindows) != want[2] || len(i.Recovery.Steps) != 1 {
+					t.Errorf("%s: item %s", scopes, asJSON(t, i))
+				}
+				if m := bark.sent[0]; m.Title != "🔴 GPT#eg · 5h 0% | 03h" || m.Label != "GPT#eg" || m.Body != fiveLine+weekLine+forecast {
+					t.Errorf("account %q %q %q", m.Title, m.Label, m.Body)
+				}
+				if m := hook.sent[0]; m.Title != "🔴 GPT 合计 · 5h 0% | 03h" || m.Label != "GPT 合计" || m.Body != tc.totalBody {
+					t.Errorf("total %q %q %q", m.Title, m.Label, m.Body)
+				}
+			}
+		})
 	}
 }
 

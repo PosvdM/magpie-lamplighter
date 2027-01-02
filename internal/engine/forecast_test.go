@@ -75,6 +75,72 @@ func TestFlowOfRecoveryEstimate(t *testing.T) {
 	r.wantEstimates(want)
 }
 
+// flowScopes has Bark for the account, and the webhook and MCP for the total.
+// The webhook pushes to the path of Bark, with the label first.
+const flowScopes = `{"bark_url":"BARK","webhook":{"url":"BARK/hook {{label}}/{{title}}/{{body}}","method":"GET"},"timezone":"Asia/Shanghai","notification_channels":{"bark":{"scopes":["account"],"types":["exhausted"]},"webhook":{"scopes":["total"],"types":["exhausted"]},"mcp":{"enabled":true,"scopes":["total"],"types":["exhausted"]}}}`
+
+// pushTo are the pushes to the account and to the total of flowScopes.
+func pushTo(t *testing.T, pushes []string) (account, total string) {
+	t.Helper()
+	for _, push := range pushes {
+		if strings.HasPrefix(push, "hook ") {
+			total = push
+		} else {
+			account = push
+		}
+	}
+	if account == "" || total == "" {
+		t.Fatalf("pushes %q", pushes)
+	}
+	return account, total
+}
+
+// Only one account has the 5-hour window, so its alert stands for the total
+// too. The week is shared with an account of another plan: 60% in all, and
+// the 20% of the one account are told to the channels of accounts alone.
+func TestFlowOfMixedPlans(t *testing.T) {
+	const steps = `{"steps":[{"at":"2026-12-01T16:00:00+08:00","remaining_percent":100}],"incomplete":false`
+	start := func(t *testing.T, settings string) *flowRig {
+		r := newFlowRig(t, settings, "aa", "cc")
+		r.accounts[0].week, r.accounts[1].week, r.accounts[1].noFive = 20, 100, true
+		r.expect(0, 0)
+		r.accounts[0].five = 0
+		return r
+	}
+	r := start(t, flowScopes)
+	account, total := pushTo(t, r.expect(pollGap, 2, "exhausted total five-hour 0"))
+	r.wantEstimates(map[string]string{"total five-hour": steps + `}`})
+	if !strings.Contains(account, "Claude#aa") || !strings.Contains(account, "7d：20%") {
+		t.Errorf("account %q", account)
+	}
+	if want := "hook Claude 合计/🔴 Claude 合计 · 5h 0% | 04h/5h：0% | 04h | 12/01 周二 16:00\n5h 预计恢复：12/01 周二 16:00（3 小时 55 分钟后）到 100%"; total != want {
+		t.Errorf("total\ngot  %q\nwant %q", total, want)
+	}
+	r.start(flowScopes)
+	r.expect(pollGap, 0)
+
+	// A channel of both scopes gets it once, as the account's.
+	r = start(t, strings.Replace(flowScopes, `"enabled":true,"scopes":["total"]`, `"enabled":true,"scopes":["account","total"]`, 1))
+	r.expect(pollGap, 2, "exhausted account ***aa five-hour 0")
+	r.wantEstimates(map[string]string{"account ***aa five-hour": steps + `,"other_windows":[{"window":"7d","remaining_percent":20}]}`})
+}
+
+// Of a single account, both windows are those of the total.
+func TestFlowOfOneAccountWithBothWindows(t *testing.T) {
+	r := newFlowRig(t, flowScopes, "aa")
+	r.accounts[0].week = 20
+	r.expect(0, 0)
+	r.accounts[0].five = 0
+	account, total := pushTo(t, r.expect(pollGap, 2, "exhausted total five-hour 0"))
+	r.wantEstimates(map[string]string{"total five-hour": `{"steps":[{"at":"2026-12-01T16:00:00+08:00","remaining_percent":100}],"incomplete":false,"other_windows":[{"window":"7d","remaining_percent":20}]}`})
+	if !strings.HasPrefix(account, "🔴 Claude · ") || !strings.Contains(account, "7d：20%") {
+		t.Errorf("account %q", account)
+	}
+	if !strings.Contains(total, "7d：20%") || !strings.Contains(total, "🔴 Claude 合计 · ") || strings.Contains(total, "aa") {
+		t.Errorf("total %q", total)
+	}
+}
+
 // The weights of a total decide what each reset brings back.
 func TestFlowOfWeightedEstimate(t *testing.T) {
 	r := newTotalRig(t, "a", "b")
@@ -154,12 +220,12 @@ func (r *totalRig) limitsOf(key, id string) string {
 }
 
 // The windows of the whole Claude account apply to those of one model, not
-// the other way round, and quota counted on its own is left out.
+// the other way round.
 func TestLimitsOfClaudeModels(t *testing.T) {
 	r := newTotalRig(t)
 	r.h.auths = []authEntry{{AuthIndex: "a", Name: "a", Provider: "claude"}}
 	card := claudeCard("a", r.c.t, r.c.t.Add(time.Hour), 40)
-	for id, label := range map[string]string{"seven-day-opus": "Claude", quota.WindowFable: "Fable"} {
+	for id, label := range map[string]string{"seven-day-opus": "Claude", "seven-day-sonnet": "Claude", quota.WindowFable: "Fable"} {
 		card.Groups = append(card.Groups, quota.RawGroup{Key: "claude:" + id, SourceLabel: label, Windows: []quota.Window{
 			{ID: id, Label: "7 Day", Remaining: 0, Reset: r.c.t.Add(24 * time.Hour), Period: quota.SevenDays}}})
 	}
@@ -169,7 +235,8 @@ func TestLimitsOfClaudeModels(t *testing.T) {
 		{"claude:a:claude:main", quota.WindowFiveHour, "seven-day"},
 		{"claude:a:claude:main", quota.WindowSevenDay, "five-hour"},
 		{"claude:a:claude:seven-day-opus", "seven-day-opus", "five-hour apart, seven-day apart"},
-		{"claude:a:claude:seven-day-fable", quota.WindowFable, ""},
+		{"claude:a:claude:seven-day-sonnet", "seven-day-sonnet", "five-hour apart, seven-day apart"},
+		{"claude:a:claude:seven-day-fable", quota.WindowFable, "five-hour apart, seven-day apart"},
 	} {
 		if got := r.limitsOf(tc[0], tc[1]); got != tc[2] {
 			t.Errorf("%s: %q, want %q", tc[0], got, tc[2])
@@ -179,6 +246,64 @@ func TestLimitsOfClaudeModels(t *testing.T) {
 	r.c.add(2 * time.Hour)
 	if got := r.limitsOf("claude:a:claude:main", quota.WindowSevenDay); got != "five-hour unread" {
 		t.Error(got)
+	}
+}
+
+// Fable is back only once the account's week is as well. Its own week, here
+// the last to reset, holds up no other model.
+func TestEstimateOfFable(t *testing.T) {
+	r := newTotalRig(t)
+	cfg := r.e.config()
+	cfg.Timezone = "UTC"
+	r.configure(cfg)
+	reset := r.c.t.Add(2 * time.Hour)
+	card := func(pin string, week, fable float64, fableReset time.Time) host.KeptQuota {
+		card := claudeCard(pin, r.c.t, reset, 40)
+		for i := range card.Groups[0].Windows {
+			if w := &card.Groups[0].Windows[i]; w.ID == quota.WindowSevenDay {
+				w.Remaining, w.Reset = week, reset.Add(48*time.Hour)
+			}
+		}
+		card.Groups = append(card.Groups, quota.RawGroup{Key: "claude:seven-day-fable", SourceLabel: "Fable", Windows: []quota.Window{
+			{ID: quota.WindowFable, Label: quota.LabelFable, Remaining: fable, Reset: fableReset, Period: quota.SevenDays}}})
+		return card
+	}
+	estimates := func() map[string]string {
+		out := map[string]string{}
+		for _, msg := range r.sender.sent {
+			for _, item := range msg.Items {
+				if item.Type == "exhausted" {
+					raw, _ := json.Marshal(item.Recovery)
+					out[msg.Label+" "+item.Window] = string(raw)
+				}
+			}
+		}
+		return out
+	}
+	for _, pin := range []string{"a", "b"} {
+		r.h.auths = append(r.h.auths, authEntry{AuthIndex: pin, Name: pin, Provider: "claude", Email: pin + pin + "@example.com"})
+	}
+	early, late := reset.Add(24*time.Hour), reset.Add(96*time.Hour)
+	r.h.kept = []host.KeptQuota{card("a", 50, 50, early), card("b", 50, 50, late)}
+	r.round(0)
+	r.c.add(pollGap)
+	r.h.kept = []host.KeptQuota{card("a", 0, 0, early), card("b", 0, 0, late)}
+	r.round(0)
+	const earlyBack, weekBack, lateBack = "2026-12-02T06:00:00Z", "2026-12-03T06:00:00Z", "2026-12-05T06:00:00Z"
+	one := func(at, others string) string {
+		return `{"steps":[{"at":"` + at + `","remaining_percent":100}],"incomplete":false` + others + `}`
+	}
+	five := `,"other_windows":[{"window":"5h","remaining_percent":40}]`
+	want := map[string]string{
+		"Claude#aa seven-day":      one(weekBack, five),
+		"Claude#bb seven-day":      one(weekBack, five),
+		"Claude 合计 seven-day":      one(weekBack, five),
+		"Fable#aa seven-day-fable": one(weekBack, ""),
+		"Fable#bb seven-day-fable": one(lateBack, ""),
+		"Fable 合计 seven-day-fable": `{"steps":[{"at":"` + weekBack + `","remaining_percent":50},{"at":"` + lateBack + `","remaining_percent":100}],"incomplete":false}`,
+	}
+	if got := estimates(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %v\nwant %v (Fable alone would be back at %s)", got, want, earlyBack)
 	}
 }
 

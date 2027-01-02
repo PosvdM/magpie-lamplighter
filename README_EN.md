@@ -126,7 +126,7 @@ By default, Bark and the webhook take every type per account. MCP takes only the
 
 A notification of an exhausted quota tells when it is expected back, how long that is from now and the percentage available by then. With two accounts of equal weight that reset one after the other, the total first recovers to 50%, then to 100%. When the 5-hour and the 7-day quota are both used up, the later reset counts.
 
-This is an estimate from the known reset times, without new use in the meantime; it does not mean that the quota is back. When the recovery of an account is not known, the notification says so and lists only the known part.
+This is an estimate from the known reset times, without new use in the meantime and without paid extra usage; it does not mean that the quota is back. When the recovery of an account is not known, the notification says so and lists only the known part.
 
 ### Notifications of totals
 

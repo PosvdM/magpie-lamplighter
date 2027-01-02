@@ -122,18 +122,17 @@ func otherTotals(totals map[string]*quotaTotal) map[string][]notify.Total {
 
 // limitsLocked returns the windows that apply together with the window id of
 // g, a group of cred, for its recovery estimate: the other windows of the
-// group and, for the weekly window of one model, which has a group of its
-// own but the same source label, those of the account's main group. Groups
-// with another label are quota of their own. The caller holds mu and runs on
-// the loop, which owns e.state.
+// group and those of the group that limits it (providers.LimitingGroup). Any
+// other group is quota of its own. The caller holds mu and runs on the loop,
+// which owns e.state.
 func (e *Engine) limitsLocked(cfg config.Config, cred *Cred, g *GroupView, id string, now time.Time) []notify.Limit {
 	limits := e.groupLimitsLocked(cfg, cred, g.Key, g, id, now)
-	if p := providers.Lookup(g.Provider); p != nil && len(p.KeptGroups) > 0 && p.KeptGroups[0].SourceLabel == g.SourceLabel {
-		if main := g.Provider + ":" + g.AuthIndex + ":" + p.KeptGroups[0].Key; main != g.Key {
-			for _, l := range e.groupLimitsLocked(cfg, cred, main, e.groups[main], "", now) {
-				l.Apart = true
-				limits = append(limits, l)
-			}
+	prefix := g.Provider + ":" + g.AuthIndex + ":"
+	if main := providers.LimitingGroup(g.Provider, strings.TrimPrefix(g.Key, prefix)); main != "" {
+		main = prefix + main
+		for _, l := range e.groupLimitsLocked(cfg, cred, main, e.groups[main], "", now) {
+			l.Apart = true
+			limits = append(limits, l)
 		}
 	}
 	return limits

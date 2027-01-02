@@ -118,16 +118,28 @@ func (a *Alerts) recoveryEstimate(members []TotalMember, now time.Time) *store.R
 	return out
 }
 
-// groupEstimate is recoveryEstimate for the used-up window w of g.
-func (a *Alerts) groupEstimate(g Group, w quota.Window, now time.Time) *store.RecoveryEstimate {
+// groupEstimate is recoveryEstimate for the used-up window w of g. total is
+// the one for the total, nil unless w is the total too (Group Single): it
+// tells only the other windows that are as well, since of any other the
+// account has just a part.
+func (a *Alerts) groupEstimate(g Group, w quota.Window, now time.Time) (account, total *store.RecoveryEstimate) {
 	limits := g.Limits[w.ID]
-	out := a.recoveryEstimate([]TotalMember{{Weight: 1, Window: w, Limits: limits}}, now)
+	members := []TotalMember{{Weight: 1, Window: w, Limits: limits}}
+	account = a.recoveryEstimate(members, now)
+	if g.Single[w.ID] {
+		total = a.recoveryEstimate(members, now)
+	}
 	for _, l := range limits {
-		if !l.Apart && !l.Unread && l.Window.Elapsed.IsZero() {
-			out.OtherWindows = append(out.OtherWindows, windowRemaining(l.Window, l.Window.Remaining, l.Window.Remaining <= ExhaustedRemaining))
+		if l.Apart || l.Unread || !l.Window.Elapsed.IsZero() {
+			continue
+		}
+		other := windowRemaining(l.Window, l.Window.Remaining, l.Window.Remaining <= ExhaustedRemaining)
+		account.OtherWindows = append(account.OtherWindows, other)
+		if total != nil && g.Single[l.Window.ID] {
+			total.OtherWindows = append(total.OtherWindows, other)
 		}
 	}
-	return out
+	return account, total
 }
 
 // totalEstimate is recoveryEstimate for t, all of whose members are used up.
@@ -237,7 +249,12 @@ func waitText(d time.Duration, lang string) string {
 	if d > 24*time.Hour-time.Minute {
 		unit = time.Hour
 	}
-	n := max(1, int((d+unit-1)/unit))
+	// Divided first: d can be the longest Duration, which adding overflows.
+	n := int(d / unit)
+	if d%unit > 0 {
+		n++
+	}
+	n = max(1, n)
 	big, small, names := n/60, n%60, [2]string{"hours", "minutes"}
 	if unit == time.Hour {
 		big, small, names = n/24, n%24, [2]string{"days", "hours"}

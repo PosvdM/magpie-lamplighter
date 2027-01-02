@@ -26,6 +26,7 @@ type flowAccount struct {
 	reset      time.Time
 	failed     bool // Magpie has no reading and gives an error
 	gone       bool // Magpie does not list the account
+	noFive     bool // the plan has no 5-hour window
 }
 
 // flowRig runs readings through Magpie's real Host, the engine, the real
@@ -104,10 +105,14 @@ func (r *flowRig) serve(w http.ResponseWriter, req *http.Request) {
 				card["windows"], card["error"] = []any{}, "no answer"
 			} else {
 				card["readAt"] = r.c.t.UTC().Format(time.RFC3339Nano)
-				card["windows"] = []any{
+				windows := []any{
 					map[string]any{"name": "5 hours", "used": 100 - a.five, "resetsAt": a.reset.UTC().Format(time.RFC3339)},
 					map[string]any{"name": "7 days", "used": 100 - a.week, "resetsAt": a.reset.Add(72 * time.Hour).UTC().Format(time.RFC3339)},
 				}
+				if a.noFive {
+					windows = windows[1:]
+				}
+				card["windows"] = windows
 			}
 			if !a.gone {
 				data = append(data, card)
@@ -203,6 +208,13 @@ func (r *flowRig) round(d time.Duration) (mcp, bark []string) {
 // several accounts has no reset time.
 func (r *flowRig) pull() []store.InboxItem {
 	r.t.Helper()
+	five := 0
+	for _, a := range r.accounts {
+		if !a.noFive {
+			five++
+		}
+	}
+	shared := map[string]bool{"five-hour": five > 1, "seven-day": len(r.accounts) > 1}
 	var out []store.InboxItem
 	for {
 		page := getNotifications(r.t, r.mcp, map[string]string{"after": r.cursor, "limit": "1"})
@@ -211,7 +223,7 @@ func (r *flowRig) pull() []store.InboxItem {
 			r.t.Fatalf("page %s", raw)
 		}
 		for _, item := range page.Notifications {
-			if r.ids[item.ID] || item.Scope != config.ScopeAccount && item.Account != "" || item.Scope == config.ScopeTotal && item.ResetAt != "" && len(r.accounts) > 1 {
+			if r.ids[item.ID] || item.Scope != config.ScopeAccount && item.Account != "" || item.Scope == config.ScopeTotal && item.ResetAt != "" && shared[item.Window] {
 				r.t.Fatalf("item %+v", item)
 			}
 			r.ids[item.ID] = true

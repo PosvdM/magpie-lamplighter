@@ -62,8 +62,9 @@ type Message struct {
 	// apart needs subset; without it the channel gets all or nothing.
 	Items []Item
 	// subset builds the message for the items marked in keep, without the
-	// windows of the others.
-	subset func(keep []bool) Message
+	// windows of the others. total is set for a channel that takes the items
+	// of ScopeBoth as the total.
+	subset func(keep []bool, total bool) Message
 }
 
 // Sender delivers a message and reports whether the channel accepted it.
